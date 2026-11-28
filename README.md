@@ -211,7 +211,7 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   it by itself ("Updating singularityd…"; the music pauses for a moment). If systemd or launchd ran the
   old one, every Client gives them 5 s to start the new one, so the Daemon stays under the service.
 - **Demo mode**, for recording videos on your own account: `singularity --demo` (or `SINGULARITY_DEMO=1`, `true` or
-  `yes`; any other value, or a mistyped switch, stops with an error, and `singularity --help` lists the switches). A DEMO chip
+  `yes`; any other value, or a mistyped switch, stops with an error, and `singularity --help` or `-h` lists the switches). A DEMO chip
   shows in the top bar, and this Client hides or replaces everything personal: the library shows only the playlists in
   a Spotify folder called "Demo" (plus albums, artists, podcasts and audiobooks listed in `demo.toml` in the config
   folder, `library = ["spotify:album:…"]`, `liked = true` for Liked Songs; "Add to demo" in a menu writes there), Home

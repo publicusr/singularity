@@ -53,8 +53,11 @@ fn a_typo_or_a_bad_demo_value_stops_the_client_and_points_at_help() {
 
 #[test]
 fn help_lists_the_switches() {
-    let (code, out, err, daemon) = run(&["--help"], None);
-    assert_eq!(code, Some(0), "{err}");
-    assert!(out.starts_with("Usage: singularity [--demo]") && out.contains("--version") && out.contains("--help"), "{out}");
-    assert!(!daemon, "a Daemon was started");
+    // (-h is --help, #175)
+    for help in ["--help", "-h"] {
+        let (code, out, err, daemon) = run(&[help], None);
+        assert_eq!(code, Some(0), "{help}: {err}");
+        assert!(out.starts_with("Usage: singularity [--demo]") && out.contains("--version") && out.contains("-h, --help"), "{help}: {out}");
+        assert!(!daemon, "{help}: a Daemon was started");
+    }
 }

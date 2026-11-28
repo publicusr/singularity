@@ -30,6 +30,9 @@ pub enum Link {
 /// How long a pressed play/pause is shown before the player has said so.
 const PLAY_HOLD: Duration = Duration::from_millis(1500);
 
+/// What "Delete listening data" says before it deletes: everything it removes (#175, Q203).
+const DELETE_HINT: &str = "Again within 10 s deletes the log, every backup, the library copy and the demo stats";
+
 /// Everything a user can do. The palette lists these; keys and buttons trigger them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -1389,7 +1392,7 @@ impl App {
                     self.send(Command::DeleteLocalData);
                 } else {
                     self.confirm_delete = Some(Instant::now());
-                    self.say("Run “Delete listening data” again within 10 s to delete the log and every backup");
+                    self.say(DELETE_HINT);
                 }
             }
             Action::Health => {
@@ -3947,7 +3950,14 @@ mod tests {
         let mut app = App::new(Some(tx));
         app.link = Link::Connected { version: "t".into() };
         app.run(Action::DeleteListening);
-        assert!(rx.try_recv().is_err() && app.toast.as_ref().is_some_and(|(t, _)| t.contains("again")));
+        assert!(rx.try_recv().is_err() && app.toast.as_ref().is_some_and(|(t, _)| t.contains("Again within 10 s")));
+        // it names everything it removes (#175, Q203)
+        let hint = app.toast.as_ref().map(|(t, _)| t.clone()).unwrap_or_default();
+        for part in ["the log", "every backup", "the library copy", "the demo stats"] {
+            assert!(hint.contains(part), "{part}: {hint}");
+        }
+        let area = ratatui::layout::Rect::new(0, 0, 90, 30);
+        assert_eq!(crate::ui::toast_rect(area, &hint).width as usize, hint.chars().count() + 4, "cut at 90 columns");
         app.run(Action::DeleteListening);
         assert!(matches!(rx.try_recv(), Ok(Command::DeleteLocalData)));
         app.run(Action::ExportListening);
