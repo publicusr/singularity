@@ -94,9 +94,9 @@ pub struct Hub {
     /// what is playing and on which device (D80); never held across an await
     pub now: std::sync::Mutex<playing::NowPlaying>,
     pub engine_status: Mutex<Option<proto::EngineStatus>>,
-    /// the Engine itself last said it failed (librespot couldn't start without a login, #175), as opposed to a
-    /// `Failed` from Connect ("isn't on Spotify Connect")
-    pub engine_failed_to_start: std::sync::atomic::AtomicBool,
+    /// the Engine itself last said it waits for a login: no login found (`NotConfigured`), or it couldn't start without
+    /// one (`Failed`, #175). Only its own word: `engine_status` also holds Connect's ("isn't on Spotify Connect")
+    pub engine_wants_login: std::sync::atomic::AtomicBool,
     pub catalogue_status: Mutex<Option<proto::CatalogueStatus>>,
     pub home: Mutex<Option<proto::HomeFeed>>,
     pub library: Mutex<Option<proto::Library>>,
@@ -332,7 +332,7 @@ pub async fn serve_with(listener: UnixListener, engine: Box<dyn Engine>, catalog
         soloist_in_vm: engine.soloist_in_vm(),
         now: Default::default(),
         engine_status: Mutex::new(None),
-        engine_failed_to_start: Default::default(),
+        engine_wants_login: Default::default(),
         catalogue_status: Mutex::new(None),
         home: Mutex::new(None),
         library: Mutex::new(None),
@@ -504,7 +504,7 @@ async fn run_engine(engine: Box<dyn Engine>, hub: Arc<Hub>, mut commands: mpsc::
                 Some(ev) => {
                     // the Engine's own word on how it is (the Catalogue's Connect view comes through `run_catalogue`)
                     if let EngineEvent::Status(s) = &ev {
-                        hub.engine_failed_to_start.store(matches!(s, proto::EngineStatus::Failed { .. }), std::sync::atomic::Ordering::SeqCst);
+                        hub.engine_wants_login.store(matches!(s, proto::EngineStatus::NotConfigured { .. } | proto::EngineStatus::Failed { .. }), std::sync::atomic::Ordering::SeqCst);
                     }
                     on_engine_event(&hub, ev, &engine_tx).await;
                     false
@@ -787,7 +787,7 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
                 // librespot plays as the Catalogue's login: waiting for one, or failed to start itself without one (no
                 // network at boot; not Connect's "isn't on Spotify Connect"), it starts as soon as there is one, ahead
                 // of a play that waited for that login (#175)
-                let waiting = matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::NotConfigured { .. })) || hub.engine_failed_to_start.load(std::sync::atomic::Ordering::SeqCst);
+                let waiting = hub.engine_wants_login.load(std::sync::atomic::Ordering::SeqCst);
                 if hub.engine_kind == proto::EngineKind::Librespot && waiting && matches!(s, proto::CatalogueStatus::Ready { .. }) {
                     to_player(&hub, Command::RestartEngine).await;
                 }
@@ -1364,7 +1364,7 @@ mod tests {
             soloist_in_vm: false,
             now: Default::default(),
             engine_status: Mutex::new(None),
-            engine_failed_to_start: Default::default(),
+            engine_wants_login: Default::default(),
             catalogue_status: Mutex::new(None),
             home: Mutex::new(None),
             library: Mutex::new(None),
@@ -1581,16 +1581,16 @@ mod tests {
         }
     }
 
-    /// An Engine that says it couldn't start (librespot with no network at boot), and passes on what it's sent.
-    struct CouldntStart(mpsc::Sender<Command>);
+    /// An Engine that says how it is (`status`, as librespot does itself), and passes on what it's sent.
+    struct Says(proto::EngineStatus, mpsc::Sender<Command>);
 
-    impl Engine for CouldntStart {
+    impl Engine for Says {
         fn spawn(self: Box<Self>) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>) {
             let (ev_tx, ev_rx) = mpsc::channel(4);
             let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
-            let seen = self.0;
+            let Says(status, seen) = *self;
             tokio::spawn(async move {
-                let _ = ev_tx.send(EngineEvent::Status(proto::EngineStatus::Failed { message: "librespot couldn't start: no network".into() })).await;
+                let _ = ev_tx.send(EngineEvent::Status(status)).await;
                 while let Some(c) = cmd_rx.recv().await {
                     let _ = seen.send(c).await;
                 }
@@ -1620,37 +1620,28 @@ mod tests {
     /// started when the Catalogue logs in, so a play that waited for that login finds it starting.
     #[tokio::test]
     async fn librespot_waiting_for_a_login_starts_when_the_catalogue_logs_in() {
-        // its own `Failed`, through the Engine's task
-        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
-        let (commands, to_engine) = mpsc::channel(16);
-        hub.commands = commands;
-        hub.engine_kind = proto::EngineKind::Librespot;
-        let hub = Arc::new(hub);
-        let (seen, mut engine) = mpsc::channel(16);
-        tokio::spawn(run_engine(Box::new(CouldntStart(seen)), hub.clone(), to_engine));
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while !matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::Failed { .. })) {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("librespot never said it failed");
-        let (tx, rx) = mpsc::channel(16);
-        tokio::spawn(run_catalogue(rx, hub.clone()));
-        tx.send(CatEvent::Status(ready_status())).await.unwrap();
-        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
-        assert_eq!(sent, Some(Command::RestartEngine), "its own Failed");
-        // no login found
-        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
-        let (commands, mut engine) = mpsc::channel(16);
-        hub.commands = commands;
-        hub.engine_kind = proto::EngineKind::Librespot;
-        hub.engine_status = Mutex::new(Some(proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() }));
-        let (tx, rx) = mpsc::channel(16);
-        tokio::spawn(run_catalogue(rx, Arc::new(hub)));
-        tx.send(CatEvent::Status(ready_status())).await.unwrap();
-        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
-        assert_eq!(sent, Some(Command::RestartEngine), "NotConfigured");
+        // its own word, through the Engine's task
+        for status in [proto::EngineStatus::Failed { message: "librespot couldn't start: no network".into() }, proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() }] {
+            let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+            let (commands, to_engine) = mpsc::channel(16);
+            hub.commands = commands;
+            hub.engine_kind = proto::EngineKind::Librespot;
+            let hub = Arc::new(hub);
+            let (seen, mut engine) = mpsc::channel(16);
+            tokio::spawn(run_engine(Box::new(Says(status.clone(), seen)), hub.clone(), to_engine));
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while hub.engine_status.lock().await.as_ref() != Some(&status) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("librespot never said how it is");
+            let (tx, rx) = mpsc::channel(16);
+            tokio::spawn(run_catalogue(rx, hub.clone()));
+            tx.send(CatEvent::Status(ready_status())).await.unwrap();
+            let sent = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
+            assert_eq!(sent, Some(Command::RestartEngine), "{status:?}");
+        }
     }
 
     /// #175 (review): a librespot that runs isn't restarted when the Catalogue logs in, also not when Connect said

@@ -86,7 +86,7 @@ audio, and looks spectacular.
 33. As a listener, I want time-synced lyrics that highlight the current line, so that I can follow along.
 34. As a listener, I want to click a lyric line to seek there, so that I can jump to a part of the song.
 35. As a listener, I want lyrics to fall back to LRCLIB when Spotify has none, so that more songs have lyrics.
-35a. As a singer, I want a Karaoke Widget (D67) that shows the line being sung big, fills each word as it's sung and bounces a ball onto each word as it starts (exact word times when the lyrics have them, estimated otherwise, and said so), with a count-in after instrumentals, so that I can sing along at any Pane size. Estimated words follow the song's own pace (fitted over its lines) and hold a line's last word; `lyrics.delay_ms` shifts the lyrics and karaoke against the music for an output that lags.
+35a. As a singer, I want a Karaoke Widget (D67) that shows the line being sung big, fills each word as it's sung and bounces a ball onto each word as it starts (when the lyrics have word times; a line without them lights whole at its time, and the Widget says so; in a quick song (rap) a word before a pause fills as long as it is sung and the ball waits there; a line whose word times bunched up quicker than anyone sings lights whole too), with a count-in after instrumentals, so that I can sing along at any Pane size. With a Karaoke Widget on screen, a line-timed LRCLIB match leads to one search for a word-timed version of the same length; `lyrics.delay_ms` shifts the lyrics and karaoke against the music for an output that lags.
 
 ### Visuals
 36. As a user, I want the black hole in its own gravity-well Pane, its gravity bending the borders around it but never my content, so that it looks incredible without costing usability.
@@ -189,7 +189,8 @@ audio, and looks spectacular.
     up to 10 s, then plays (#175, Q202): a play from a list always, play and play/pause with an Engine driven over
     Connect (librespot, the Spotify app; a librespot that couldn't start itself is started when the login is in). It
     plays as soon as the Daemon has the login; a failed login, a logout or a code login ends the wait, and the play
-    goes on and fails as before. With no login left to try (a dropped connection), it doesn't wait.
+    goes on and fails as before. Once the start-up tries are over, the Daemon doesn't hold the play; a reconnect under
+    way is still waited for by Connect.
   - Keyring not ready at start (#175, Q200): a Daemon that was logged in last time (an owner-only mark beside the
     login cache, naming the account, written at each login and removed on logout) and finds no saved login isn't
     logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
