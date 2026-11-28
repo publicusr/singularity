@@ -187,13 +187,15 @@ audio, and looks spectacular.
     reaching Spotify, and is tried again.
   - A play pressed while the Catalogue logs in (at start, one of those tries, or one it set off) waits for that login,
     up to 10 s, then plays (#175, Q202): a play from a list always, play and play/pause with an Engine driven over
-    Connect (librespot, the Spotify app; librespot is started when the login is in). A failed login ends the wait:
-    the play goes on and fails as before.
+    Connect (librespot, the Spotify app; a librespot that couldn't start itself is started when the login is in). It
+    plays as soon as the Daemon has the login; a failed login, a logout or a code login ends the wait, and the play
+    goes on and fails as before. With no login left to try (a dropped connection), it doesn't wait.
   - Keyring not ready at start (#175, Q200): a Daemon that was logged in last time (an owner-only mark beside the
     login cache, naming the account, written at each login and removed on logout) and finds no saved login isn't
     logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
-    waits; only if they end without finding it is it logged out (Home and the library are forgotten, the mark goes;
-    a saved login it couldn't read isn't deleted). With no mark it's logged out at once, as before.
+    waits; only if they end without finding it is it shown as logged out, and nothing on disk is forgotten (the mark,
+    the Home and library copy and the saved login stay for the next start; only a real logout removes them). With no
+    mark it's logged out at once, as before.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on the Spotify app
   on macOS; librespot's and the Soloist VM's samples in-process), runs FFT,

@@ -1003,8 +1003,23 @@ async fn a_keyring_not_ready_at_start_is_looked_at_again_and_is_not_a_logout() {
     assert_eq!(logged_in_last_time(&dirs).as_deref(), Some("someone"), "still marked");
 }
 
-/// #175 (Q200): a saved login the keyring never gives (it stays locked, or the login is gone) ends in a logout once
-/// the start-up tries run out, and the mark goes. Spotify is never asked.
+/// #175 (Q202, review): with no start-up login left to try (here: never logged in), a play's `LoginWanted` is answered
+/// at once, not after the browsing queued ahead of it (a long track list).
+#[tokio::test]
+async fn with_no_start_up_login_to_try_a_play_hears_at_once() {
+    let f = Fixtures::new(|_, _| Ok(fixture("playlist.json"))).slow(|_| Duration::from_secs(3));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    assert!(matches!(next(&mut ev, |e| if let CatEvent::Status(s) = e { Some(s) } else { None }).await, CatalogueStatus::LoggedOut));
+    tx.send(CatCmd::Tracks("spotify:playlist:p".into())).await.unwrap();
+    until_asked(&f, "fetchPlaylist", 1).await;
+    let (then, heard) = tokio::sync::oneshot::channel();
+    tx.send(CatCmd::LoginWanted { asked: Instant::now(), then: Some(then) }).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_millis(500), heard).await, Ok(Ok(false)), "it waited behind the track list");
+}
+
+/// #175 (Q200): a saved login the keyring never gives (it stays locked, or the login is gone) is shown as logged out
+/// once the start-up tries run out (`NoSavedLogin`, never a plain `LoggedOut`, which forgets the copy on disk), and
+/// the mark stays: only a real logout removes it. Spotify is never asked.
 #[tokio::test]
 async fn a_keyring_that_never_answers_ends_in_a_logout_when_the_tries_run_out() {
     let (st, tries, mut ev, browse_tx, _dir) = starting_with(false);
@@ -1012,11 +1027,13 @@ async fn a_keyring_that_never_answers_ends_in_a_logout_when_the_tries_run_out() 
     mark_logged_in(&dirs, "someone");
     let began = Instant::now();
     tokio::spawn(browse(st));
-    let seen = events_until(&mut ev, FAST_START.stop_after + Duration::from_secs(3), is_logged_out).await;
-    assert!(seen.last().is_some_and(is_logged_out), "logged out at the end: {seen:?}");
+    let shown_out = |e: &CatEvent| matches!(e, CatEvent::NoSavedLogin);
+    let seen = events_until(&mut ev, FAST_START.stop_after + Duration::from_secs(3), shown_out).await;
+    assert!(seen.last().is_some_and(shown_out), "shown as logged out at the end: {seen:?}");
+    assert!(!seen.iter().any(is_logged_out), "a logout that forgets: {seen:?}");
     assert!(began.elapsed() >= FAST_START.stop_after, "logged out early, at {:?}", began.elapsed());
     assert!(seen.iter().filter(|e| looked_for_the_login(e)).count() >= 6, "{seen:?}");
-    assert_eq!(logged_in_last_time(&dirs), None, "the mark went");
+    assert_eq!(logged_in_last_time(&dirs).as_deref(), Some("someone"), "the mark stays");
     // logged out: nothing more is tried, for a Client either
     browse_tx.send(wanted(Instant::now())).unwrap();
     assert!(statuses_within(&mut ev, Duration::from_millis(300)).await.is_empty());

@@ -105,6 +105,9 @@ pub enum CatCmd {
 #[derive(Debug, Clone)]
 pub enum CatEvent {
     Status(CatalogueStatus),
+    /// logged in last time, but the saved login couldn't be read before the start-up tries ran out (#175, Q200): shown
+    /// as `LoggedOut`, but nothing on disk is forgotten (the Home and library copy stays for the next start)
+    NoSavedLogin,
     /// the account the saved login is for, named before Spotify answers (#81: its last Home and library show then)
     Account(String),
     Home(HomeFeed),
@@ -372,6 +375,9 @@ struct State<Q> {
     /// logged in last time (`LOGGED_IN`), the saved login hasn't been readable since the start (#175, Q200: the
     /// keyring isn't ready yet after boot): the start-up tries look for it, and log out only if they end without it
     unread: bool,
+    /// the start-up login, or its tries (#168), may still be under way: a `LoginWanted` goes to browsing. Once they're
+    /// over (logged in, refused, logged out) it never is again, and `run` answers one itself (#175)
+    start_tries: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// the Clients connected (`CLIENTS`; a test's own count): logins again in the background only while there's one
     clients: &'static std::sync::atomic::AtomicUsize,
     /// the command running has tried a login already: at most one per command, however many queries it makes
@@ -655,13 +661,22 @@ async fn run<Q: Fetch + Sync + Clone>(dirs: Dirs, engine: Identity, q: Q, slot: 
     let (connect_tx, connect_rx) = mpsc::unbounded_channel();
     let logging_in = std::sync::Arc::new(tokio::sync::watch::Sender::new(false));
     let connect = connect::Connect::new(engine.clone(), slot.clone(), logging_in.clone(), ev.clone(), browse_tx.downgrade());
+    let session = slot.clone();
     let st = State::new(dirs, q, slot, ev, connect_tx.clone(), logging_in, browse_rx, browse_tx.downgrade());
-    let pending = st.pending.clone();
+    let (pending, start_tries) = (st.pending.clone(), st.start_tries.clone());
     let pass_on = async move {
         while let Some(c) = cmds.recv().await {
             if let CatCmd::Search(q) = c {
                 // replaces one not made yet: while typing only the newest matters
                 pending.send_replace(Some((q, Instant::now())));
+                continue;
+            }
+            // with no start-up login left to try (#175), a `LoginWanted` is nothing for browsing to do: a play waiting on
+            // it hears at once whether a session is in, not after what browsing has queued
+            if matches!(c, CatCmd::LoginWanted { .. }) && !start_tries.load(std::sync::atomic::Ordering::SeqCst) {
+                if let CatCmd::LoginWanted { then: Some(then), .. } = c {
+                    let _ = then.send(session.borrow().as_ref().is_some_and(|s| !s.is_invalid()));
+                }
                 continue;
             }
             let to = if is_connect(&c) { &connect_tx } else { &browse_tx };
@@ -718,6 +733,8 @@ async fn browse<Q: Fetch + Sync + Clone>(mut st: State<Q>) {
     // searches made ahead of queued work since a queued command last ran
     let mut in_a_row = 0;
     loop {
+        // (once they're over they never start again: `run` can answer a `LoginWanted` itself from then on)
+        st.start_tries.store(st.redial.at_start(), std::sync::atomic::Ordering::SeqCst);
         // a session Spotify ended is replaced now, not at the next request (Q171)
         st.look().await;
         // a search goes ahead of what waits (#126), unless that logs in or out, or typing has held it back long enough
@@ -955,7 +972,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, clients: &CLIENTS, tried: false, dial: spotify_dial() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial() }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1177,14 +1194,14 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             let now = Instant::now();
             match self.redial.failed(now) {
                 Some(next) => tracing::info!("reconnect: failed after {ms} ms; trying again in {} s, or at the next request", next.duration_since(now).as_secs()),
-                // the tries ran out and the saved login was never found (#175, Q200): logged out after all. Only shown
-                // so: the saved login isn't deleted (a keyring that answers later still has it for the next start)
+                // the tries ran out and the saved login was never found (#175, Q200): shown as logged out. Only shown so:
+                // the saved login, the logged-in mark and the Home and library copy stay on disk (a keyring that answers
+                // later finds them all at the next start); only a real logout removes them
                 None if self.unread => {
                     self.unread = false;
                     self.redial.stop();
-                    unmark_logged_in(&self.dirs);
-                    tracing::info!("catalogue login: the saved login still can't be read; logged out");
-                    self.status(CatalogueStatus::LoggedOut).await;
+                    tracing::info!("catalogue login: the saved login still can't be read; shown as logged out");
+                    self.emit(CatEvent::NoSavedLogin).await;
                 }
                 None => tracing::info!("reconnect: failed after {ms} ms; trying again when a Client connects or asks to play"),
             }

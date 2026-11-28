@@ -94,6 +94,9 @@ pub struct Hub {
     /// what is playing and on which device (D80); never held across an await
     pub now: std::sync::Mutex<playing::NowPlaying>,
     pub engine_status: Mutex<Option<proto::EngineStatus>>,
+    /// the Engine itself last said it failed (librespot couldn't start without a login, #175), as opposed to a
+    /// `Failed` from Connect ("isn't on Spotify Connect")
+    pub engine_failed_to_start: std::sync::atomic::AtomicBool,
     pub catalogue_status: Mutex<Option<proto::CatalogueStatus>>,
     pub home: Mutex<Option<proto::HomeFeed>>,
     pub library: Mutex<Option<proto::Library>>,
@@ -329,6 +332,7 @@ pub async fn serve_with(listener: UnixListener, engine: Box<dyn Engine>, catalog
         soloist_in_vm: engine.soloist_in_vm(),
         now: Default::default(),
         engine_status: Mutex::new(None),
+        engine_failed_to_start: Default::default(),
         catalogue_status: Mutex::new(None),
         home: Mutex::new(None),
         library: Mutex::new(None),
@@ -498,6 +502,10 @@ async fn run_engine(engine: Box<dyn Engine>, hub: Arc<Hub>, mut commands: mpsc::
         let died = tokio::select! {
             ev = events.recv() => match ev {
                 Some(ev) => {
+                    // the Engine's own word on how it is (the Catalogue's Connect view comes through `run_catalogue`)
+                    if let EngineEvent::Status(s) = &ev {
+                        hub.engine_failed_to_start.store(matches!(s, proto::EngineStatus::Failed { .. }), std::sync::atomic::Ordering::SeqCst);
+                    }
                     on_engine_event(&hub, ev, &engine_tx).await;
                     false
                 }
@@ -770,10 +778,16 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
                 }
             }
             CatEvent::Remote(r) => hub.feed(|now| now.remote(r)).await,
-            CatEvent::Status(s) => {
-                // librespot plays as the Catalogue's login: waiting for one, or failed to start without one (no network
-                // at boot), it starts as soon as there is one, ahead of a play that waited for that login (#175)
-                let waiting = matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::NotConfigured { .. } | proto::EngineStatus::Failed { .. }));
+            ev @ (CatEvent::Status(_) | CatEvent::NoSavedLogin) => {
+                // a saved login the keyring never gave (#175) shows as logged out, but forgets nothing on disk
+                let (s, forget) = match ev {
+                    CatEvent::Status(s) => (s, true),
+                    _ => (proto::CatalogueStatus::LoggedOut, false),
+                };
+                // librespot plays as the Catalogue's login: waiting for one, or failed to start itself without one (no
+                // network at boot; not Connect's "isn't on Spotify Connect"), it starts as soon as there is one, ahead
+                // of a play that waited for that login (#175)
+                let waiting = matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::NotConfigured { .. })) || hub.engine_failed_to_start.load(std::sync::atomic::Ordering::SeqCst);
                 if hub.engine_kind == proto::EngineKind::Librespot && waiting && matches!(s, proto::CatalogueStatus::Ready { .. }) {
                     to_player(&hub, Command::RestartEngine).await;
                 }
@@ -786,7 +800,7 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
                 if matches!(s, proto::CatalogueStatus::LoggedOut) {
                     *hub.home.lock().await = None;
                     *hub.library.lock().await = None;
-                    if let Some(l) = &hub.last_seen {
+                    if let (true, Some(l)) = (forget, &hub.last_seen) {
                         l.forget();
                     }
                 }
@@ -1177,22 +1191,34 @@ const PLAY_WAITS_FOR_LOGIN: Duration = Duration::from_secs(10);
 
 /// A play while the Catalogue isn't ready sets off a login (`login_wanted`). When the play needs that login (a play
 /// from a list goes over Connect; play and play/pause too with an Engine driven over Connect), it waits for it, up to
-/// `PLAY_WAITS_FOR_LOGIN`, and for the Hub to have taken the `Ready` in (librespot starts on it), so one press plays
-/// (#175, Q202). A login that fails ends the wait at once: the play goes on and fails as it always has.
+/// `PLAY_WAITS_FOR_LOGIN`, so one press plays (#175, Q202). It watches the Hub's own Catalogue status, not browsing's
+/// queue: it plays as soon as the Hub has taken a `Ready` in (librespot starts on it), and goes on at once, to fail as
+/// it always has, when the login is over without one (an `Unavailable` after the ask), the user is logged out or
+/// asked for a code, or the Catalogue answers that no login is in (it does at once when there's none to try).
 async fn play_wants_login(hub: &Hub, cmd: &Command) {
-    // (before the ask, so the `Ready` can't come in between)
+    // (before the ask, so a status can't come in between)
     let mut events = hub.events.subscribe();
-    let Some(done) = login_wanted(hub).await else { return };
+    let Some(mut done) = login_wanted(hub).await else { return };
     if !(matches!(cmd, Command::PlayFrom { .. }) || hub.engine_kind.via_connect()) {
         return;
     }
     let wait = async {
-        if done.await != Ok(true) {
-            return;
-        }
-        while !matches!(*hub.catalogue_status.lock().await, Some(proto::CatalogueStatus::Ready { .. })) {
-            if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
+        let mut answered = false;
+        loop {
+            if matches!(*hub.catalogue_status.lock().await, Some(proto::CatalogueStatus::Ready { .. } | proto::CatalogueStatus::LoggedOut | proto::CatalogueStatus::LoginPending { .. })) {
                 return;
+            }
+            tokio::select! {
+                said = &mut done, if !answered => {
+                    answered = true;
+                    if said != Ok(true) {
+                        return;
+                    }
+                }
+                ev = events.recv() => match ev {
+                    Ok(Event::Catalogue(proto::CatalogueStatus::Unavailable { .. })) | Err(broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                },
             }
         }
     };
@@ -1338,6 +1364,7 @@ mod tests {
             soloist_in_vm: false,
             now: Default::default(),
             engine_status: Mutex::new(None),
+            engine_failed_to_start: Default::default(),
             catalogue_status: Mutex::new(None),
             home: Mutex::new(None),
             library: Mutex::new(None),
@@ -1509,6 +1536,29 @@ mod tests {
         assert!(matches!(cat_within(&mut cat, std::time::Duration::from_secs(2)).await, Some(CatCmd::PlayFrom { .. })), "the play after a failed login");
     }
 
+    /// #175 (Q202, review): the play watches the Hub's status, not browsing's answer, which can come only after all
+    /// browsing has queued. A `Ready` lets it go though browsing never answered; a logout, a code login, or the login
+    /// under way failing (an `Unavailable` after the ask) end the wait at once.
+    #[tokio::test]
+    async fn a_waiting_play_follows_the_hub_s_status() {
+        let play = Command::PlayFrom { context_uri: "spotify:playlist:p".into(), index: 0, track_uri: None };
+        let unavailable = proto::CatalogueStatus::Unavailable { message: "couldn't reach Spotify".into() };
+        let code = proto::CatalogueStatus::LoginPending { url: "https://example.invalid".into(), code: "ABCD".into() };
+        for end in [ready_status(), proto::CatalogueStatus::LoggedOut, code, unavailable] {
+            let (mut client, hub, mut cat, _engine) = waiting_for_a_login(proto::EngineKind::Soloist).await;
+            let _ = next_login_wanted(&mut cat).await;
+            proto::write_msg(&mut client, &ClientMsg::Command(play.clone())).await.unwrap();
+            // never answered
+            let _then = next_login_wanted(&mut cat).await;
+            assert!(cat_within(&mut cat, std::time::Duration::from_millis(300)).await.is_none(), "the play didn't wait");
+            let began = std::time::Instant::now();
+            *hub.catalogue_status.lock().await = Some(end.clone());
+            let _ = hub.events.send(Event::Catalogue(end.clone()));
+            assert!(matches!(cat_within(&mut cat, std::time::Duration::from_secs(2)).await, Some(CatCmd::PlayFrom { .. })), "{end:?}");
+            assert!(began.elapsed() < std::time::Duration::from_secs(1), "{end:?}: the play waited on");
+        }
+    }
+
     /// #175 (Q202): play and play/pause wait for the login only with an Engine driven over Connect (librespot, the
     /// Spotify app); Soloist plays without it, so its play goes at once (the login is still tried, Q198).
     #[tokio::test]
@@ -1531,28 +1581,128 @@ mod tests {
         }
     }
 
-    /// #175: librespot that couldn't start without a login (no network at boot: `Failed`), or found none
-    /// (`NotConfigured`), is started when the Catalogue logs in, so a play that waited for that login finds it starting;
-    /// a librespot already running isn't touched.
+    /// An Engine that says it couldn't start (librespot with no network at boot), and passes on what it's sent.
+    struct CouldntStart(mpsc::Sender<Command>);
+
+    impl Engine for CouldntStart {
+        fn spawn(self: Box<Self>) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>) {
+            let (ev_tx, ev_rx) = mpsc::channel(4);
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
+            let seen = self.0;
+            tokio::spawn(async move {
+                let _ = ev_tx.send(EngineEvent::Status(proto::EngineStatus::Failed { message: "librespot couldn't start: no network".into() })).await;
+                while let Some(c) = cmd_rx.recv().await {
+                    let _ = seen.send(c).await;
+                }
+            });
+            (cmd_tx, ev_rx)
+        }
+    }
+
+    fn ready_status() -> proto::CatalogueStatus {
+        proto::CatalogueStatus::Ready { username: "someone".into(), country: "XX".into(), premium: true }
+    }
+
+    /// The next Catalogue status the Hub tells Clients.
+    async fn next_catalogue(events: &mut broadcast::Receiver<Event>) -> proto::CatalogueStatus {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(Event::Catalogue(s)) = events.recv().await {
+                    return s;
+                }
+            }
+        })
+        .await
+        .expect("no Catalogue status")
+    }
+
+    /// #175: librespot that said itself it couldn't start (no network at boot), or found no login (`NotConfigured`), is
+    /// started when the Catalogue logs in, so a play that waited for that login finds it starting.
     #[tokio::test]
     async fn librespot_waiting_for_a_login_starts_when_the_catalogue_logs_in() {
-        let ready = proto::CatalogueStatus::Ready { username: "someone".into(), country: "XX".into(), premium: true };
-        for (status, restarts) in [
-            (proto::EngineStatus::Failed { message: "librespot couldn't start".into() }, true),
-            (proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() }, true),
-            (proto::EngineStatus::Ready { device_name: "D".into(), active: true, version: "v".into(), expires_in_days: None }, false),
-        ] {
+        // its own `Failed`, through the Engine's task
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (commands, to_engine) = mpsc::channel(16);
+        hub.commands = commands;
+        hub.engine_kind = proto::EngineKind::Librespot;
+        let hub = Arc::new(hub);
+        let (seen, mut engine) = mpsc::channel(16);
+        tokio::spawn(run_engine(Box::new(CouldntStart(seen)), hub.clone(), to_engine));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::Failed { .. })) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("librespot never said it failed");
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, hub.clone()));
+        tx.send(CatEvent::Status(ready_status())).await.unwrap();
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
+        assert_eq!(sent, Some(Command::RestartEngine), "its own Failed");
+        // no login found
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (commands, mut engine) = mpsc::channel(16);
+        hub.commands = commands;
+        hub.engine_kind = proto::EngineKind::Librespot;
+        hub.engine_status = Mutex::new(Some(proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() }));
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, Arc::new(hub)));
+        tx.send(CatEvent::Status(ready_status())).await.unwrap();
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
+        assert_eq!(sent, Some(Command::RestartEngine), "NotConfigured");
+    }
+
+    /// #175 (review): a librespot that runs isn't restarted when the Catalogue logs in, also not when Connect said
+    /// "isn't on Spotify Connect" (a `Failed` from the cluster, not from librespot).
+    #[tokio::test]
+    async fn a_running_librespot_is_not_restarted_on_a_login() {
+        let on_connect = proto::EngineStatus::Ready { device_name: "D".into(), active: true, version: "v".into(), expires_in_days: None };
+        let off_connect = proto::EngineStatus::Failed { message: "\"D\" isn't on Spotify Connect: Ctrl+K → \"Restart the player\"".into() };
+        for status in [on_connect, off_connect] {
             let mut hub = Arc::into_inner(test_hub()).expect("one owner");
             let (commands, mut engine) = mpsc::channel(16);
             hub.commands = commands;
             hub.engine_kind = proto::EngineKind::Librespot;
-            hub.engine_status = Mutex::new(Some(status.clone()));
+            let hub = Arc::new(hub);
             let (tx, rx) = mpsc::channel(16);
-            tokio::spawn(run_catalogue(rx, Arc::new(hub)));
-            tx.send(CatEvent::Status(ready.clone())).await.unwrap();
+            tokio::spawn(run_catalogue(rx, hub.clone()));
+            // as Connect says it, through the Catalogue
+            tx.send(CatEvent::Engine(EngineEvent::Status(status.clone()))).await.unwrap();
+            tx.send(CatEvent::Status(ready_status())).await.unwrap();
             let sent = tokio::time::timeout(std::time::Duration::from_millis(500), engine.recv()).await.ok().flatten();
-            assert_eq!(sent == Some(Command::RestartEngine), restarts, "{status:?}: {sent:?}");
+            assert_eq!(sent, None, "{status:?}");
+            assert_eq!(*hub.engine_status.lock().await, Some(status));
         }
+    }
+
+    /// #175 (Q200, review): a saved login the keyring never gave shows as logged out (Home and the library go from what
+    /// Clients are shown), but the copy on disk stays for the next start; a real logout removes it.
+    #[tokio::test]
+    async fn a_login_never_found_keeps_the_copy_on_disk_and_a_logout_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("home-and-library.json");
+        let l = last_seen::LastSeen::at(file.clone());
+        l.claim("someone");
+        l.write(Some(proto::HomeFeed::default()), None);
+        l.flush();
+        assert!(file.exists());
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        hub.last_seen = Some(l);
+        hub.home = Mutex::new(Some(proto::HomeFeed::default()));
+        let hub = Arc::new(hub);
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, hub.clone()));
+        let mut events = hub.events.subscribe();
+        tx.send(CatEvent::NoSavedLogin).await.unwrap();
+        assert_eq!(next_catalogue(&mut events).await, proto::CatalogueStatus::LoggedOut, "shown as logged out");
+        assert!(hub.home.lock().await.is_none(), "Clients aren't shown Home");
+        hub.last_seen.as_ref().unwrap().flush();
+        assert!(file.exists(), "the copy on disk went");
+        tx.send(CatEvent::Status(proto::CatalogueStatus::LoggedOut)).await.unwrap();
+        next_catalogue(&mut events).await;
+        hub.last_seen.as_ref().unwrap().flush();
+        assert!(!file.exists(), "a real logout keeps it");
     }
 
     /// A1: a background task that panics is named in the health view and started again.
