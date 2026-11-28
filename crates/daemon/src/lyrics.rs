@@ -1,6 +1,7 @@
 //! Lyrics (#14): Spotify's own (spclient `color-lyrics`, through the Catalogue session), else LRCLIB
 //! (<https://lrclib.net>, free and open; only artist, title, album and duration are sent).
 
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -265,7 +266,7 @@ pub fn parse_lrclib(uri: &str, v: &Value) -> Option<Lyrics> {
     (!lines.is_empty()).then(|| Lyrics { uri: uri.into(), synced: false, lines, source: "LRCLIB".into(), ..Default::default() })
 }
 
-/// LRCLIB's turn: held for a whole lookup (both its asks), so lookups go one at a time; when its last request went.
+/// LRCLIB's turn: held for a whole lookup (all its asks), so lookups go one at a time; when its last request went.
 static LRCLIB_TURN: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
 /// The least time between two requests to LRCLIB.
 const LRCLIB_SPACING: Duration = Duration::from_millis(300);
@@ -292,31 +293,167 @@ fn quiet_left(now_ms: u64) -> Option<u64> {
     (now_ms < until).then(|| (until - now_ms).div_ceil(1000))
 }
 
-/// Ask LRCLIB: with the album, then without it if that finds nothing (`asks`). `Ok(None)` when it has nothing, `Err`
-/// when it couldn't be asked, including while it has asked us to wait.
-pub async fn lrclib(uri: &str, artist: &str, title: &str, album: Option<&str>, duration_ms: u64) -> Result<Option<Lyrics>, String> {
-    // one lookup at a time, its requests spaced (LRCLIB's docs: sequential, 200–500 ms apart)
-    let mut turn = LRCLIB_TURN.lock().await;
+/// How much the length of a search's word-timed version may differ from the track's (LRCLIB's own `/api/get`
+/// matches within 2 s too).
+const SAME_LENGTH_MS: f64 = 2_000.0;
+
+/// What an LRCLIB lookup is for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Want {
+    /// lyrics, no Karaoke Widget on screen: `/api/get` alone
+    Lines,
+    /// lyrics for a Karaoke Widget: `/api/get`, then one search when its best match times only lines (the owner, Q183)
+    Words,
+    /// a word-timed version of a song whose `/api/get` answer timed only lines (asked without a Karaoke Widget): the
+    /// search alone
+    SearchOnly,
+}
+
+/// Ask LRCLIB: with the album, then without it if that finds nothing (`asks`); for a Karaoke Widget (`want`), one
+/// search for a word-timed version of the same song when the best match times only lines. `Ok(None)` when it has
+/// nothing (a search finding nothing word-timed), `Err` when it couldn't be asked, including while it has asked us to
+/// wait.
+pub async fn lrclib(uri: &str, artist: &str, title: &str, album: Option<&str>, duration_ms: u64, want: Want) -> Result<Option<Lyrics>, String> {
     let http = reqwest::Client::builder()
         .user_agent(concat!("Singularity/", env!("CARGO_PKG_VERSION"), " (https://github.com/publicusr/singularity)"))
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
-    let q = vec![("artist_name", artist.to_string()), ("track_name", title.to_string()), ("duration", (duration_ms / 1000).to_string())];
-    for q in asks(q, album) {
-        // (checked after the wait for the turn: the lookup before may have been told to wait)
-        if let Some(s) = quiet_left(singularity_proto::now_ms()) {
-            return Err(format!("LRCLIB asked us to wait ({s} s left)"));
+    let ask = move |path: &'static str, q: Vec<(&'static str, String)>| -> BoxFuture<'static, Result<Answer, String>> {
+        let http = http.clone();
+        Box::pin(async move {
+            let resp = http.get(format!("https://lrclib.net{path}")).query(&q).send().await.map_err(|e| e.to_string())?;
+            let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let status = resp.status().as_u16();
+            let body = if resp.status().is_success() { resp.bytes().await.map_err(|e| e.to_string())?.to_vec() } else { vec![] };
+            Ok(Answer { status, retry_after, body })
+        })
+    };
+    lookup(&ask, uri, artist, title, album, duration_ms, want).await
+}
+
+/// One answer from LRCLIB: its status, its `Retry-After`, its body (a success's only).
+struct Answer {
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+}
+
+/// How a request goes to LRCLIB: an endpoint (`/api/get`, `/api/search`) and its query.
+type Ask = dyn Fn(&'static str, Vec<(&'static str, String)>) -> BoxFuture<'static, Result<Answer, String>> + Sync;
+
+/// `lrclib`, its requests sent through `ask`.
+async fn lookup(ask: &Ask, uri: &str, artist: &str, title: &str, album: Option<&str>, duration_ms: u64, want: Want) -> Result<Option<Lyrics>, String> {
+    // one lookup at a time, its requests spaced (LRCLIB's docs: sequential, 200–500 ms apart)
+    let mut turn = LRCLIB_TURN.lock().await;
+    let mut best = None;
+    if want != Want::SearchOnly {
+        let q = vec![("artist_name", artist.to_string()), ("track_name", title.to_string()), ("duration", (duration_ms / 1000).to_string())];
+        let mut record = None;
+        for q in asks(q, album) {
+            if let Some(v) = send(ask, &mut turn, "/api/get", q).await? {
+                record = Some(v);
+                break;
+            }
         }
-        if let Some(last) = *turn {
-            tokio::time::sleep(LRCLIB_SPACING.saturating_sub(last.elapsed())).await;
-        }
-        *turn = Some(tokio::time::Instant::now());
-        if let Some(v) = lrclib_get(&http, &q).await? {
-            return Ok(parse_lrclib(uri, &v));
+        let Some(record) = record else { return Ok(None) };
+        best = parse_lrclib(uri, &record);
+        let lines_only = best.as_ref().is_some_and(|l| l.synced && l.lines.iter().all(|x| x.words.is_empty()));
+        if !(want == Want::Words && lines_only) {
+            return Ok(best);
         }
     }
-    Ok(None)
+    let q = vec![("track_name", title.to_string()), ("artist_name", artist.to_string())];
+    match send(ask, &mut turn, "/api/search", q).await {
+        Ok(Some(Value::Array(records))) => {
+            if let Some(w) = word_timed(uri, &records, artist, title, duration_ms) {
+                tracing::info!("lyrics for {uri}: LRCLIB's best match times lines only, a search found a word-timed version");
+                return Ok(Some(w));
+            }
+        }
+        Ok(_) => {}
+        // (the best match stands)
+        Err(e) => tracing::info!("lyrics for {uri}: LRCLIB search failed: {e}"),
+    }
+    Ok(best)
+}
+
+/// One request in a lookup's turn, `LRCLIB_SPACING` after the one before at least, none while LRCLIB has asked us to
+/// wait: the answer's JSON, `None` on a 404.
+async fn send(ask: &Ask, last: &mut Option<tokio::time::Instant>, path: &'static str, q: Vec<(&'static str, String)>) -> Result<Option<Value>, String> {
+    // (checked after the wait for the turn: the lookup before may have been told to wait)
+    if let Some(s) = quiet_left(singularity_proto::now_ms()) {
+        return Err(format!("LRCLIB asked us to wait ({s} s left)"));
+    }
+    if let Some(at) = *last {
+        tokio::time::sleep(LRCLIB_SPACING.saturating_sub(at.elapsed())).await;
+    }
+    *last = Some(tokio::time::Instant::now());
+    let a = ask(path, q).await?;
+    // (a jitter from the clock's nanoseconds: no randomness crate for this)
+    let jitter = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as f64 / 1e9;
+    if let Some(wait) = wait_asked(a.status, a.retry_after.as_deref(), jitter) {
+        LRCLIB_QUIET_UNTIL.fetch_max(singularity_proto::now_ms() + wait.as_millis() as u64, Ordering::Relaxed);
+        return Err(format!("HTTP {}: LRCLIB asks us to wait {} s", a.status, wait.as_secs()));
+    }
+    match a.status {
+        404 => Ok(None),
+        200..=299 => serde_json::from_slice(&a.body).map(Some).map_err(|e| e.to_string()),
+        s => Err(format!("HTTP {s}")),
+    }
+}
+
+/// Of a search's `records`, the word-timed version of `artist`'s `title`, `duration_ms` long: the closest in length
+/// within `SAME_LENGTH_MS` whose words parse.
+fn word_timed(uri: &str, records: &[Value], artist: &str, title: &str, duration_ms: u64) -> Option<Lyrics> {
+    word_timed_records(records, artist, title, duration_ms).into_iter().find_map(|r| parse_lrclib(uri, r).filter(|l| l.lines.iter().any(|x| !x.words.is_empty())))
+}
+
+/// The word-timed records of a search that are `artist`'s `title` (`same_song`), within `SAME_LENGTH_MS` of
+/// `duration_ms` (no instrumentals), closest first.
+fn word_timed_records<'a>(records: &'a [Value], artist: &str, title: &str, duration_ms: u64) -> Vec<&'a Value> {
+    let mut near: Vec<(f64, &Value)> = records
+        .iter()
+        .filter(|r| r["hasWordSync"].as_bool() == Some(true) && r["instrumental"].as_bool() != Some(true))
+        .filter(|r| same_song(r["artistName"].as_str().unwrap_or(""), r["trackName"].as_str().unwrap_or(""), artist, title))
+        .filter_map(|r| Some(((r["duration"].as_f64()? * 1000.0 - duration_ms as f64).abs(), r)))
+        .filter(|(d, _)| *d <= SAME_LENGTH_MS)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Whether a search's record (`artist`, `title`) is the song asked for (`want_artist`, `want_title`): the same artist,
+/// whatever the case (or the first one it credits: "A, B", "A & B"), and one title's words a run of the other's
+/// (whole words, whatever the case) once credits in brackets ("(feat. …)", "(Prod. …)", "[with …]") are dropped.
+fn same_song(artist: &str, title: &str, want_artist: &str, want_title: &str) -> bool {
+    let first = artist.split([',', '&']).next().unwrap_or("").trim();
+    let artist_ok = [artist.trim(), first].iter().any(|a| a.to_lowercase() == want_artist.trim().to_lowercase());
+    let words = |t: &str| bare_title(t).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (words(title), words(want_title));
+    // `short`'s words in a row somewhere in `long`
+    let within = |short: &[String], long: &[String]| !short.is_empty() && long.windows(short.len()).any(|w| w == short);
+    artist_ok && (within(&a, &b) || within(&b, &a))
+}
+
+/// A title in lower case without bracketed credits ("(feat. X)", "(ft. X)", "(Prod. X)", "[with X]").
+fn bare_title(t: &str) -> String {
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(i) = rest.find(['(', '[']) {
+        let close = if rest[i..].starts_with('(') { ')' } else { ']' };
+        let inner = &rest[i + 1..];
+        let end = inner.find(close).map_or(inner.len(), |e| e + 1);
+        let word = inner.trim_start().to_lowercase();
+        let credit = ["feat", "ft.", "ft ", "prod", "with "].iter().any(|c| word.starts_with(c));
+        out.push_str(&rest[..i]);
+        if !credit {
+            out.push_str(&rest[i..i + 1 + end.min(inner.len())]);
+        }
+        rest = &inner[end.min(inner.len())..];
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// What to ask LRCLIB, in turn until one finds the song: with the album, then without it. LRCLIB finds nothing when it
@@ -330,25 +467,6 @@ fn asks(q: Vec<(&'static str, String)>, album: Option<&str>) -> Vec<Vec<(&'stati
         }
         None => vec![q],
     }
-}
-
-/// One `/api/get`: the record, `None` on a 404.
-async fn lrclib_get(http: &reqwest::Client, q: &[(&'static str, String)]) -> Result<Option<Value>, String> {
-    let resp = http.get("https://lrclib.net/api/get").query(q).send().await.map_err(|e| e.to_string())?;
-    let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok());
-    // (a jitter from the clock's nanoseconds: no randomness crate for this)
-    let jitter = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as f64 / 1e9;
-    if let Some(wait) = wait_asked(resp.status().as_u16(), retry_after, jitter) {
-        LRCLIB_QUIET_UNTIL.fetch_max(singularity_proto::now_ms() + wait.as_millis() as u64, Ordering::Relaxed);
-        return Err(format!("HTTP {}: LRCLIB asks us to wait {} s", resp.status(), wait.as_secs()));
-    }
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    serde_json::from_slice(&resp.bytes().await.map_err(|e| e.to_string())?).map(Some).map_err(|e| e.to_string())
 }
 
 /// How one source answered.
@@ -498,6 +616,7 @@ plain: |
 
     #[test]
     fn lrclib_is_left_alone_as_long_as_it_asks() {
+        let _quiet = QUIET.lock().unwrap_or_else(|e| e.into_inner());
         // Retry-After in seconds, plus up to 30 % jitter; an HTTP date or none: a minute (429), a second (503)
         assert_eq!(wait_asked(429, Some("12"), 0.0), Some(Duration::from_secs(12)));
         assert_eq!(wait_asked(429, Some(" 10 "), 1.0), Some(Duration::from_secs(13)));
@@ -513,9 +632,126 @@ plain: |
         assert_eq!(quiet_left(now + 19_500), Some(1));
         assert_eq!(quiet_left(now + 20_000), None);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let got = rt.block_on(lrclib("u", "A", "T", Some("LP"), 200_000));
+        let got = rt.block_on(lrclib("u", "A", "T", Some("LP"), 200_000, Want::Words));
         assert!(got.as_ref().is_err_and(|e| e.contains("wait")), "{got:?}");
         LRCLIB_QUIET_UNTIL.store(0, Ordering::Relaxed);
+    }
+
+    /// Serializes the tests that touch LRCLIB's wait (`LRCLIB_QUIET_UNTIL`, process-wide).
+    static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A search answer as LRCLIB gives it today (2026-11, recorded from `/api/search`): records of `/api/get`'s fields,
+    /// lengths in seconds or none, word-timed and line-only versions of one song. Cut to five records of two lines; the
+    /// names, words and lengths are invented: 3 line-only (no length), 4 word-timed 169.7 s, 5 line-only 243 s, 6
+    /// word-timed 241.4 s, 7 word-timed 242.56 s.
+    const SEARCH: &str = include_str!("../tests/fixtures/lrclib-search.json");
+
+    /// A stand-in LRCLIB: `/api/get` answers `get` (None: a 404), `/api/search` answers `search` (Err: that status,
+    /// with a `Retry-After` of 5 s); every request is written down in `asked`.
+    fn stand_in(get: Option<Value>, search: Result<Value, u16>, asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> Box<Ask> {
+        Box::new(move |path: &'static str, q: Vec<(&'static str, String)>| -> BoxFuture<'static, Result<Answer, String>> {
+            asked.lock().unwrap().push(format!("{path}?{}", q.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")));
+            let ok = |v: &Value| Answer { status: 200, retry_after: None, body: serde_json::to_vec(v).unwrap() };
+            let a = match (path, &get, &search) {
+                ("/api/get", Some(v), _) => ok(v),
+                ("/api/get", None, _) => Answer { status: 404, retry_after: None, body: vec![] },
+                (_, _, Ok(v)) => ok(v),
+                (_, _, Err(s)) => Answer { status: *s, retry_after: Some("5".into()), body: vec![] },
+            };
+            Box::pin(async move { Ok(a) })
+        })
+    }
+
+    #[test]
+    fn a_line_only_best_match_leads_to_one_search_for_a_word_timed_version() {
+        let _quiet = QUIET.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut line_only: Value = serde_json::from_str(RECORDED).unwrap();
+        line_only["hasWordSync"] = false.into();
+        let search: Value = serde_json::from_str(SEARCH).unwrap();
+        let run = |get: Option<Value>, search: Result<Value, u16>, want: Want| {
+            let asked = std::sync::Arc::default();
+            let ask = stand_in(get, search, std::sync::Arc::clone(&asked));
+            let got = rt.block_on(lookup(&ask, "u", "Nikt", "Wymyślona piosenka", Some("Wymyślony album"), 243_000, want));
+            (got, asked.lock().unwrap().clone())
+        };
+        let words = |l: &Lyrics| l.lines.iter().any(|x| !x.words.is_empty());
+        // a Karaoke Widget on screen: the get, then one search for the same track and artist, which has a word-timed
+        // version within 2 s of the track's length
+        let (got, asked) = run(Some(line_only.clone()), Ok(search.clone()), Want::Words);
+        assert_eq!(asked, ["/api/get?artist_name=Nikt&track_name=Wymyślona piosenka&duration=243&album_name=Wymyślony album", "/api/search?track_name=Wymyślona piosenka&artist_name=Nikt"]);
+        let l = got.unwrap().unwrap();
+        assert!(l.synced && l.source == "LRCLIB" && words(&l), "{l:?}");
+        assert_eq!(l.lines[0].words.iter().map(|w| w.text.as_str()).collect::<String>(), "Lampy nad rzeką gasną powoli");
+        // none on screen: no search, the best match as it is
+        let (got, asked) = run(Some(line_only.clone()), Ok(search.clone()), Want::Lines);
+        let l = got.unwrap().unwrap();
+        assert!(asked.len() == 1 && !words(&l) && l.lines[0].text == "Paper boats drift past, the harbour wall", "{asked:?}");
+        // a word-timed best match: no search
+        let (got, asked) = run(Some(serde_json::from_str(RECORDED).unwrap()), Ok(search.clone()), Want::Words);
+        assert!(asked.len() == 1 && words(&got.unwrap().unwrap()), "{asked:?}");
+        // nothing word-timed of the same length, the search failing: the best match stands, after the one search
+        let (got, asked) = run(Some(line_only.clone()), Ok(Value::Array(search.as_array().unwrap()[..3].to_vec())), Want::Words);
+        assert!(asked.len() == 2 && !words(&got.unwrap().unwrap()), "{asked:?}");
+        let (got, asked) = run(Some(line_only.clone()), Err(500), Want::Words);
+        assert!(asked.len() == 2 && !words(&got.unwrap().unwrap()), "{asked:?}");
+        // not found at all: the two gets (with the album and without), no search
+        let (got, asked) = run(None, Ok(search.clone()), Want::Words);
+        assert!(asked.len() == 2 && asked.iter().all(|a| a.starts_with("/api/get")) && got == Ok(None), "{asked:?}");
+        // the search told to wait: the best match stands, and LRCLIB is left alone meanwhile, any track
+        let (got, asked) = run(Some(line_only.clone()), Err(429), Want::Words);
+        assert!(asked.len() == 2 && !words(&got.unwrap().unwrap()), "{asked:?}");
+        let (got, asked) = run(Some(line_only.clone()), Ok(search.clone()), Want::Words);
+        assert!(asked.is_empty() && got.is_err_and(|e| e.contains("wait")), "{asked:?}");
+        LRCLIB_QUIET_UNTIL.store(0, Ordering::Relaxed);
+        // a song whose get timed only lines, asked about again for a Karaoke Widget: the search alone, no get again
+        let (got, asked) = run(Some(line_only.clone()), Ok(search), Want::SearchOnly);
+        assert_eq!(asked, ["/api/search?track_name=Wymyślona piosenka&artist_name=Nikt"]);
+        assert!(words(&got.unwrap().unwrap()));
+        let (got, asked) = run(Some(line_only), Ok(Value::Array(vec![])), Want::SearchOnly);
+        assert!(asked.len() == 1 && got == Ok(None), "{asked:?}");
+    }
+
+    #[test]
+    fn the_search_takes_only_the_same_artists_same_song() {
+        // the same artist whatever the case, or the first one a record credits
+        assert!(same_song("nikt", "Wymyślona piosenka", "Nikt", "Wymyślona piosenka"));
+        assert!(same_song("Nikt, Ktoś", "Wymyślona piosenka", "Nikt", "Wymyślona piosenka"));
+        assert!(same_song("Nikt & Ktoś", "Wymyślona piosenka", "Nikt", "Wymyślona piosenka"));
+        assert!(!same_song("Ktoś, Nikt", "Wymyślona piosenka", "Nikt", "Wymyślona piosenka"), "someone else's song");
+        assert!(!same_song("Nikt Inny", "Wymyślona piosenka", "Nikt", "Wymyślona piosenka"));
+        // one title within the other, credits in brackets dropped
+        assert!(same_song("Nikt", "Wymyślona piosenka (Prod. Ktoś)", "Nikt", "Wymyślona piosenka"));
+        assert!(same_song("Nikt", "Wymyślona Piosenka", "Nikt", "Wymyślona piosenka (feat. Ktoś)"));
+        assert!(same_song("Nikt", "Wymyślona piosenka [with Ktoś]", "Nikt", "Wymyślona piosenka (ft. Ktoś)"));
+        assert!(same_song("Nikt", "Wymyślona piosenka - Remastered", "Nikt", "Wymyślona piosenka"));
+        assert!(!same_song("Nikt", "Inna piosenka", "Nikt", "Wymyślona piosenka"));
+        // whole words: a title inside another word is no match
+        assert!(!same_song("Nikt", "Love", "Nikt", "Lovely"));
+        assert!(!same_song("Nikt", "Rain", "Nikt", "Brain Drain"));
+        assert!(same_song("Nikt", "Rain", "Nikt", "Rain on Me"));
+        assert!(same_song("Nikt", "Rain!", "Nikt", "rain"));
+        assert_eq!(bare_title("  Fiji (Prod. Borucci) [feat. X] (Live)"), "fiji (live)");
+        // in a search: someone else's record of the same length is no match
+        let mut search: Vec<Value> = serde_json::from_str(SEARCH).unwrap();
+        search[4]["artistName"] = "Ktoś".into();
+        assert_eq!(word_timed_records(&search, "Nikt", "Wymyślona piosenka", 243_000).iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [6]);
+        search[3]["trackName"] = "Inna piosenka".into();
+        assert!(word_timed_records(&search, "Nikt", "Wymyślona piosenka", 243_000).is_empty());
+    }
+
+    #[test]
+    fn the_search_takes_the_closest_word_timed_version_of_the_same_length() {
+        let search: Vec<Value> = serde_json::from_str(SEARCH).unwrap();
+        let ids = |ms: u64| word_timed_records(&search, "Nikt", "Wymyślona piosenka", ms).iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(243_000), [7, 6]);
+        assert_eq!(ids(241_000), [6, 7]);
+        assert_eq!(ids(170_500), [4]);
+        assert_eq!(ids(250_000), [] as [u64; 0]);
+        // an instrumental is no version to sing
+        let mut inst = search.clone();
+        inst[4]["instrumental"] = true.into();
+        assert_eq!(word_timed_records(&inst, "Nikt", "Wymyślona piosenka", 243_000).iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [6]);
     }
 
     #[test]
