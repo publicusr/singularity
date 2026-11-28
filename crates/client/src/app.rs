@@ -2731,6 +2731,7 @@ impl App {
         if self.nudge.due.is_some_and(|d| Instant::now() >= d) {
             self.flush_nudge();
         }
+        self.demo_tick();
     }
 
     fn flush_nudge(&mut self) {

@@ -779,3 +779,78 @@ fn demo_home_and_the_player_as_drawn() {
     }
     assert!(!screen.contains(ALBUMS));
 }
+
+// ── a Daemon that doesn't answer Home's looks (#170) ─────────────
+
+/// Time passing for a Client: its last look for Home was asked or answered [`PEEK_WAIT`] ago.
+fn looks_waited(app: &mut crate::app::App) {
+    let d = app.demo.as_mut().unwrap();
+    d.looked = d.looked.map(|t| t.checked_sub(PEEK_WAIT).expect("an instant that far back"));
+}
+
+/// The Home Pane's cells as drawn at 160×48.
+fn home_drawn(app: &mut crate::app::App) -> String {
+    let screen = render(app, 160, 48);
+    let r = app.layout.compute(ratatui::layout::Rect::new(0, 1, 160, 48 - 5)).rect_of(crate::layout::Widget::Home).unwrap();
+    screen.lines().skip(r.y as usize).take(r.height as usize).map(|l| l.chars().skip(r.x as usize).take(r.width as usize).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+fn peeks_sent(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
+    std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| matches!(c, Command::Peek { .. })).collect()
+}
+
+/// #170 (M3): a Daemon older than `Peek` never answers Home's looks. Home shows the Demo set without the Shelves its
+/// songs would make, as drawn before; after `PEEK_WAIT` with no answer the looks count as failed: asked once more with
+/// the next library, then never again, and Home stays as it was.
+#[test]
+fn an_older_daemon_that_never_answers_a_look_is_not_waited_for() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let mut app = crate::app::App::new(Some(tx));
+    app.demo = Some(demo());
+    connected(&mut app, true, "");
+    app.hear(Event::Library(library()));
+    assert_eq!(peeks_sent(&mut rx).len(), 3, "a look at each Demo playlist");
+    let before = home_drawn(&mut app);
+    assert!(before.contains(PLAYLISTS) && before.contains("Showcase") && !before.contains(ALBUMS) && !before.contains(ARTISTS), "{before}");
+    app.tick();
+    assert!(app.demo.as_ref().unwrap().failed.is_empty(), "not given up on at once");
+    looks_waited(&mut app);
+    app.tick();
+    assert_eq!(app.demo.as_ref().unwrap().failed.len(), 3, "given up on");
+    assert_eq!(home_drawn(&mut app), before, "Home as it was");
+    app.hear(Event::Library(library()));
+    assert_eq!(peeks_sent(&mut rx).len(), 3, "asked once more with the next library");
+    looks_waited(&mut app);
+    app.tick();
+    app.hear(Event::Library(library()));
+    assert!(peeks_sent(&mut rx).is_empty(), "and not a third time");
+    assert_eq!(home_drawn(&mut app), before);
+}
+
+/// #170 (M3): a list whose look never answers no longer holds the artists' pictures back: after `PEEK_WAIT` they're
+/// asked for and show on Home's Cards; the list's songs still count if they come later.
+#[test]
+fn a_look_that_never_answers_stops_holding_back_the_artists_pictures() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let mut app = crate::app::App::new(Some(tx));
+    app.demo = Some(demo());
+    connected(&mut app, true, "");
+    app.hear(Event::Library(library()));
+    peeks_sent(&mut rx);
+    app.hear(peeked(songs("spotify:playlist:show1", &[("a", "Orbits", &["Nova"])])));
+    app.hear(peeked(songs("spotify:playlist:friend", &[("b", "Tides", &["Mira"])])));
+    app.tick();
+    assert!(peeks_sent(&mut rx).is_empty(), "the artists wait for the last list");
+    looks_waited(&mut app);
+    app.tick();
+    let sent = peeks_sent(&mut rx);
+    assert!(sent.contains(&peek("spotify:artist:Nova")) && sent.contains(&peek("spotify:artist:Mira")), "{sent:?}");
+    let nova = singularity_proto::ArtistPage { uri: "spotify:artist:Nova".into(), name: "Nova".into(), image_url: Some("https://i.example/nova".into()), ..Default::default() };
+    app.hear(Event::Peeked { uri: nova.uri.clone(), tracks: None, artist: Some(nova) });
+    let home = app.home.clone().unwrap();
+    let card = home.shelves.iter().find(|s| s.title == ARTISTS).and_then(|s| s.cards.iter().find(|c| c.name == "Nova")).unwrap();
+    assert_eq!(card.image_url.as_deref(), Some("https://i.example/nova"));
+    // the list given up on answers after all: its album joins Home
+    app.hear(peeked(songs("spotify:playlist:deep", &[("c", "Dunes", &["Mira"])])));
+    assert!(cards(app.home.as_ref().unwrap(), ALBUMS).contains(&"Dunes".to_string()));
+}
