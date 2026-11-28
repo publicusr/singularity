@@ -522,6 +522,24 @@ async fn a_stream_of_searches_lets_queued_work_through() {
     assert_eq!(order, ["s1", "s2", "s3", "qA", "s4", "qB"]);
 }
 
+/// #176: typing on while a search is with Spotify sends a search at each pause. Those the user has typed past are
+/// never made: once the search out comes back, only the newest goes, and nothing runs ahead of it.
+#[tokio::test]
+async fn searches_typed_past_while_one_is_with_spotify_are_never_made() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(100));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    tx.send(CatCmd::Search("red".into())).await.unwrap();
+    until_asked(&f, "searchDesktop", 1).await;
+    for q in ["red hot", "red hot chili", "red hot chili peppers"] {
+        tx.send(CatCmd::Search(q.into())).await.unwrap();
+    }
+    for want in ["red", "red hot chili peppers"] {
+        assert_eq!(next(&mut ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await, want);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"]);
+}
+
 /// Send each of `words` as a search while the one before it is with Spotify.
 async fn type_while_searching(f: &Fixtures, tx: &mpsc::Sender<CatCmd>, words: &[&str]) {
     for (i, q) in words.iter().enumerate() {
