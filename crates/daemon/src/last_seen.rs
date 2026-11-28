@@ -63,13 +63,13 @@ impl LastSeen {
                 for job in rx {
                     match job {
                         Job::Write(bytes) => {
-                            if let Err(e) = write_private(&file, &bytes) {
+                            if let Err(e) = write(&file, &bytes) {
                                 tracing::warn!("couldn't keep the Home and library for the next start: {e}");
                             }
                         }
                         Job::Remove => {
                             // (a write cut short leaves its temp file)
-                            for f in [file.clone(), file.with_extension("json.part")] {
+                            for f in std::iter::once(file.clone()).chain(temp_files(&file)) {
                                 match std::fs::remove_file(&f) {
                                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("couldn't remove {}: {e}", f.display()),
                                     _ => {}
@@ -164,18 +164,21 @@ impl LastSeen {
     }
 }
 
-/// Write `bytes` to `path` owner-only, all at once: a temp file, synced, then renamed over it (a crash mid-write
-/// leaves the old file).
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("json.part");
-    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+/// Write `bytes` to `path` owner-only, all at once, with the LocalStore's writer (`store::write_private`: a crash
+/// mid-write leaves the old file).
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+    crate::store::write_private(path, bytes)
+}
+
+/// The temp files writes cut short left beside `path`: the store writer's `.<name>.<pid>.<suffix>.tmp`, and an older
+/// build's `<name>.part`.
+fn temp_files(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return vec![] };
+    let ours = |n: &str| n.strip_prefix('.').and_then(|n| n.strip_prefix(name)).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"));
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(ours)).map(|e| e.path()).collect();
+    v.push(dir.join(format!("{name}.part")));
+    v
 }
 
 #[cfg(test)]
@@ -254,13 +257,19 @@ mod tests {
     fn a_delete_stops_writes_until_a_logout_and_login_or_another_account() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.json");
-        std::fs::write(path.with_extension("json.part"), b"{").unwrap();
+        // a cut-short write's temp file, this build's and an older one's
+        let (temp, old_temp) = (dir.path().join(".f.json.12.34.tmp"), path.with_extension("json.part"));
+        std::fs::write(&temp, b"{").unwrap();
+        std::fs::write(&old_temp, b"{").unwrap();
+        let other = dir.path().join(".g.json.12.34.tmp");
+        std::fs::write(&other, b"{").unwrap();
         let l = LastSeen::at(path.clone());
         l.claim("alice");
         l.write(Some(home("Alice's")), None);
         l.delete();
         l.flush();
-        assert!(!path.exists() && !path.with_extension("json.part").exists(), "the file and a cut-short write's temp file go");
+        assert!(!path.exists() && !temp.exists() && !old_temp.exists(), "the file and a cut-short write's temp files go");
+        assert!(other.exists(), "another file's temp file stays");
         let kept = |l: &LastSeen| {
             l.write(Some(home("again")), Some(library("again")));
             l.flush();
