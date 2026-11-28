@@ -82,9 +82,12 @@ impl App {
             // popular tracks on top, Shelves below: over a track (or with no Shelves) the tracks, else the Shelves
             Page::Artist(a) => {
                 let n = a.page.as_ref().map_or(0, |p| p.top_tracks.len());
-                if n > 0 && (on_song || a.feed.shelves.is_empty()) {
-                    a.top_wheeled.by(&mut a.top_first, rows * if coarse { 5 } else { 1 }, a.top_sel);
+                let step = rows * if coarse { 5 } else { 1 };
+                if n > 0 && (on_song || a.feed.shelves.is_empty()) && (a.feed.shelves.is_empty() || !a.top_stop(step)) {
+                    a.top_wheeled.by(&mut a.top_first, step, a.top_sel);
                 } else {
+                    // (over tracks that all show, or whose view is at its end that way, the Shelves below move, as
+                    // under Search's songs: #181)
                     self.shelves_wheel(x, y, rows, coarse);
                 }
             }

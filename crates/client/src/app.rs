@@ -517,6 +517,8 @@ pub enum Target {
     Queued { uri: String, uid: String, name: String, queued: bool },
     /// any other track (an artist's popular tracks)
     Track { uri: String, name: String },
+    /// a song or episode of Search's results: using its menu keeps the search as a recent search (#181)
+    Found { uri: String, name: String },
     /// a sidebar row: a playlist, album, artist or folder of the library
     Library { uri: String, name: String },
     /// a Pane, by its identity
@@ -1681,7 +1683,7 @@ impl App {
     fn stats_menu(&mut self, i: usize, at: Option<(u16, u16)>) {
         if let Some((crate::stats::Section::Tracks, row)) = self.stats_entry(i) {
             let at = at.or_else(|| self.hit_rect(&Hit::StatsRow(i)).map(|r| (r.x + 4, r.y + 1)));
-            self.open_track_menu(row.track_uri, row.name, at);
+            self.open_track_menu(Target::Track { uri: row.track_uri, name: row.name }, at);
         }
     }
 
@@ -1872,8 +1874,11 @@ impl App {
     }
 
     /// Put `p` in the main Pane (no history change); the page left goes with its view (a list's stays as it was:
-    /// sort, filter, scroll).
+    /// sort, filter, scroll). Search left keeps its words as a recent search if their results showed (Q210 B).
     fn show(&mut self, p: PageName) {
+        if matches!(self.page, Page::Search) && p != PageName::Search {
+            self.search.keep_shown();
+        }
         self.page = Page::Home;
         self.focus_on(Widget::Home);
         self.page = match p {
@@ -2068,6 +2073,11 @@ impl App {
     /// The device that's playing, when it isn't Singularity's own.
     pub fn remote_device(&self) -> Option<&singularity_proto::Device> {
         self.devices.iter().find(|d| d.active && !d.is_engine)
+    }
+
+    /// Whether (x, y) is on a song row of Search's results (its artist links and ♥ are on it).
+    fn on_search_row(&self, x: u16, y: u16) -> bool {
+        matches!(self.page, Page::Search) && self.hits.iter().any(|(r, h)| matches!(h, Hit::SearchTrack(_)) && r.y == y && x >= r.x && x < r.right())
     }
 
     fn play_search_track(&mut self, i: usize) {
@@ -2387,15 +2397,16 @@ impl App {
         self.open_popup(Popup::Menu(Menu { at, target, items, selected: 0 }));
     }
 
-    /// Right-click on any other track (search results, an artist's popular tracks).
-    fn open_track_menu(&mut self, uri: String, name: String, at: Option<(u16, u16)>) {
+    /// Right-click on any other track (`target`: search results, an artist's popular tracks).
+    fn open_track_menu(&mut self, target: Target, at: Option<(u16, u16)>) {
+        let Some((uri, ..)) = self.target_track(&target) else { return };
         let mut items = vec![("Play next".to_string(), MenuAct::PlayNext), ("Add to queue".into(), MenuAct::Queue), ("Add to playlist…".into(), MenuAct::AddToPlaylist)];
         if uri.starts_with("spotify:episode:") {
             items.push(("Go to show".into(), MenuAct::GoTo));
         }
         items.extend(self.save_entry(&uri));
         items.push(("Copy link".into(), MenuAct::CopyLink));
-        self.open_popup(Popup::Menu(Menu { at: at.unwrap_or((0, 0)), target: Target::Track { uri, name }, items, selected: 0 }));
+        self.open_popup(Popup::Menu(Menu { at: at.unwrap_or((0, 0)), target, items, selected: 0 }));
     }
 
     /// A ♥ / Save / Follow button. Removing a playlist takes a second click (it may be your own).
@@ -2418,7 +2429,7 @@ impl App {
         match t {
             Target::Card(_) => self.target_card(t).and_then(|c| self.card(c)).map(|k| (k.uri.clone(), k.name.clone(), k.kind.clone())),
             Target::Row(id) => self.open.find(self.page.list()?, id).map(|(_, row)| (row.uri.clone(), row.name.clone(), "track".into())),
-            Target::Queued { uri, name, .. } | Target::Track { uri, name } => Some((uri.clone(), name.clone(), "track".into())),
+            Target::Queued { uri, name, .. } | Target::Track { uri, name } | Target::Found { uri, name } => Some((uri.clone(), name.clone(), "track".into())),
             Target::Library { uri, name } => Some((uri.clone(), name.clone(), uri.split(':').nth(1).unwrap_or("").into())),
             Target::Pane(_) => None,
         }
@@ -2429,6 +2440,10 @@ impl App {
         let Some((_, act)) = m.items.get(i).cloned() else { return };
         if let Target::Pane(id) = m.target {
             return self.pane_menu_run(id, act);
+        }
+        // a search result (a song, or a Card of its Shelves) used from its menu: the search is worth remembering
+        if matches!(m.target, Target::Found { .. }) || (matches!(m.target, Target::Card(_)) && matches!(self.page, Page::Search)) {
+            self.search.remember();
         }
         let Some((uri, name, kind)) = self.target_track(&m.target) else {
             // (another Client took it out, or the list was fetched again without it)
@@ -2916,19 +2931,19 @@ impl App {
                     }
                     Some(Hit::TopWeek(i)) if self.top_week_tracks => {
                         if let Some(t) = self.stats.get(&singularity_proto::StatsPeriod::Week).and_then(|s| s.top_tracks.get(i)).cloned() {
-                            self.open_track_menu(t.track_uri, t.name, at);
+                            self.open_track_menu(Target::Track { uri: t.track_uri, name: t.name }, at);
                         }
                     }
                     Some(Hit::SearchTrack(i)) => {
                         let t = self.searching().and_then(|s| s.rows().get(i).cloned());
                         if let Some(t) = t {
-                            self.open_track_menu(t.uri, t.name, at);
+                            self.open_track_menu(Target::Found { uri: t.uri, name: t.name }, at);
                         }
                     }
                     Some(Hit::TopTrack(i)) => {
                         let t = self.page.artist().and_then(|a| a.page.as_ref()?.top_tracks.get(i).cloned());
                         if let Some(t) = t {
-                            self.open_track_menu(t.uri, t.name, at);
+                            self.open_track_menu(Target::Track { uri: t.uri, name: t.name }, at);
                         }
                     }
                     // a Pane's title bar: replace, split, close, move
@@ -3040,7 +3055,13 @@ impl App {
                     Some(Hit::PlayView) => self.play_view(),
                     Some(Hit::SearchBar) => self.run(Action::Search),
                     Some(Hit::ShelfScroll(row, d)) => self.feed_view().scroll_shelf(row, d),
-                    Some(Hit::Link(l)) => self.open_link(&l),
+                    Some(Hit::Link(l)) => {
+                        // an artist of a search result's song: the search is worth remembering
+                        if self.on_search_row(m.column, m.row) {
+                            self.search.remember();
+                        }
+                        self.open_link(&l);
+                    }
                     Some(Hit::DeviceRow(i)) => self.transfer_to(i),
                     Some(Hit::Chip(i)) => {
                         if let Some(s) = self.searching_mut() {
@@ -3062,7 +3083,13 @@ impl App {
                         }
                     }
                     Some(Hit::PlayArtist) => self.play_artist(),
-                    Some(Hit::Save(l)) => self.save_clicked(l),
+                    Some(Hit::Save(l)) => {
+                        // a search result's ♥: the search is worth remembering
+                        if self.on_search_row(m.column, m.row) {
+                            self.search.remember();
+                        }
+                        self.save_clicked(l);
+                    }
                     Some(Hit::TopTrack(i)) => {
                         let double = self.double_click(Clicked::TopTrack(i));
                         if let Some(a) = self.page.artist_mut() {

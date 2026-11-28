@@ -313,6 +313,8 @@ const SLOW_BROWSING: Duration = Duration::from_secs(1);
 /// How a search was answered, for its log line.
 enum Searched {
     Kept,
+    /// the same words were already with Spotify: that answer is theirs too (#181)
+    Joined,
     Found { spotify: Duration, read: Duration, found: usize },
     Failed { spotify: Duration },
 }
@@ -323,6 +325,7 @@ fn search_line(waited: Duration, behind: &str, how: &Searched, all: Duration) ->
     let ms = |d: Duration| d.as_millis();
     let how = match how {
         Searched::Kept => "answered from what was kept".to_string(),
+        Searched::Joined => "the same words were already with Spotify".to_string(),
         Searched::Found { spotify, read, found } => format!("Spotify {} ms, read {} ms, {found} results", ms(*spotify), ms(*read)),
         Searched::Failed { spotify } => format!("Spotify failed after {} ms", ms(*spotify)),
     };
@@ -331,6 +334,27 @@ fn search_line(waited: Duration, behind: &str, how: &Searched, all: Duration) ->
 
 /// Searches made in a row ahead of queued work before one queued command runs: typing can't hold the rest back.
 const SEARCHES_IN_A_ROW: u32 = 3;
+
+/// Searches with Spotify at once: the one Spotify is answering and the newest beside it (#181). A newer one waits for
+/// a place, replacing any older one waiting (#126).
+const SEARCHES_OUT: usize = 2;
+
+/// A search asked of Spotify, and what its log line needs.
+struct AskedSearch {
+    query: String,
+    came: Instant,
+    waited: Duration,
+    behind: String,
+    spotify: Duration,
+    answer: anyhow::Result<Value>,
+}
+
+/// One search's request to Spotify, owning all it uses: newer searches go out while it is out (#181).
+async fn ask_search<Q: Fetch>(mut q: Q, query: String, came: Instant, waited: Duration, behind: String) -> AskedSearch {
+    let asked = Instant::now();
+    let answer = q.query("searchDesktop", library::search_vars(query.trim())).await;
+    AskedSearch { query, came, waited, behind, spotify: asked.elapsed(), answer }
+}
 
 struct State<Q> {
     dirs: Dirs,
@@ -366,6 +390,8 @@ struct State<Q> {
     searches: HashMap<String, (Instant, singularity_proto::SearchResults)>,
     /// the newest search not made yet (#126)
     pending: PendingSearch,
+    /// searches made ahead of queued work since a queued command last ran (or in the middle of the one running)
+    in_a_row: u32,
     /// browsing's commands as they come (searches aside), and those taken from it waiting their turn, with the
     /// follow-ups of commands already run (A2: never sent back into the channel). Kept here so a search made in the
     /// middle of long work sees what is queued (a login or logout it mustn't go ahead of).
@@ -770,8 +796,6 @@ async fn browse<Q: Fetch + Sync + Clone>(mut st: State<Q>) {
     } else {
         st.status(CatalogueStatus::LoggedOut).await;
     }
-    // searches made ahead of queued work since a queued command last ran
-    let mut in_a_row = 0;
     loop {
         // (once they're over they never start again: `run` can answer a `LoginWanted` itself from then on)
         st.start_tries.store(st.redial.at_start(), std::sync::atomic::Ordering::SeqCst);
@@ -779,8 +803,7 @@ async fn browse<Q: Fetch + Sync + Clone>(mut st: State<Q>) {
         st.look().await;
         // a search goes ahead of what waits (#126), unless that logs in or out, or typing has held it back long enough
         st.take_arrived();
-        if (st.waiting.is_empty() || in_a_row < SEARCHES_IN_A_ROW) && st.search_between().await {
-            in_a_row += 1;
+        if (st.waiting.is_empty() || st.in_a_row < SEARCHES_IN_A_ROW) && st.search_between().await {
             continue;
         }
         let cmd = match st.waiting.pop_front() {
@@ -794,11 +817,13 @@ async fn browse<Q: Fetch + Sync + Clone>(mut st: State<Q>) {
                 () = tokio::time::sleep(st.redial.every) => continue,
             },
         };
-        in_a_row = 0;
+        st.in_a_row = 0;
         let (name, began) = (cmd_name(&cmd), Instant::now());
         let was = st.begin(name.clone());
         handle(&mut st, cmd).await;
         st.end(was);
+        // (searches made in the middle of it held only it back)
+        st.in_a_row = 0;
         if began.elapsed() >= SLOW_BROWSING {
             tracing::info!("browsing: {name} took {} ms", began.elapsed().as_millis());
         }
@@ -1018,7 +1043,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code() }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1335,7 +1360,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             tokio::select! {
                 () = &mut fetch => return,
                 _ = searched.changed() => {
-                    let search = self.search_between();
+                    let search = self.search_beside();
                     let mut search = std::pin::pin!(search);
                     let mut fetched = false;
                     loop {
@@ -1773,13 +1798,30 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     /// The search that came while browsing was busy, if one did: made now, unless a login or logout is queued (it
     /// waits for that). True if one was made. Long work calls this between two of its requests.
     async fn search_between(&mut self) -> bool {
+        self.search_next(true).await
+    }
+
+    /// The same, for work that goes on beside the search (`home_and_library`): typing holds back only queued work.
+    async fn search_beside(&mut self) -> bool {
+        self.search_next(false).await
+    }
+
+    /// `holds`: the work running waits while the search is made.
+    async fn search_next(&mut self, holds: bool) -> bool {
+        let Some((query, came)) = self.next_search() else { return false };
+        self.search(query, came, holds).await;
+        true
+    }
+
+    /// The newest search not made yet, taken, unless a login or logout is queued.
+    fn next_search(&mut self) -> Option<(String, Instant)> {
         self.take_arrived();
         // (a `LoginWanted` logs in only during or after the start-up tries, a `LookForLogin` only once they ended
         // without the login: otherwise they're nothing to wait for, #126)
         let (at_start, never_found) = (self.redial.at_start(), self.never_found);
         let logs_in = |c: &CatCmd| (at_start && matches!(c, CatCmd::LoginWanted { .. })) || (never_found && matches!(c, CatCmd::LookForLogin));
         if self.waiting.iter().any(|c| changes_session(c) || logs_in(c)) {
-            return false;
+            return None;
         }
         // taken quietly: an empty slot wakes no one
         let mut taken = None;
@@ -1787,15 +1829,16 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             taken = p.take();
             false
         });
-        let Some((query, came)) = taken else { return false };
-        self.search(query, came).await;
-        true
+        taken
     }
 
-    /// `came`: when the Client's search reached the Catalogue. The log says where its time went (#126), without the
-    /// words (what you search for is personal).
-    async fn search(&mut self, query: String, came: Instant) {
-        let waited = came.elapsed();
+    /// `came`: when the Client's search reached the Catalogue. A newer search that comes while it is with Spotify goes
+    /// out at once, beside it (#181, Q211: it used to wait for that answer): at most `SEARCHES_OUT` at once, and only
+    /// until typing has held waiting work back long enough (`SEARCHES_IN_A_ROW`; the work running too, if it `holds`);
+    /// words already with Spotify don't go out again. Each answer is sent on as it comes, the older ones too (the
+    /// Client keeps them by their words). Done once none is out. The log says where each one's time went (#126),
+    /// without the words (what you search for is personal).
+    async fn search(&mut self, query: String, came: Instant, holds: bool) {
         // the work running now, else the last that ended after the search came
         let behind = match (&self.busy, &self.last) {
             (Some((b, _)), _) => format!(" behind {b}"),
@@ -1803,35 +1846,77 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             _ => String::new(),
         };
         let was = self.begin("Search".into());
-        let how = self.search_now(query).await;
+        let mut searched = self.pending.subscribe();
+        let mut out = futures_util::stream::FuturesUnordered::new();
+        // the words of those out, as the Daemon matches them
+        let mut asked: Vec<String> = vec![];
+        let mut next = Some((query, came, behind));
+        loop {
+            if let Some((query, came, behind)) = next.take() {
+                self.in_a_row += 1;
+                let waited = came.elapsed();
+                let key = query.trim().to_lowercase();
+                if asked.contains(&key) {
+                    // (that answer is sent as usual when it comes)
+                    tracing::info!("{}", search_line(waited, &behind, &Searched::Joined, came.elapsed()));
+                } else if self.answer_kept(&query).await {
+                    tracing::info!("{}", search_line(waited, &behind, &Searched::Kept, came.elapsed()));
+                } else {
+                    // a login again first, logged on its own: not Spotify's time for the search (Q171)
+                    self.session().await;
+                    asked.push(key);
+                    out.push(ask_search(self.queries.clone(), query, came, waited, behind));
+                }
+            }
+            tokio::select! {
+                Some(a) = out.next() => {
+                    let key = a.query.trim().to_lowercase();
+                    asked.retain(|k| *k != key);
+                    self.searched(a).await;
+                }
+                _ = searched.changed(), if !out.is_empty() => {}
+                else => {}
+            }
+            // (waiting work waits for searches typed on and on only so long)
+            let held = (holds && was.is_some()) || {
+                self.take_arrived();
+                !self.waiting.is_empty()
+            };
+            if out.len() < SEARCHES_OUT && (!held || self.in_a_row < SEARCHES_IN_A_ROW) {
+                let beside = if out.is_empty() { "" } else { " beside a search" };
+                next = self.next_search().map(|(q, c)| (q, c, beside.to_string()));
+            }
+            if out.is_empty() && next.is_none() {
+                break;
+            }
+        }
         self.end(was);
-        tracing::info!("{}", search_line(waited, &behind, &how, came.elapsed()));
     }
 
-    /// The answer, from what was kept or from Spotify, sent on; how it went, for the log.
-    async fn search_now(&mut self, query: String) -> Searched {
+    /// The answer kept for `query`, sent on, if there is one young enough.
+    async fn answer_kept(&mut self, query: &str) -> bool {
         let key = query.trim().to_lowercase();
-        if let Some((at, r)) = self.searches.get(&key)
-            && at.elapsed() < SEARCH_TTL
-        {
-            let mut r = r.clone();
-            r.query = query;
-            let _ = self.ev.send(CatEvent::Search(r)).await;
-            return Searched::Kept;
+        let Some((at, r)) = self.searches.get(&key) else { return false };
+        if at.elapsed() >= SEARCH_TTL {
+            return false;
         }
-        // a login again first, logged on its own: not Spotify's time for the search (Q171)
-        self.session().await;
-        let asked = Instant::now();
-        let answer = self.query("searchDesktop", library::search_vars(query.trim())).await;
-        let spotify = asked.elapsed();
-        match answer {
+        let mut r = r.clone();
+        r.query = query.to_string();
+        let _ = self.ev.send(CatEvent::Search(r)).await;
+        true
+    }
+
+    /// Spotify's answer to a search, read, kept and sent on; its line in the log.
+    async fn searched(&mut self, a: AskedSearch) {
+        let AskedSearch { query, came, waited, behind, spotify, answer } = a;
+        let how = match answer {
             Ok(v) => {
                 let read = Instant::now();
                 let r = library::parse_search(&query, &v);
                 let read = read.elapsed();
                 let found = r.tracks.len() + r.episodes.len() + r.top.len() + r.artists.len() + r.albums.len() + r.playlists.len() + r.podcasts.len() + r.audiobooks.len();
                 trim_timed(&mut self.searches, SEARCH_TTL, MAX_PAGES);
-                self.searches.insert(key, (Instant::now(), r.clone()));
+                self.searches.insert(query.trim().to_lowercase(), (Instant::now(), r.clone()));
                 let _ = self.ev.send(CatEvent::Search(r)).await;
                 Searched::Found { spotify, read, found }
             }
@@ -1841,7 +1926,8 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
                 let _ = self.ev.send(CatEvent::Search(r)).await;
                 Searched::Failed { spotify }
             }
-        }
+        };
+        tracing::info!("{}", search_line(waited, &behind, &how, came.elapsed()));
     }
 
     async fn artist(&mut self, uri: String) {
