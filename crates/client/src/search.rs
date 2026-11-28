@@ -3,6 +3,7 @@
 
 use crate::app::{App, Hit};
 use crate::home::HomeView;
+use crate::scroll::Wheeled;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -11,8 +12,8 @@ use ratatui::style::Modifier;
 use singularity_proto::{HomeFeed, SearchResults, Shelf};
 use std::time::{Duration, Instant};
 
-/// Typing pauses this long before a search goes out.
-pub const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Typing pauses this long before a search goes out (300 ms until the owner's Q127).
+pub const DEBOUNCE: Duration = Duration::from_millis(200);
 pub const CHIPS: [&str; 7] = ["All", "Songs", "Artists", "Albums", "Playlists", "Podcasts", "Audiobooks"];
 const RECENT_MAX: usize = 12;
 
@@ -49,8 +50,17 @@ pub struct Search {
     /// selected song row (None: the selection is in the Shelves)
     pub track_sel: Option<usize>,
     pub recent_sel: usize,
+    /// the first song and recent search shown, and whether the wheel has those views (D86)
+    pub track_first: usize,
+    pub track_wheeled: Wheeled,
+    pub recent_first: usize,
+    pub recent_wheeled: Wheeled,
+    /// a short Pane: the wheel showed the Shelves (true) or the songs (false); None: where the highlight is
+    pub shelves_shown: Option<bool>,
     /// the Pane was short last frame (under `SHORT_H` rows): the songs and the Shelves take turns under the chips
     pub short: bool,
+    /// how many song rows showed last frame: a PgUp or PgDn's step
+    pub song_rows: usize,
 }
 
 /// How queries are matched, as the Daemon matches them.
@@ -101,11 +111,13 @@ impl Search {
         true
     }
 
-    /// Esc: false when the query was already empty (Esc then means back).
+    /// Esc: false when the query was already empty (Esc then means back). Words whose results showed are kept as a
+    /// recent search first (`keep_shown`).
     pub fn clear(&mut self) -> bool {
         if self.query.is_empty() {
             return false;
         }
+        self.keep_shown();
         self.query.clear();
         self.edited();
         true
@@ -133,7 +145,7 @@ impl Search {
     fn edited(&mut self) {
         self.failed = None;
         self.typed_at = Some(Instant::now());
-        self.track_sel = None;
+        self.songs_from_top();
         self.skip_pause = false;
         if key(&self.query) != key(&self.sent) {
             self.sent.clear();
@@ -201,14 +213,21 @@ impl Search {
         if current && self.results.as_ref() != Some(&r) {
             self.failed = None;
             self.results = Some(r);
-            self.track_sel = None;
+            self.songs_from_top();
             self.rebuild();
         }
     }
 
-    /// A result was opened or played: the query is worth remembering (newest first, no duplicates). Saved on disk.
+    /// A result was used (played, opened, its artist link, its menu or its ♥): the words those results answer are worth
+    /// remembering (newest first, no duplicates); with words typed on since, the answered ones, never words no answer
+    /// came for (#181). Saved on disk.
     pub fn remember(&mut self) {
-        let q = self.query.trim();
+        let q = match &self.results {
+            _ if self.answered() => self.query.trim().to_string(),
+            Some(r) => r.query.trim().to_string(),
+            None => return,
+        };
+        let q = q.as_str();
         if q.chars().count() < 2 {
             return;
         }
@@ -218,9 +237,39 @@ impl Search {
         save_recent(&self.recent);
     }
 
+    /// Esc, or leaving Search (#181, Q210 B): the words on screen are kept as a recent search if their results showed
+    /// (something was found for them). One entry for the search, never one per typing pause.
+    pub fn keep_shown(&mut self) {
+        let found = |r: &SearchResults| [r.tracks.len(), r.episodes.len(), r.top.len(), r.artists.len(), r.albums.len(), r.playlists.len(), r.podcasts.len(), r.audiobooks.len()].iter().any(|n| *n > 0);
+        if self.answered() && self.results.as_ref().is_some_and(found) {
+            self.remember();
+        }
+    }
+
+    /// Other songs: no highlight, shown from the first.
+    fn songs_from_top(&mut self) {
+        self.track_sel = None;
+        (self.track_first, self.track_wheeled, self.shelves_shown) = (0, Wheeled::default(), None);
+    }
+
+    /// The songs' view can't go `step`'s way, as the last frame drew it: they all show, or it is at that end.
+    pub fn songs_stop(&self, step: i32) -> bool {
+        if step > 0 { self.track_wheeled.at_end(self.track_first) } else { self.track_first == 0 }
+    }
+
+    /// A short Pane shows the Shelves (not the songs): where the wheel took it, else where the highlight is.
+    pub fn showing_shelves(&self) -> bool {
+        self.shelves_shown.unwrap_or(self.shelves.sel.is_some())
+    }
+
+    /// The highlight among the songs, as the songs' view knows it (None: in the Shelves).
+    pub fn track_key(&self) -> usize {
+        self.track_sel.unwrap_or(usize::MAX)
+    }
+
     pub fn set_chip(&mut self, chip: usize) {
         self.chip = chip % CHIPS.len();
-        self.track_sel = None;
+        self.songs_from_top();
         self.rebuild();
     }
 
@@ -249,7 +298,7 @@ impl Search {
             self.shelves = HomeView::default();
             return;
         };
-        let shelf = |t: &str, kind: &str, cards: &Vec<singularity_proto::Card>| Shelf { title: t.into(), kind: kind.into(), cards: cards.clone() };
+        let shelf = |t: &str, kind: &str, cards: &Vec<singularity_proto::Card>| Shelf { id: String::new(), title: t.into(), kind: kind.into(), cards: cards.clone() };
         let shelves = match self.chip {
             0 => vec![shelf("Top results", "shelf", &r.top), shelf("Artists", "shelf", &r.artists), shelf("Albums", "shelf", &r.albums), shelf("Playlists", "shelf", &r.playlists), shelf("Podcasts", "shelf", &r.podcasts), shelf("Audiobooks", "shelf", &r.audiobooks)],
             2 => vec![shelf("Artists", "grid", &r.artists)],
@@ -265,7 +314,9 @@ impl Search {
 }
 
 fn recent_file() -> std::path::PathBuf {
-    singularity_config::app_folders::AppFolders::this().state.join("recent-searches.json")
+    // demo mode keeps its own (D90): the real ones show as soon as Search opens
+    let name = if crate::demo::on() { "recent-searches-demo.json" } else { "recent-searches.json" };
+    singularity_config::app_folders::AppFolders::this().state.join(name)
 }
 
 pub fn load_recent() -> Vec<String> {
@@ -349,7 +400,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         cx += lw + 1;
     }
     // a short Pane (the smallest Homes, #55): no blank rows or headings, what was found right under the chips; the
-    // songs, or the Shelves once the highlight is in them (owner: in a tiny Home the results didn't show)
+    // songs, or the Shelves once the highlight or the wheel is in them (owner: in a tiny Home the results didn't show)
     v.short = r.height < SHORT_H;
     let mut y = r.y + if v.short { 2 } else { 3 };
     if v.query().trim().is_empty() {
@@ -360,8 +411,11 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 text(buf, x, y, w, "Recent searches", th.s(th.accent).add_modifier(Modifier::BOLD));
                 y += 1;
             }
-            // a short Pane shows a window that follows the highlight (wheel, ↑ ↓)
-            let first = crate::scroll::window(v.recent_sel, r.bottom().saturating_sub(y) as usize, v.recent().len());
+            // a short Pane shows a window that follows the highlight (↑ ↓), or where the wheel put it
+            let (rows, len) = (r.bottom().saturating_sub(y) as usize, v.recent().len());
+            let end = len.saturating_sub(rows);
+            let first = if v.recent_wheeled.follows(v.recent_sel, end) { crate::scroll::reveal(v.recent_sel, v.recent_first, rows, len) } else { v.recent_first.min(end) };
+            v.recent_first = first;
             for (i, q) in v.recent().iter().enumerate().skip(first) {
                 if y >= r.bottom() {
                     break;
@@ -378,12 +432,13 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let room = r.bottom().saturating_sub(y + 2) as usize;
         // (with no Shelves below, the songs take the Pane)
         let n = if v.short {
-            if v.shelves.sel.is_none() || v.feed.shelves.is_empty() { v.songs().min(r.bottom().saturating_sub(y) as usize) } else { 0 }
+            if !v.showing_shelves() || v.feed.shelves.is_empty() { v.songs().min(r.bottom().saturating_sub(y) as usize) } else { 0 }
         } else if !v.feed.shelves.is_empty() {
             v.songs().min(room.saturating_sub(10)).max(v.songs().min(2))
         } else {
             v.songs().min(room + 1)
         };
+        v.song_rows = n;
         // (the Shelves hidden behind the songs: laid out all the same, so ↓ and the wheel can go into them)
         if v.short && n > 0 {
             let aspect = app.cell_px.map(|(cw, ch)| ch / cw).unwrap_or(2.0);
@@ -397,8 +452,10 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 y += 1;
             }
             let playing = app.playback.item.as_ref().map(|i| i.uri.clone());
-            // more songs than fit: a window that follows the highlight (wheel, ↑ ↓)
-            let skip = crate::scroll::window(v.track_sel.unwrap_or(0), n, v.songs());
+            // more songs than fit: a window that follows the highlight (↑ ↓), or where the wheel put it
+            let end = v.songs().saturating_sub(n);
+            let skip = if v.track_wheeled.follows(v.track_key(), end) { crate::scroll::reveal(v.track_sel.unwrap_or(0), v.track_first, n, v.songs()) } else { v.track_first.min(end) };
+            v.track_first = skip;
             if !episodes {
                 app.want_saved(rows.iter().skip(skip).take(n).map(|t| t.uri.as_str()), n);
             }
@@ -494,6 +551,16 @@ mod tests {
         s.type_text(q);
         assert_eq!(s.due_at(Instant::now() + DEBOUNCE).as_deref(), Some(q));
         s.receive(answer(q));
+    }
+
+    #[test]
+    fn a_search_goes_out_after_a_fifth_of_a_second_of_quiet() {
+        // owner, Q127: 200 ms (it was 300)
+        let mut s = Search::default();
+        s.type_text("nova");
+        let typed = Instant::now();
+        assert_eq!(s.due_at(typed + Duration::from_millis(150)), None);
+        assert_eq!(s.due_at(typed + Duration::from_millis(201)).as_deref(), Some("nova"));
     }
 
     #[test]
@@ -617,6 +684,7 @@ mod tests {
         for q in ["Étoile", "étoile"] {
             s.clear();
             s.type_text(q);
+            s.receive(answer(q));
             s.remember();
         }
         assert_eq!(s.recent(), ["étoile"]);
@@ -644,8 +712,24 @@ mod tests {
         for q in ["daft punk", "nova", "Daft Punk", "x"] {
             s.clear();
             s.type_text(q);
+            s.receive(answer(q));
             s.remember();
         }
         assert_eq!(s.recent(), ["Daft Punk", "nova"]);
+    }
+
+    /// #181: a result used while the words typed on since haven't been answered keeps the words it answers, and with
+    /// nothing answered yet nothing is kept.
+    #[test]
+    fn a_result_used_keeps_the_words_it_answers() {
+        let mut s = Search::default();
+        s.type_text("red");
+        s.remember();
+        assert!(s.recent().is_empty(), "no answer yet: {:?}", s.recent());
+        s.receive(answer("red"));
+        s.type_text(" hot");
+        assert!(!s.answered() && s.results().is_some(), "the results for “red” still show");
+        s.remember();
+        assert_eq!(s.recent(), ["red"]);
     }
 }

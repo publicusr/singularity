@@ -26,7 +26,7 @@ directly (the tap's *Feed*).
 _Avoid_: built-in player (fine in UI text, not as a term), spotifyd
 
 **Soloist VM**:
-Soloist (Linux-only) run on macOS inside a small Linux VM the Daemon manages (`kind = "soloist"` there, D55): the
+Soloist's Linux build run on macOS inside a small Linux VM the Daemon manages (`kind = "soloist"` there, D55): the
 SoloistEngine behind the VM's Soloist runner. Its audio comes to the Daemon over vsock and plays from there.
 _Avoid_: Linux VM engine, "the VM Engine" (the Engine is still Soloist)
 
@@ -75,8 +75,9 @@ says so (D89).
 _Avoid_: dirs, paths (in prose)
 
 **Shown Design**:
-The Design on screen: a built-in one or one of yours, its saved file, its "(edited)" copy, and what undo and Reset
-bring back. Editing a built-in Design keeps the edit as "<Design> (edited)"; the built-in never changes (D87 Q33, D89).
+The Design on screen: a built-in one or one of yours, its saved file, its "(edited)" copy, what undo brings back and
+what Delete design leaves. Editing a built-in Design keeps the edit as "<Design> (edited)"; the built-in never changes
+(D87 Q33, D89).
 _Avoid_: current layout, active design
 
 **Screen plan**:
@@ -87,7 +88,8 @@ _Avoid_: hit map, layout (that's the Arrangement)
 
 **Widget catalogue**:
 Every Widget's fixed facts in one place: its title, smallest size, swap group, whether the Widget picker offers it,
-whether it is Required, whether it is the black hole, whether it draws its own frame, and how it is drawn (D89).
+whether it is Required, whether it is the black hole, whether it draws its own frame, whether it moves with the music
+(needs its spectrum), and how it is drawn (D89).
 _Avoid_: registry
 
 **Gesture**:
@@ -124,6 +126,19 @@ _Avoid_: server, backend, service
 **Client**:
 `singularity`, a terminal window that connects to the Daemon and draws the interface. Several can run at once.
 _Avoid_: frontend, TUI (as a noun for the process)
+
+**Demo mode**:
+A Client started with `--demo` (or `SINGULARITY_DEMO=1`) for recording videos on the owner's own account: it shows a
+DEMO chip and hides or replaces anything personal (account and friends' names, device names, the Jam link, paths,
+the library outside the Demo set, Home beyond the Demo set, the song playing until it's from the Demo set or played
+from that Client, real stats, recent searches) while music, Widgets and Designs work as usual. Only that Client changes; the Daemon and other Clients don't (D90).
+_Avoid_: privacy mode, streamer mode, incognito
+
+**Demo set**:
+What the library shows in Demo mode: the playlists in a Spotify folder called "Demo", plus the albums, artists,
+podcasts and audiobooks (and Liked Songs, if turned on) listed in `demo.toml` in the config folder (D90). Home in Demo
+mode is built from it alone: its playlists, the albums and artists their songs are on, Liked Songs (Q155, Q157).
+_Avoid_: demo library, allow-list (that's only the `demo.toml` half)
 
 **Now playing**:
 What is playing and on which device (this computer's Engine, or another device Singularity follows over Connect),
@@ -188,7 +203,9 @@ _Avoid_: search box, search field, omnibox
 
 **Recent search**:
 A query run before, kept on this computer only and listed newest first under the Search bar while it's empty.
-Picking one runs it again at once (D74).
+Picking one runs it again at once (D74). A search is kept once one of its results is used (played, opened, its artist
+link, its menu, its ♥), or when Esc clears it or Search is left while its results show: one entry per search, never
+one per typing pause (Q210).
 _Avoid_: history, search history
 
 **Track list**:
@@ -213,7 +230,9 @@ _Avoid_: history (Spotify's own "recently played" is something else), stats
 
 **Library backup**:
 The nightly JSON copy of Liked Songs and every playlist the account owns (followed playlists by name and link only),
-kept in the LocalStore: the last 14 days plus the first of each month for a year.
+kept in the LocalStore: the last 14 days plus the first of each month for a year. A list that doesn't come back whole
+keeps its last whole copy (the same account's) with the newest short one beside it, or is saved marked incomplete;
+Settings then shows one line about it while that account is logged in, until a backup comes out whole.
 _Avoid_: export (that's the one-file copy the owner asks for), snapshot
 
 **LocalStore**:
@@ -263,7 +282,9 @@ _Avoid_: module, applet, panel
 
 **Karaoke Widget**:
 A Widget that shows the line being sung big, fills its words with the accent as they are sung and bounces a ball from
-word to word, landing on each as it starts; dots count a line in after an instrumental. It scales from one row to
+word to word, landing on each as it starts (a word followed by a pause fills as long as it is sung, and the ball waits at
+its end); a line without *word timing* lights whole at its time, the ball resting. Dots count a line in after an
+instrumental. It scales from one row to
 *big text* on the pixel tier (the marquee's pixel font on the cell tier).
 _Avoid_: sing-along view, karaoke mode
 
@@ -276,9 +297,14 @@ the Pane, or the cell tier keeps terminal text.
 _Avoid_: pixel font (the marquee's 3×5 blocks), big font
 
 **Word timing**:
-When each word of a lyrics line is sung. *Exact* when the lyrics come with it (LRCLIB's word-synced Lyricsfile,
-enhanced LRC), else *estimated*: the song's syllables at one *pace* fitted over all its lines, each line's words
-from its start, its last word held; the Karaoke Widget says which.
+When each word of a lyrics line is sung: the lyrics come with it (LRCLIB's word-synced Lyricsfile, enhanced LRC) or
+not, and the Karaoke Widget says which ("no word timing"). LRCLIB times word starts; in a quick song (its *pace*, the
+median time a syllable between word starts, under 200 ms: rap) a word's sung length is its syllables at a generous
+multiple of the pace, the rest until the next word a pause (a script whose syllables can't be counted, such as Thai or
+CJK, never pauses so); a slower song's words fill to the next. A line whose word times bunched up quicker than anyone
+sings (half its words under 40 ms a syllable apart) counts as without word timing. Without word timing a line is lit
+whole when its first word would be sung; when it is sung out is still estimated (its syllables at one pace fitted over
+all the song's lines), for staging the next line.
 _Avoid_: syllable sync (Spotify's unused `SYLLABLE_SYNCED`), word sync
 
 **Lyrics delay**:
@@ -341,6 +367,13 @@ A Layout preset shipped together with the Themes made for it: Singularity (defau
 Terminal, Karaoke. Picking a Design sets the layout, its own Theme and its Disk look; its Palette variants are a `t` away.
 A layout you saved ("Save design as…") is a Design of your own: it remembers the Theme it was saved with.
 _Avoid_: skin, mode, look (that's the Disk look)
+
+**Delete design**:
+Deleting the Design on screen (Ctrl+K, or Delete in the Design picker): a Design of your own goes at once, to the
+default Singularity, and can be undone (Ctrl+Z, or the picker's Undo while it is open; Q151); "<Design> (edited)" is
+asked about first (yes/no) and gives way to its built-in Design. Built-in Designs have none. It replaced "Reset
+design" (#80, Q72/Q75).
+_Avoid_: reset design, remove layout
 
 **Free tiling**:
 Rearranging a Design by hand, in two separate kinds of edit: the *contents* (drag a Pane's title onto another Pane to

@@ -86,7 +86,7 @@ audio, and looks spectacular.
 33. As a listener, I want time-synced lyrics that highlight the current line, so that I can follow along.
 34. As a listener, I want to click a lyric line to seek there, so that I can jump to a part of the song.
 35. As a listener, I want lyrics to fall back to LRCLIB when Spotify has none, so that more songs have lyrics.
-35a. As a singer, I want a Karaoke Widget (D67) that shows the line being sung big, fills each word as it's sung and bounces a ball onto each word as it starts (exact word times when the lyrics have them, estimated otherwise, and said so), with a count-in after instrumentals, so that I can sing along at any Pane size. Estimated words follow the song's own pace (fitted over its lines) and hold a line's last word; `lyrics.delay_ms` shifts the lyrics and karaoke against the music for an output that lags.
+35a. As a singer, I want a Karaoke Widget (D67) that shows the line being sung big, fills each word as it's sung and bounces a ball onto each word as it starts (when the lyrics have word times; a line without them lights whole at its time, and the Widget says so; in a quick song (rap) a word before a pause fills as long as it is sung and the ball waits there; a line whose word times bunched up quicker than anyone sings lights whole too), with a count-in after instrumentals, so that I can sing along at any Pane size. With a Karaoke Widget on screen, a line-timed LRCLIB match leads to one search for a word-timed version of the same length; `lyrics.delay_ms` shifts the lyrics and karaoke against the music for an output that lags.
 
 ### Visuals
 36. As a user, I want the black hole in its own gravity-well Pane, its gravity bending the borders around it but never my content, so that it looks incredible without costing usability.
@@ -123,6 +123,9 @@ audio, and looks spectacular.
 61. As a user, I want a private local listening log (never uploaded, owner-only permissions, exportable, deletable), so that stats widgets can show my "live Wrapped".
 62. As a user, I want nightly local backups of my playlists and liked songs, so that my library survives anything.
 63. As a user, I want my Soloist key and Spotify tokens in the system keyring, so that no secret sits in a plain file.
+88. As the owner recording videos, I want a demo mode (`--demo`, D90) that hides everything personal on my own account
+    (library outside the Demo set, names, devices, the Jam link, paths, real stats, recent searches), so that a
+    recording shows nothing private.
 
 ### Robustness
 64. As a user, I want the UI to stay responsive while data loads (skeletons, never freezes), so that it feels fast.
@@ -150,7 +153,8 @@ audio, and looks spectacular.
     arm64) the Daemon sets up and runs; its audio over vsock to the Daemon, which plays and taps it. `kind = "soloist"`.
   - *LibrespotEngine* (both OSes, D52; the macOS default, D54/D56): librespot's Connect receiver and player inside the Daemon, driven over Connect
     like the app; audio to the system output through cpal, and to the AudioTap in-process. The light choice: at most
-    320 kbps, never lossless.
+    320 kbps, never lossless. One that couldn't start is tried again every 10 s or at the next command; a login
+    Spotify refused isn't (#182, Q217), until a new login (the code login) starts it again.
   - Commands Soloist lacks (play-at-offset, queue removal, device quality) go through *ConnectRemote*.
 - **Catalogue** (ADR-0002): Home, search, library, entity pages, lyrics, library writes.
   - *PrivateCatalogue*: device-code login with Spotify's desktop client id, a librespot session (spotatui's maintained
@@ -159,6 +163,44 @@ audio, and looks spectacular.
     automatically on HTTP 412, so rotating hashes never need a release.
   - *OfficialCatalogue*: Web API fallback for library/search when the private source is broken.
   - Rules: metadata only, no crawling, cache with TTLs, back off on 429/5xx, never retry in a loop.
+  - Start (#81): the last Home and library are kept in the user's cache dir (`home-and-library.json`, owner-only,
+    naming its account, removed on logout or when the listening data is deleted) and shown to Clients as soon as the
+    saved login names that account, before
+    Spotify answers; another account's copy is deleted unseen. Home and the library are then fetched side by side,
+    the library's pages and folders together, at most 4 requests out between them; a 429 or 5xx is asked once more
+    after a pause. Each step's time is logged (`timing:` lines in `daemon.log`).
+  - Session (Q171): when Spotify drops the connection (it does with a quiet one), the Catalogue logs in again as soon
+    as it sees that (it looks every 5 s while idle) while a Client is connected; with none, at the next request. It
+    uses the last session's login, so a keyring that doesn't answer then isn't a logout, and logs it on its own
+    `reconnect:` line. In the background, a failed try waits 5 s, then twice as long each time up to 5 min (a login
+    that works starts over), and a session that ends within a minute of its login waits the same way until one lasts;
+    a request may log in again ahead of that wait only as the first try after the session ended, or once the last
+    try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried. A login
+    Spotify refuses ends these tries too (#175, Q199): its error stays.
+  - Start-up login (#168, Q184): one that can't reach Spotify (the network isn't up yet after boot) is tried again in
+    the background, with or without a Client, after about 2 s, then twice as long each time up to 1 min between tries
+    (a jitter takes up to a quarter off a wait), with the login read at start (the keyring isn't asked again). After
+    about 10 min of failures it stops and the login error stays. A Client connecting or asking to play (play,
+    play/pause, play from a list) while the Catalogue isn't ready tries at once, during those 10 min (#175, Q198) and
+    once more after them, never in a loop (asks within 5 s of a try make none). A try that works fetches Home and the
+    library. A login Spotify refuses ("login failed": bad or revoked credentials) isn't tried again: its error shows
+    at once. A connection the computer itself blocks (a firewall or a VPN's kill switch at boot) counts as not
+    reaching Spotify, and is tried again.
+  - A play pressed while the Catalogue logs in (at start, one of those tries, or one it set off) waits for that login,
+    up to 10 s, then plays (#175, Q202): a play from a list always, play and play/pause with an Engine driven over
+    Connect (librespot, the Spotify app; a librespot that couldn't start itself is started when the login is in). It
+    plays as soon as the Daemon has the login; a failed login, a logout or a code login ends the wait, and the play
+    goes on and fails as before. Once the start-up tries are over, the Daemon doesn't hold the play; a reconnect under
+    way is still waited for by Connect.
+  - Keyring not ready at start (#175, Q200): a Daemon that was logged in last time (an owner-only mark beside the
+    login cache, naming the account, written at each login and removed on logout) and finds no saved login isn't
+    logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
+    waits; only if they end without finding it is it shown as logged out, and nothing on disk is forgotten (the mark,
+    the Home and library copy and the saved login stay for the next start; only a real logout removes them). With no
+    mark it's logged out at once, as before. After that, each Client connecting looks in the keyring once more (#182,
+    Q215), with no new run of tries: found, it logs in as usual (Home and the library are fetched); not found, it stays
+    shown as logged out. A login found that can't reach Spotify is then tried once more for a Client connecting or
+    asking to play, as after the start-up tries.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on the Spotify app
   on macOS; librespot's and the Soloist VM's samples in-process), runs FFT,
@@ -272,8 +314,19 @@ audio, and looks spectacular.
     the same from the keyboard (Move mode, `m`; since #43 Arrange mode's keys, below). No drop may leave a Pane under its minimum; Home, the library, the
     queue and lyrics can move but never close. **Built (D66, 2026-10-31):** reopened from the parked state (D59). An edit
     never overwrites a built-in Design: the first one asks for a name (Enter saves a Design of your own, Esc keeps one
-    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit; "Reset design" goes back to the
-    built-in one (a Design of your own stays in the picker). **Polished (owner round, 2026-11-01):** a held Pane is
+    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit. **Delete design (#80, owner Q72/Q75,
+    2026-11-24; Q151, Q161, 2026-11-28)**, the way back to a built-in Design: Ctrl+K → Delete design… or Delete/Backspace
+    in Pick a design deletes the Design on screen. On "<Design> (edited)" it asks yes/no first (`y`/Enter deletes,
+    `n`/Esc keeps) and goes back to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back); a
+    Design of your own is deleted at once and the default "Singularity" comes up with its own Theme (Undo, below).
+    Built-in Designs have no Delete (the palette leaves it out). keys.toml's older `reset_layout` still binds, as
+    `delete_design`. **Undo (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
+    `Deleted "<name>" · u Undo` (Q159) and `u` or a click brings it back as it was (layout, Tray, name, place in the list) until
+    the picker closes; from Ctrl+K the bar says `Deleted "<name>" · ^Z to undo` (the undo key from keys.toml), and
+    Ctrl+Z brings it back whenever the screen shows what the delete left (the same built-in Design, layout and Theme,
+    in Arrange mode too); an edit made since is undone first, then the Design comes back, and its redo steps go. The
+    Design picker opening makes it final. Its file goes at once and it is kept in memory only: quitting or a crash
+    makes the delete final; a failed restore (a file of that name there again, a disk error) keeps it to try again. The picker's hint names the key "Del" (on a Mac "⌫", Q132, Q160). **Polished (owner round, 2026-11-01):** a held Pane is
     lifted and floats live under the pointer (its own Widget, at most ~45% of the screen each way, with a shadow)
     while the others ease into place around a dashed "drop here" slot; on release it lands there (Esc: everything
     goes back). A drop that would only change sizes is no drop (it looked like one Pane "just extended 15%"); the
@@ -324,7 +377,7 @@ audio, and looks spectacular.
     and the bar says "New design discarded" (owner, after #42). A New design is saved only on Done (owner
     Q61, 2026-11-24): quitting mid-build loses it, so spec #34's story 73 (empty Panes and the Tray saved, to come back
     halfway) holds for a Design that has a name, not for an unnamed build. While it is built, Pick a design, Save
-    design as… and Reset design are left out of the palette.
+    design as… and Delete design… are left out of the palette.
 86. As a Mac user, I want the same daily driver on macOS (D25), when the owner has the Mac ready. Started 2026-10-19 (D48),
     tickets #63–#70, parity rule D49; the light librespot Engine on both OSes (D52, #70).
 

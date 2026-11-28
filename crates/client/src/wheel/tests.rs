@@ -29,7 +29,7 @@ fn app() -> App {
 
 fn render(app: &mut App) -> Buffer {
     let mut t = Terminal::new(TestBackend::new(W, H)).unwrap();
-    t.draw(|f| crate::ui::draw(f, app)).unwrap();
+    t.draw(|f| crate::ui::frame(f, app)).unwrap();
     t.backend().buffer().clone()
 }
 
@@ -43,9 +43,9 @@ fn cells(buf: &Buffer, r: Rect) -> Vec<Cell> {
     (r.y..r.bottom()).flat_map(|y| (r.x..r.right()).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].clone()).collect()
 }
 
+/// The rectangle of the Pane showing `w`, where the Screen plan has it now.
 fn pane(app: &App, w: Widget) -> Rect {
-    let id = app.layout.pane_of(w);
-    app.hits.iter().rev().find_map(|(r, h)| matches!(h, Hit::Focus(p) if Some(*p) == id).then_some(*r)).unwrap_or_else(|| panic!("no Pane shows {w}"))
+    app.layout.pane_of(w).and_then(|id| app.plan().pane(id).map(|p| p.rect)).unwrap_or_else(|| panic!("no Pane shows {w}"))
 }
 
 fn wheel(app: &mut App, kind: MouseEventKind, x: u16, y: u16, notches: usize) {
@@ -82,7 +82,8 @@ fn stats(period: StatsPeriod) -> singularity_proto::Stats {
 }
 
 /// One thing to wheel: what it is, how to set it up, and how many notches in a row each move it (0: nothing to
-/// scroll there).
+/// scroll there). A list's view moves a row a notch (D86), so a list moves as many notches as it has rows that don't
+/// fit.
 struct Case {
     what: &'static str,
     set: fn(&mut App),
@@ -187,7 +188,7 @@ fn pages() -> Vec<Case> {
         Case {
             what: "Home's Shelves",
             set: |app| {
-                let shelf = |s: usize| Shelf { title: format!("Shelf {s}"), kind: "shelf".into(), cards: (0..12).map(|i| card(i, "album")).collect() };
+                let shelf = |s: usize| Shelf { id: String::new(), title: format!("Shelf {s}"), kind: "shelf".into(), cards: (0..12).map(|i| card(i, "album")).collect() };
                 app.hear(singularity_proto::Event::Home(HomeFeed { fetched_unix_ms: 0, shelves: (0..8).map(shelf).collect() }));
             },
             moves: 20,
@@ -200,12 +201,12 @@ fn pages() -> Vec<Case> {
             what: "an artist page",
             set: |app| {
                 app.open("spotify:artist:a", "Nova Drift", "", "artist");
-                let shelf = |s: usize| Shelf { title: format!("Releases {s}"), kind: "shelf".into(), cards: (0..12).map(|i| card(i, "album")).collect() };
+                let shelf = |s: usize| Shelf { id: String::new(), title: format!("Releases {s}"), kind: "shelf".into(), cards: (0..12).map(|i| card(i, "album")).collect() };
                 let page = singularity_proto::ArtistPage { uri: "spotify:artist:a".into(), name: "Nova Drift".into(), top_tracks: (0..10).map(|i| row(i, "track")).collect(), shelves: (0..8).map(shelf).collect(), ..Default::default() };
                 app.page.artist_mut().unwrap().set_page(page);
             },
-            // ten popular tracks: nine notches from the first to the last
-            moves: 9,
+            // ten popular tracks, four of them shown: six notches to the last
+            moves: 6,
         },
         Case {
             what: "an artist page without Shelves",
@@ -214,19 +215,19 @@ fn pages() -> Vec<Case> {
                 let page = singularity_proto::ArtistPage { uri: "spotify:artist:a".into(), name: "Nova Drift".into(), top_tracks: (0..10).map(|i| row(i, "track")).collect(), ..Default::default() };
                 app.page.artist_mut().unwrap().set_page(page);
             },
-            moves: 9,
+            moves: 6,
         },
         Case {
             what: "search: recent searches",
             set: |app| {
-                app.search = crate::search::Search::with_recent((0..12).map(|i| format!("query {i}")).collect());
+                app.search = crate::search::Search::with_recent((0..30).map(|i| format!("query {i}")).collect());
                 app.run(Action::Search);
             },
-            moves: 11,
+            moves: 19,
         },
-        // five songs above the Shelves
-        Case { what: "search: All", set: |app| search(app, 0), moves: 4 },
-        Case { what: "search: Songs", set: |app| search(app, 1), moves: 20 },
+        // (a few songs above the Shelves)
+        Case { what: "search: All", set: |app| search(app, 0), moves: 3 },
+        Case { what: "search: Songs", set: |app| search(app, 1), moves: 19 },
         Case { what: "search: Artists", set: |app| search(app, 2), moves: 20 },
         Case { what: "search: Albums", set: |app| search(app, 3), moves: 20 },
         Case { what: "search: Playlists", set: |app| search(app, 4), moves: 20 },
@@ -327,7 +328,7 @@ fn a_big_queues_two_row_songs_take_the_pointer_and_the_wheel_song_by_song() {
     let (w, h) = (200, 48);
     let draw = |app: &mut App| {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-        t.draw(|f| crate::ui::draw(f, app)).unwrap();
+        t.draw(|f| crate::ui::frame(f, app)).unwrap();
         t.backend().buffer().clone()
     };
     let mut app = app();
@@ -362,22 +363,26 @@ fn a_big_queues_two_row_songs_take_the_pointer_and_the_wheel_song_by_song() {
         _ => panic!("no menu"),
     }
     app.popup = None;
-    // the wheel: one song a notch, the highlighted song always drawn, the list moving once it has to
+    // the wheel: the list one song a notch, to its end, the highlight where it was (D86)
     app.queue_view.sel = 0;
     let mut last = draw(&mut app);
     let (x, y) = (r.x + r.width / 3, r.y + r.height / 2);
-    for n in 1..40 {
+    let mut n = 0;
+    while app.queue_view.top + app.queue_view.visible < 41 {
         wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
         let now = draw(&mut app);
-        assert_eq!(app.queue_view.sel, n);
-        assert!(app.hits.iter().any(|(_, h)| *h == Hit::QueueRow(n)), "notch {n}: the highlighted song isn't drawn");
+        n += 1;
+        assert_eq!((app.queue_view.sel, app.queue_view.top), (0, n), "a song a notch");
         assert!(cells(&now, r) != cells(&last, r), "notch {n} moved nothing");
         last = now;
+        assert!(n < 40, "the wheel never reaches the end");
     }
-    assert_eq!(app.queue_view.top + app.queue_view.visible, 41, "at the end, the last song at the bottom");
+    assert!(app.hits.iter().any(|(_, h)| *h == Hit::QueueRow(39)), "at the end, the last song shows");
+    wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+    assert!(cells(&draw(&mut app), r) == cells(&last, r), "past the end");
     wheel(&mut app, MouseEventKind::ScrollUp, x, y, 1);
     assert!(cells(&draw(&mut app), r) != cells(&last, r), "a notch up moved nothing");
-    assert_eq!(app.queue_view.sel, 38);
+    assert_eq!((app.queue_view.sel, app.queue_view.top), (0, n - 1));
 }
 
 /// Every Widget's name in a saved Design reads back as that Widget.
@@ -420,15 +425,16 @@ fn a_short_homes_search_wheels_through_the_songs_and_every_shelf_and_back() {
             if cells(&now, inner) == cells(&last, inner) {
                 break;
             }
-            shelves_seen |= app.searching().unwrap().track_sel.is_none();
+            shelves_seen |= app.searching().unwrap().showing_shelves();
             down += 1;
             last = now;
             assert!(down < 200, "{what}: the wheel never stops");
         }
         // every song, then the Shelves (more than a notch of them: several Shelves of Cards under All)
         assert!(shelves_seen && down > songs + 2, "{what}: {down} notches down\n{}", text(&last, inner));
+        // up: every notch moves something until the first song shows again
         let mut up = 0;
-        while app.searching().unwrap().track_sel != Some(0) {
+        while !text(&last, inner).contains("S0 ") {
             wheel(&mut app, MouseEventKind::ScrollUp, x, y, 1);
             let now = render(&mut app);
             assert!(one(&app), "{what}: two highlights after notch {} up", up + 1);
@@ -437,5 +443,391 @@ fn a_short_homes_search_wheels_through_the_songs_and_every_shelf_and_back() {
             up += 1;
             assert!(up < 200, "{what}: the wheel never gets back to the first song");
         }
+        assert!(up >= down - songs, "{what}: {up} notches up, {down} down");
     }
+}
+
+/// Reports as the terminal sends them (µs after the first, in one direction), through `term::WheelSteps` into the App
+/// over (`x`, `y`), each group settled as the next frame would.
+fn replay(app: &mut App, kind: MouseEventKind, x: u16, y: u16, reports: &[u64]) {
+    use std::time::{Duration, Instant};
+    let (mut steps, t) = (crate::term::WheelSteps::default(), Instant::now());
+    let m = MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE };
+    let mut out = vec![];
+    for &us in reports {
+        out.extend(steps.push(m, t + Duration::from_micros(us)));
+    }
+    out.extend(steps.settle(t + Duration::from_micros(reports.last().copied().unwrap_or(0)) + crate::term::WheelSteps::TOGETHER));
+    for m in out {
+        app.pointer(m, x as f64 + 0.5, false);
+    }
+}
+
+/// D86 (#32): a touchpad's reports scroll a list a row each, a fast flick as far as its reports go, where a mouse
+/// wheel's notch in Ghostty (three reports at once) stays one row; the highlight stays where it was throughout.
+#[test]
+fn a_touchpad_swipe_scrolls_a_row_a_report_and_a_wheel_notch_one_row() {
+    let mut app = app();
+    app.layout = layout(Widget::Home).into();
+    list(&mut app, "spotify:playlist:p", None);
+    render(&mut app);
+    let r = pane(&app, Widget::Home);
+    let (x, y) = (r.x + r.width / 3, r.y + r.height / 2);
+    let top = |app: &App| app.list_view().unwrap().top;
+    // five notches of a mouse wheel in Ghostty (`discrete:3`), 40 ms apart: five rows
+    let notches: Vec<u64> = (0..5).flat_map(|i| [i * 40_000, i * 40_000 + 1, i * 40_000 + 2]).collect();
+    replay(&mut app, MouseEventKind::ScrollDown, x, y, &notches);
+    render(&mut app);
+    assert_eq!(top(&app), 5);
+    // the owner's fast flick (eleven reports in 44 ms, some at once): eleven rows
+    let flick = [0, 0, 23_700, 23_700, 23_700, 30_400, 30_500, 43_300, 43_700, 43_800, 43_800];
+    replay(&mut app, MouseEventKind::ScrollDown, x, y, &flick);
+    render(&mut app);
+    assert_eq!(top(&app), 16);
+    // a slow drag back up (reports 30 to 400 ms apart): a row each
+    let slow = [0, 66_900, 116_600, 250_300, 299_900, 334_100, 384_100, 467_400, 584_100, 684_200];
+    replay(&mut app, MouseEventKind::ScrollUp, x, y, &slow);
+    render(&mut app);
+    assert_eq!(top(&app), 6);
+    assert_eq!(app.list_view().unwrap().sel, 0, "the highlight stayed");
+}
+
+/// D86: the pointer moving over a row of a focused list highlights it (the row a click would pick); over a Pane that
+/// isn't focused it changes nothing.
+#[test]
+fn the_pointer_over_a_focused_lists_row_highlights_it() {
+    let mut app = app();
+    app.layout = layout(Widget::Queue).into();
+    list(&mut app, "spotify:playlist:p", None);
+    app.playback.queue = (0..40).map(|i| QueueEntry { item: Item { uri: format!("spotify:track:q{i}"), name: format!("Queued {i}"), duration_ms: 150_000, ..Default::default() }, source: "queue".into(), uid: format!("u{i}") }).collect();
+    app.focus_on(Widget::Home);
+    render(&mut app);
+    let at = |app: &App, h: Hit| app.hit_rect(&h).unwrap_or_else(|| panic!("{h:?} isn't drawn"));
+    let hover = |app: &mut App, r: Rect| app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: r.x + 2, row: r.y, modifiers: KeyModifiers::NONE }, r.x as f64 + 2.5, false);
+    // the focused list: the row under the pointer
+    let row = at(&app, Hit::Track(4));
+    hover(&mut app, row);
+    assert_eq!(app.list_view().unwrap().sel, 4);
+    // after the wheel, the row now under the pointer once it moves
+    wheel(&mut app, MouseEventKind::ScrollDown, row.x + 2, row.y, 3);
+    render(&mut app);
+    assert_eq!(app.list_view().unwrap().sel, 4, "the wheel left the highlight");
+    hover(&mut app, row);
+    assert_eq!(app.list_view().unwrap().sel, 7);
+    // the queue isn't focused: nothing changes there
+    let q = at(&app, Hit::QueueRow(3));
+    hover(&mut app, q);
+    assert_eq!((app.queue_view.sel, app.focused()), (0, Some(Widget::Home)));
+    // focused, it lights the row there and changes nothing else (the queue's highlight isn't placed by it)
+    app.focus_on(Widget::Queue);
+    hover(&mut app, q);
+    assert_eq!((app.queue_view.sel, app.queue_view.placed), (3, false));
+}
+
+/// D86: a track list the wheel took stays where it was put while its next pages arrive (a long list loading), the
+/// highlight where it was; one the wheel hasn't taken keeps its highlight on its line, as before.
+#[test]
+fn a_wheeled_list_stays_put_while_its_pages_arrive() {
+    let uri = "spotify:collection";
+    let page = |from: usize, to: usize| TrackPage { uri: uri.into(), offset: from as u32, total: 200, tracks: (from..to).map(|i| row(i, "track")).collect(), header: None };
+    let mut app = app();
+    app.layout = layout(Widget::Home).into();
+    app.open(uri, "Liked Songs", "", "");
+    app.track_page(page(0, 50));
+    render(&mut app);
+    let r = pane(&app, Widget::Home);
+    wheel(&mut app, MouseEventKind::ScrollDown, r.x + r.width / 3, r.y + r.height / 2, 10);
+    render(&mut app);
+    assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (0, 10));
+    for from in [50, 100, 150] {
+        app.track_page(page(from, from + 50));
+        render(&mut app);
+        let v = app.list_view().unwrap();
+        assert_eq!((v.sel, v.top), (0, 10), "after the page from {from}");
+    }
+    // a key brings the view back to the highlight: then pages leave it there
+    app.key(ratatui::crossterm::event::KeyEvent::new(ratatui::crossterm::event::KeyCode::Down, KeyModifiers::NONE));
+    render(&mut app);
+    assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (1, 0));
+}
+
+/// D86: a key that acts on the highlight brings the view back to it first; Enter on a highlight scrolled off screen
+/// only brings it back (nothing plays unseen), the next Enter acts.
+#[test]
+fn a_key_brings_a_wheeled_view_back_to_the_highlight_first() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    let key = |app: &mut App, code| app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+    let mut app = App::new(Some(tx));
+    app.link = Link::Connected { version: "test".into() };
+    let mut played = move || std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| matches!(c, singularity_proto::Command::PlayFrom { .. })).count();
+    app.layout = layout(Widget::Home).into();
+    list(&mut app, "spotify:playlist:p", None);
+    render(&mut app);
+    let r = pane(&app, Widget::Home);
+    let (x, y) = (r.x + r.width / 3, r.y + r.height / 2);
+    // ↑ on the first row moves nothing, but the view comes back
+    wheel(&mut app, MouseEventKind::ScrollDown, x, y, 30);
+    render(&mut app);
+    assert_eq!(app.list_view().unwrap().top, 30);
+    key(&mut app, KeyCode::Up);
+    render(&mut app);
+    assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (0, 0));
+    // Enter with the highlight off screen: only back to it
+    wheel(&mut app, MouseEventKind::ScrollDown, x, y, 30);
+    render(&mut app);
+    played();
+    key(&mut app, KeyCode::Enter);
+    render(&mut app);
+    assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (0, 0));
+    assert_eq!(played(), 0, "nothing played unseen");
+    assert!(app.hits.iter().any(|(_, h)| *h == Hit::Track(0)), "the highlight shows");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(played(), 1, "the next Enter plays it");
+    // the library too: the view comes back to its highlight
+    let lib = pane(&app, Widget::Library);
+    app.hear(singularity_proto::Event::Library(singularity_proto::Library { items: (0..60).map(|n| LibraryItem { uri: format!("spotify:playlist:p{n}"), name: format!("Playlist {n}"), subtitle: "Playlist".into(), kind: "playlist".into(), image_url: None, depth: 0, own: false, authors: vec![] }).collect() }));
+    render(&mut app);
+    wheel(&mut app, MouseEventKind::ScrollDown, lib.x + 3, lib.y + 4, 30);
+    render(&mut app);
+    assert!(app.sidebar.top > 0 && app.sidebar.sel == 0);
+    key(&mut app, KeyCode::Up);
+    render(&mut app);
+    assert_eq!((app.sidebar.sel, app.sidebar.top), (0, 0));
+}
+
+/// D86, a short Home's search: with the highlight in the Shelves and the wheel back up on the songs, Enter only brings
+/// the Shelves back (nothing opens unseen); the next Enter opens the highlighted Card.
+#[test]
+fn enter_on_a_short_searchs_hidden_shelf_highlight_only_brings_the_shelves_back() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    let key = |app: &mut App, code| app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    let (sw, sh) = crate::needs::smallest(Widget::Home);
+    let mut app = app();
+    app.layout = Node::split(Axis::Vertical, Size::Cells(sh), Node::split(Axis::Horizontal, Size::Cells(sw), Node::pane(Widget::Home), Node::pane(Widget::Library)), Node::pane(Widget::Queue)).into();
+    search(&mut app, 0);
+    render(&mut app);
+    // ↓ through the songs and into the Shelves
+    for _ in 0..40 {
+        key(&mut app, KeyCode::Down);
+        render(&mut app);
+        if app.searching().unwrap().shelves.sel.is_some() {
+            break;
+        }
+    }
+    let s = app.searching().unwrap();
+    assert!(s.short && s.showing_shelves() && s.shelves.sel.is_some());
+    let sel = s.shelves.sel;
+    // the wheel up over the Shelves' top: the songs show, the highlight stays in the Shelves
+    let r = pane(&app, Widget::Home);
+    wheel(&mut app, MouseEventKind::ScrollUp, r.x + 3, r.y + 3, 1);
+    render(&mut app);
+    assert!(!app.searching().unwrap().showing_shelves());
+    // Enter: only the Shelves back, nothing opened
+    key(&mut app, KeyCode::Enter);
+    render(&mut app);
+    assert!(matches!(app.page, Page::Search), "nothing opened unseen");
+    let s = app.searching().unwrap();
+    assert!(s.showing_shelves() && s.shelves.sel == sel);
+    // the next Enter opens the Card
+    key(&mut app, KeyCode::Enter);
+    assert!(!matches!(app.page, Page::Search), "the second Enter opens it");
+}
+
+/// What Spotify sends for a search (`searchDesktop`, limit 20, 5 top results), under `chip`; songs and episodes named
+/// apart even in a narrow Pane.
+fn spotify_sized_search(app: &mut App, chip: usize) {
+    app.run(Action::Search);
+    let s = app.searching_mut().unwrap();
+    s.type_text("orbit");
+    let cards = |kind: &str, n: usize| (0..n).map(|i| card(i, kind)).collect::<Vec<_>>();
+    let tracks = (0..20).map(|i| TrackRow { name: format!("S{i}"), ..row(i, "track") }).collect();
+    let episodes = (0..20).map(|i| TrackRow { name: format!("E{i}"), ..row(i, "episode") }).collect();
+    s.receive(SearchResults { query: "orbit".into(), top: cards("album", 5), tracks, episodes, artists: cards("artist", 20), albums: cards("album", 20), playlists: cards("playlist", 20), podcasts: cards("show", 20), audiobooks: cards("show", 3), ..Default::default() });
+    s.set_chip(chip);
+}
+
+/// #176 (owner test, 2026-11-28): Search at the owner's sizes (the PC's full screen, a laptop's, and half of one),
+/// holding what Spotify sends. The pointer lights a row, and the wheel over it moves the results notch by notch: under
+/// All the five songs fit, and over them the wheel moved nothing (the wheel test's short screen shows two, so they
+/// scroll there); under Podcasts the episodes scroll to their end and the Shelves below go on from there. The pointer
+/// then moving onto the row now under it lights that row and leaves the view where the wheel put it (it jumped back to
+/// the top). Then back up, every notch moving something, to the top. The recent searches are an artificial case: 40
+/// of them (12 are kept), so they hold more than these Panes show.
+#[test]
+fn search_results_scroll_under_the_pointer_at_the_owners_sizes() {
+    let moved = |app: &mut App, x: u16, y: u16| app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64 + 0.5, false);
+    let view = |app: &App| app.searching().map(|s| (s.track_first, s.recent_first, s.shelves.offset)).unwrap();
+    // the lit row: a song or episode, else a recent search
+    let lit = |app: &App| app.searching().map(|s| s.track_sel.unwrap_or(s.recent_sel)).unwrap();
+    let mut bad = vec![];
+    for (w, h) in [(264, 68), (180, 54), (90, 50)] {
+        let draw = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            t.backend().buffer().clone()
+        };
+        for what in ["All", "Songs", "Podcasts", "recent searches"] {
+            let mut app = app();
+            match what {
+                "All" => spotify_sized_search(&mut app, 0),
+                "Songs" => spotify_sized_search(&mut app, 1),
+                "Podcasts" => spotify_sized_search(&mut app, 5),
+                _ => {
+                    app.search = crate::search::Search::with_recent((0..40).map(|i| format!("query {i}")).collect());
+                    app.run(Action::Search);
+                }
+            }
+            draw(&mut app);
+            let r = pane(&app, Widget::Home);
+            let inner = Rect::new(r.x + 1, r.y + 1, r.width - 2, r.height - 2);
+            let what = format!("{what} at {w}x{h} ({}x{} Pane)", r.width, r.height);
+            let x = inner.x + 3;
+            let under = |app: &App, x: u16, y: u16| match app.hit_at(x, y) {
+                Some(Hit::SearchTrack(i) | Hit::Recent(i)) => Some(i),
+                _ => None,
+            };
+            // the second row, under the pointer: it lights up
+            let y = (inner.y..inner.bottom()).find(|&y| under(&app, x, y) == Some(1)).unwrap_or_else(|| panic!("{what}: no second row"));
+            app.focus_on(Widget::Home);
+            moved(&mut app, x, y);
+            let mut last = draw(&mut app);
+            assert_eq!(lit(&app), 1, "{what}: the pointer didn't light the row under it");
+            // as many notches as there is more to show; under All, five (the Shelves), under Podcasts three more than
+            // the episodes need (on into the Shelves)
+            let s = app.searching().unwrap();
+            let more = match s.songs() {
+                0 => s.recent().len() - s.recent_first - (inner.y..inner.bottom()).filter(|&y| under(&app, x, y).is_some()).count(),
+                n => n - s.song_rows,
+            };
+            let notches = match s.chip {
+                0 if s.songs() > 0 => 5,
+                5 => more + 3,
+                _ => more,
+            };
+            // (the PC's full screen shows all 20 songs: under Songs, with no Shelves, there is nothing to wheel there)
+            if s.chip == 1 && w == 264 {
+                assert_eq!(more, 0, "{what}: expected all the songs to fit");
+            } else if s.chip != 0 || s.songs() == 0 {
+                assert!(more > 0, "{what}: everything fits, nothing to wheel");
+            }
+            for n in 1..=notches {
+                wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+                let now = draw(&mut app);
+                if cells(&now, inner) == cells(&last, inner) {
+                    bad.push(format!("{what}: notch {n} down over a row moved nothing\n{}", text(&now, inner)));
+                    break;
+                }
+                last = now;
+            }
+            // the pointer onto the row now under it: that row lights up, the view stays
+            let before = view(&app);
+            moved(&mut app, x + 1, y);
+            last = draw(&mut app);
+            if view(&app) != before {
+                bad.push(format!("{what}: the pointer moving a cell put the view back from {before:?} to {:?}", view(&app)));
+            }
+            if Some(lit(&app)) != under(&app, x + 1, y) {
+                bad.push(format!("{what}: the pointer is over row {:?} but row {} is lit", under(&app, x + 1, y), lit(&app)));
+            }
+            // and back up to the top, every notch moving something
+            let mut up = 0;
+            while view(&app) != (0, 0, 0) {
+                wheel(&mut app, MouseEventKind::ScrollUp, x + 1, y, 1);
+                let now = draw(&mut app);
+                up += 1;
+                if cells(&now, inner) == cells(&last, inner) || up > 200 {
+                    bad.push(format!("{what}: notch {up} up moved nothing, the view at {:?}\n{}", view(&app), text(&now, inner)));
+                    break;
+                }
+                last = now;
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// An artist page as Spotify sends it (`queryArtistOverview`): ten popular tracks, then the Shelves of releases,
+/// appearances and related artists.
+fn spotify_sized_artist(app: &mut App) {
+    app.open("spotify:artist:a", "Nova Drift", "", "artist");
+    let shelf = |title: &str, kind: &str, n: usize| Shelf { id: String::new(), title: title.into(), kind: "shelf".into(), cards: (0..n).map(|i| card(i, kind)).collect() };
+    let shelves = vec![shelf("Popular releases", "album", 10), shelf("Albums", "album", 20), shelf("Singles and EPs", "album", 20), shelf("Compilations", "album", 5), shelf("Appears on", "album", 10), shelf("Fans also like", "artist", 20), shelf("Discovered on", "playlist", 10)];
+    let page = singularity_proto::ArtistPage { uri: "spotify:artist:a".into(), name: "Nova Drift".into(), top_tracks: (0..10).map(|i| row(i, "track")).collect(), shelves, ..Default::default() };
+    app.page.artist_mut().unwrap().set_page(page);
+}
+
+/// #181 (Q213): an artist page's popular tracks get Search's two wheel fixes (#176), at the owner's sizes (the PC's
+/// full screen, a laptop's, and half of one) and on a short 120×30 screen where only some of the ten show. The pointer
+/// lights a track, and the wheel over it moves the page notch by notch: where all ten show, it moved nothing; where
+/// they don't, they scroll to their end and the Shelves below go on from there. The pointer then moving onto the
+/// track now under it lights it and leaves the view where the wheel put it (it jumped back to the top). Then back up,
+/// every notch moving something, to the top.
+#[test]
+fn an_artists_popular_tracks_scroll_under_the_pointer_at_the_owners_sizes() {
+    let moved = |app: &mut App, x: u16, y: u16| app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64 + 0.5, false);
+    let view = |app: &App| app.page.artist().map(|a| (a.top_first, a.shelves.offset)).unwrap();
+    let lit = |app: &App| app.page.artist().map(|a| a.top_sel).unwrap();
+    let mut bad = vec![];
+    for (w, h) in [(264, 68), (180, 54), (90, 50), (120, 30)] {
+        let draw = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            t.backend().buffer().clone()
+        };
+        let mut app = app();
+        spotify_sized_artist(&mut app);
+        draw(&mut app);
+        let r = pane(&app, Widget::Home);
+        let inner = Rect::new(r.x + 1, r.y + 1, r.width - 2, r.height - 2);
+        let what = format!("an artist page at {w}x{h} ({}x{} Pane)", r.width, r.height);
+        let x = inner.x + 3;
+        let under = |app: &App, x: u16, y: u16| match app.hit_at(x, y) {
+            Some(Hit::TopTrack(i)) => Some(i),
+            _ => None,
+        };
+        // the second track, under the pointer: it lights up
+        let y = (inner.y..inner.bottom()).find(|&y| under(&app, x, y) == Some(1)).unwrap_or_else(|| panic!("{what}: no second track"));
+        app.focus_on(Widget::Home);
+        moved(&mut app, x, y);
+        let mut last = draw(&mut app);
+        assert_eq!(lit(&app), 1, "{what}: the pointer didn't light the track under it");
+        // as many notches as there are more tracks to show, and five more (on into the Shelves)
+        let shown = (inner.y..inner.bottom()).filter(|&y| under(&app, x, y).is_some()).count();
+        if (w, h) == (120, 30) {
+            assert!(shown < 10, "{what}: expected some tracks not to fit");
+        }
+        for n in 1..=10 - shown + 5 {
+            wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+            let now = draw(&mut app);
+            if cells(&now, inner) == cells(&last, inner) {
+                bad.push(format!("{what}: notch {n} down over a track moved nothing\n{}", text(&now, inner)));
+                break;
+            }
+            last = now;
+        }
+        // the pointer onto the track now under it: it lights up, the view stays
+        let before = view(&app);
+        moved(&mut app, x + 1, y);
+        last = draw(&mut app);
+        if view(&app) != before {
+            bad.push(format!("{what}: the pointer moving a cell put the view back from {before:?} to {:?}", view(&app)));
+        }
+        if under(&app, x + 1, y).is_some_and(|i| i != lit(&app)) {
+            bad.push(format!("{what}: the pointer is over track {:?} but track {} is lit", under(&app, x + 1, y), lit(&app)));
+        }
+        // and back up to the top, every notch moving something
+        let mut up = 0;
+        while view(&app) != (0, 0) {
+            wheel(&mut app, MouseEventKind::ScrollUp, x + 1, y, 1);
+            let now = draw(&mut app);
+            up += 1;
+            if cells(&now, inner) == cells(&last, inner) || up > 200 {
+                bad.push(format!("{what}: notch {up} up moved nothing, the view at {:?}\n{}", view(&app), text(&now, inner)));
+                break;
+            }
+            last = now;
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
 }
