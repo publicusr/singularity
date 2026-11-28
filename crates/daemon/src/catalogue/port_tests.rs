@@ -1140,6 +1140,79 @@ async fn a_keyring_that_never_answers_is_shown_logged_out_when_the_tries_run_out
     assert!(tries.lock().unwrap().is_empty());
 }
 
+/// A browsing State whose start-up tries just ended without the saved login (`NoSavedLogin`), the way `reconnect` gets
+/// there; Spotify as `starting_with` makes it.
+async fn never_found() -> (State<Fixtures>, Tries, mpsc::Receiver<CatEvent>, tempfile::TempDir) {
+    let (mut st, tries, mut ev, _browse, dir) = starting_with(false);
+    mark_logged_in(&st.dirs, "someone");
+    st.unread = true;
+    st.redial.start = AtStart::GaveUp;
+    st.reconnect().await;
+    assert!(events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(|e| matches!(e, CatEvent::NoSavedLogin)));
+    (st, tries, ev, dir)
+}
+
+fn the_keyring_has_the_login(dirs: &Dirs) {
+    cache(dirs).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+}
+
+/// #182 (Q215): once the start-up tries ended without the saved login, a Client connecting (`LookForLogin`) has the
+/// keyring looked at once more, with no new run of tries. Still absent: nothing changes (still shown logged out,
+/// nothing planned, Spotify not asked). There now: it logs in as usual, and Home and the library are fetched.
+#[tokio::test]
+async fn after_no_saved_login_a_client_connecting_looks_for_it_once_more() {
+    let (mut st, tries, mut ev, _dir) = never_found().await;
+    for _ in 0..2 {
+        handle(&mut st, CatCmd::LookForLogin).await;
+        let seen = events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+        assert!(seen.is_empty(), "something changed: {seen:?}");
+        assert!(!st.redial.owed && st.redial.at.is_none() && !st.redial.at_start(), "tries planned: {:?}", st.redial);
+    }
+    // the keyring has it now: the background doesn't look, a Client connecting does
+    the_keyring_has_the_login(&st.dirs);
+    st.look().await;
+    assert!(tries.lock().unwrap().is_empty(), "looked with no Client connecting");
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1);
+    let seen = events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+    assert!(seen.last().is_some_and(is_ready), "logged in: {seen:?}");
+    assert!(!seen.iter().any(is_logged_out), "a logout: {seen:?}");
+    assert!(st.waiting.iter().any(|c| matches!(c, CatCmd::HomeAndLibrary)), "Home and the library aren't fetched: {:?}", st.waiting);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "logged in: no more looks");
+}
+
+/// #182: the look is only for that state. A user who logged out since (the mark goes with the login), or never
+/// logged in, isn't logged in by a Client connecting, even with a login in the keyring.
+#[tokio::test]
+async fn a_look_for_the_login_never_logs_in_someone_who_logged_out() {
+    let (mut st, tries, _ev, _dir) = never_found().await;
+    st.logout().await;
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert!(tries.lock().unwrap().is_empty(), "logged in after a logout");
+    let (mut fresh, fresh_tries, _ev, _browse, _fresh_dir) = starting_with(true);
+    handle(&mut fresh, CatCmd::LookForLogin).await;
+    assert!(fresh_tries.lock().unwrap().is_empty(), "logged in with no NoSavedLogin");
+}
+
+/// #182: a login the look finds that can't reach Spotify is then like a start-up login whose tries ran out (#168):
+/// nothing is planned, and a Client connecting or asking to play tries once more. Never a logout.
+#[tokio::test]
+async fn a_login_the_look_finds_that_cannot_reach_spotify_waits_for_a_client() {
+    let (mut st, _open, mut ev, _dir) = never_found().await;
+    let (dial, tries) = fake_spotify(usize::MAX);
+    st.dial = dial;
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1);
+    assert!(st.redial.start == AtStart::GaveUp && !st.redial.owed && st.redial.at.is_none(), "{:?}", st.redial);
+    st.redial.last_try = Some(Instant::now() - REDIAL_FIRST);
+    handle(&mut st, wanted(Instant::now())).await;
+    assert_eq!(tries.lock().unwrap().len(), 2, "a Client's ask tries once more");
+    assert!(!events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(is_logged_out));
+}
+
 /// #175 (Q200): never logged in (no mark) and no saved login: logged out at once, as before. Nothing is looked for.
 #[tokio::test]
 async fn never_logged_in_is_logged_out_at_once() {

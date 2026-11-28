@@ -196,7 +196,10 @@ audio, and looks spectacular.
     logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
     waits; only if they end without finding it is it shown as logged out, and nothing on disk is forgotten (the mark,
     the Home and library copy and the saved login stay for the next start; only a real logout removes them). With no
-    mark it's logged out at once, as before.
+    mark it's logged out at once, as before. After that, each Client connecting looks in the keyring once more (#182,
+    Q215), with no new run of tries: found, it logs in as usual (Home and the library are fetched); not found, it stays
+    shown as logged out. A login found that can't reach Spotify is then tried once more for a Client connecting or
+    asking to play, as after the start-up tries.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on the Spotify app
   on macOS; librespot's and the Soloist VM's samples in-process), runs FFT,

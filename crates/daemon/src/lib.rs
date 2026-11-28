@@ -97,6 +97,9 @@ pub struct Hub {
     /// the Engine itself last said it waits for a login: no login found (`NotConfigured`), or it couldn't start without
     /// one (`Failed`, #175). Only its own word: `engine_status` also holds Connect's ("isn't on Spotify Connect")
     pub engine_wants_login: std::sync::atomic::AtomicBool,
+    /// the Catalogue's start-up tries ended without the saved login (`CatEvent::NoSavedLogin`), and it has said nothing
+    /// since: a Client connecting has it looked for once more (#182, Q215)
+    pub login_never_found: std::sync::atomic::AtomicBool,
     pub catalogue_status: Mutex<Option<proto::CatalogueStatus>>,
     pub home: Mutex<Option<proto::HomeFeed>>,
     pub library: Mutex<Option<proto::Library>>,
@@ -333,6 +336,7 @@ pub async fn serve_with(listener: UnixListener, engine: Box<dyn Engine>, catalog
         now: Default::default(),
         engine_status: Mutex::new(None),
         engine_wants_login: Default::default(),
+        login_never_found: Default::default(),
         catalogue_status: Mutex::new(None),
         home: Mutex::new(None),
         library: Mutex::new(None),
@@ -786,6 +790,8 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
                     CatEvent::Status(s) => (s, true),
                     _ => (proto::CatalogueStatus::LoggedOut, false),
                 };
+                // (until the Catalogue says anything else, a Client connecting has it look again, #182)
+                hub.login_never_found.store(!forget, std::sync::atomic::Ordering::SeqCst);
                 // librespot plays as the Catalogue's login: waiting for one, or failed to start itself without one (no
                 // network at boot; not Connect's "isn't on Spotify Connect"), it starts as soon as there is one, ahead
                 // of a play that waited for that login (#175)
@@ -985,6 +991,12 @@ async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()
     let _here = catalogue::ClientHere::new();
     // and a start-up login is tried at once (#168, #175), if Spotify isn't ready; nothing waits for it
     let _ = login_wanted(&hub).await;
+    // or, once those tries ended without the saved login, the keyring is looked at once more (#182, Q215)
+    if hub.login_never_found.load(std::sync::atomic::Ordering::SeqCst)
+        && let Some(c) = &hub.catalogue
+    {
+        let _ = c.send(CatCmd::LookForLogin).await;
+    }
     // everything to this Client goes through one writer; a Client that takes nothing for WRITE_DEADLINE has stopped
     // reading, and its session ends (#71: it used to stay, blocked, for as long as it was connected)
     let (out_tx, mut out_rx) = mpsc::channel::<DaemonMsg>(64);
@@ -1383,6 +1395,7 @@ mod tests {
             now: Default::default(),
             engine_status: Mutex::new(None),
             engine_wants_login: Default::default(),
+            login_never_found: Default::default(),
             catalogue_status: Mutex::new(None),
             home: Mutex::new(None),
             library: Mutex::new(None),
@@ -1467,10 +1480,29 @@ mod tests {
     /// while the Catalogue's status is `status`.
     async fn sent_for_a_client(status: proto::CatalogueStatus, n: usize) -> Vec<String> {
         let mut hub = Arc::into_inner(test_hub()).expect("one owner");
-        let (tx, mut cat) = mpsc::channel(16);
+        let (tx, cat) = mpsc::channel(16);
         hub.catalogue = Some(tx);
         hub.catalogue_status = Mutex::new(Some(status));
+        sent_for_a_client_of(Arc::new(hub), cat, n).await
+    }
+
+    /// `sent_for_a_client`, once the Hub has taken in what the Catalogue `said`.
+    async fn sent_for_a_client_after(said: Vec<CatEvent>, n: usize) -> Vec<String> {
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (tx, cat) = mpsc::channel(16);
+        hub.catalogue = Some(tx);
         let hub = Arc::new(hub);
+        let (said_tx, said_rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(said_rx, hub.clone()));
+        let mut events = hub.events.subscribe();
+        for e in said {
+            said_tx.send(e).await.unwrap();
+            next_catalogue(&mut events).await;
+        }
+        sent_for_a_client_of(hub, cat, n).await
+    }
+
+    async fn sent_for_a_client_of(hub: Arc<Hub>, mut cat: mpsc::Receiver<CatCmd>, n: usize) -> Vec<String> {
         let (mut client, daemon) = UnixStream::pair().unwrap();
         tokio::spawn(client_session(daemon, hub.clone()));
         proto::write_msg(&mut client, &ClientMsg::Hello { protocol: PROTOCOL_VERSION, client: "test".into(), demo: false }).await.unwrap();
@@ -1496,6 +1528,17 @@ mod tests {
         assert_eq!(sent_for_a_client(unready, 4).await, ["LoginWanted", "Home", "LoginWanted", "PlayFrom"]);
         let ready = proto::CatalogueStatus::Ready { username: "someone".into(), country: "XX".into(), premium: true };
         assert_eq!(sent_for_a_client(ready, 2).await, ["Home", "PlayFrom"]);
+    }
+
+    /// #182 (Q215): once the Catalogue's start-up tries ended without the saved login (`NoSavedLogin`), a Client
+    /// connecting has it look once more (`LookForLogin`), ahead of what the Client asks; a play doesn't (it's shown
+    /// logged out). After a real logout, or a `NoSavedLogin` followed by anything the Catalogue says, nothing is sent.
+    #[tokio::test]
+    async fn after_no_saved_login_a_client_connecting_has_the_login_looked_for() {
+        assert_eq!(sent_for_a_client_after(vec![CatEvent::NoSavedLogin], 3).await, ["LookForLogin", "Home", "PlayFrom"]);
+        let logged_out = || CatEvent::Status(proto::CatalogueStatus::LoggedOut);
+        assert_eq!(sent_for_a_client_after(vec![logged_out()], 2).await, ["Home", "PlayFrom"]);
+        assert_eq!(sent_for_a_client_after(vec![CatEvent::NoSavedLogin, logged_out()], 2).await, ["Home", "PlayFrom"]);
     }
 
     /// A Client's session on a Hub with an Engine of `kind`, whose Catalogue isn't ready yet (`Unavailable`): the

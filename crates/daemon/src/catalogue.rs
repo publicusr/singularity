@@ -102,6 +102,9 @@ pub enum CatCmd {
     /// tried at once, during its tries (#175, Q198) or once more after they stopped. `then` hears whether a session is
     /// in once that try (or the one under way) is over: a play waits for it (Q202).
     LoginWanted { asked: Instant, then: Option<tokio::sync::oneshot::Sender<bool>> },
+    /// a Client connected after the start-up tries ended without the saved login (`CatEvent::NoSavedLogin`): it's
+    /// looked for once more (#182, Q215)
+    LookForLogin,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +383,9 @@ struct State<Q> {
     /// logged in last time (`LOGGED_IN`), the saved login hasn't been readable since the start (#175, Q200: the
     /// keyring isn't ready yet after boot): the start-up tries look for it, and log out only if they end without it
     unread: bool,
+    /// the start-up tries ended without that login (`CatEvent::NoSavedLogin`), and nothing logged in or out since: a
+    /// Client connecting has the keyring looked at once more (`CatCmd::LookForLogin`, #182, Q215)
+    never_found: bool,
     /// the start-up login, or its tries (#168), may still be under way: a `LoginWanted` goes to browsing. Once they're
     /// over (logged in, refused, logged out) it never is again, and `run` answers one itself (#175)
     start_tries: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -634,6 +640,7 @@ fn is_connect(cmd: &CatCmd) -> bool {
         | CatCmd::Logout
         | CatCmd::Reconnect
         | CatCmd::LoginWanted { .. }
+        | CatCmd::LookForLogin
         | CatCmd::Home
         | CatCmd::Library
         | CatCmd::HomeAndLibrary
@@ -797,6 +804,7 @@ async fn handle<Q: Fetch + Sync + Clone>(st: &mut State<Q>, cmd: CatCmd) {
                 let _ = then.send(st.session.as_ref().is_some_and(|s| !s.is_invalid()));
             }
         }
+        CatCmd::LookForLogin => st.look_for_login().await,
         CatCmd::Login => {
             if st.login().await {
                 st.waiting.extend([CatCmd::Devices, CatCmd::HomeAndLibrary]);
@@ -982,7 +990,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial() }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1088,6 +1096,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         timing("keyring save", began);
         mark_logged_in(&self.dirs, &session.username());
         self.unread = false;
+        self.never_found = false;
         let ready = CatalogueStatus::Ready { username: session.username(), country: session.country(), premium };
         // in the slot first: what Ready sets off (librespot starting, an Engine's commands) finds the session there
         self.set_session(Some(session));
@@ -1106,6 +1115,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         self.redial.stop();
         self.reusable = None;
         self.unread = false;
+        self.never_found = false;
         unmark_logged_in(&self.dirs);
         let _ = std::fs::remove_file(self.dirs.credentials.join("credentials.json"));
         crate::secrets::clear("spotify");
@@ -1209,11 +1219,48 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
                 // later finds them all at the next start); only a real logout removes them
                 None if self.unread => {
                     self.unread = false;
+                    self.never_found = true;
                     self.redial.stop();
                     tracing::info!("catalogue login: the saved login still can't be read; shown as logged out");
                     self.emit(CatEvent::NoSavedLogin).await;
                 }
                 None => tracing::info!("reconnect: failed after {ms} ms; trying again when a Client connects or asks to play"),
+            }
+        }
+    }
+
+    /// A Client connected after the start-up tries ended without the saved login (#182, Q215): the keyring is looked at
+    /// once more, with no new run of tries. Found, it logs in as usual (Home and the library are fetched); not found,
+    /// it stays shown as logged out, and nothing is sent. Only in that state, and only while the logged-in mark is
+    /// there: a logout ends both, so this never logs in anyone who logged out. A login found that can't reach Spotify
+    /// is then like a start-up login whose tries ran out (#168): a Client connecting or asking to play tries once more.
+    async fn look_for_login(&mut self) {
+        if !self.never_found || logged_in_last_time(&self.dirs).is_none() {
+            return;
+        }
+        let Some(creds) = saved_credentials(&self.dirs) else {
+            tracing::info!("catalogue login: a Client connected; the saved login still can't be read");
+            return;
+        };
+        tracing::info!("catalogue login: a Client connected; the saved login can be read now");
+        self.never_found = false;
+        self.reusable = Some(creds.clone());
+        // a play pressed meanwhile waits for this login (Q202): its `LoginWanted` comes to browsing
+        self.start_tries.store(true, std::sync::atomic::Ordering::SeqCst);
+        let began = Instant::now();
+        self.redial.trying(began);
+        let how = self.connect_how(Some(creds)).await;
+        let ms = began.elapsed().as_millis();
+        match how {
+            LoggedIn::Yes => self.waiting.extend([CatCmd::Devices, CatCmd::HomeAndLibrary]),
+            LoggedIn::Refused => {
+                self.redial.refused();
+                tracing::info!("catalogue login: Spotify refused the login after {ms} ms; not trying again");
+            }
+            LoggedIn::Failed | LoggedIn::NoLogin => {
+                self.redial.start = AtStart::GaveUp;
+                self.redial.failed(Instant::now());
+                tracing::info!("catalogue login: failed after {ms} ms; trying again when a Client connects or asks to play");
             }
         }
     }
@@ -1700,9 +1747,11 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     /// waits for that). True if one was made. Long work calls this between two of its requests.
     async fn search_between(&mut self) -> bool {
         self.take_arrived();
-        // (a `LoginWanted` logs in only during or after the start-up tries: otherwise it's nothing to wait for, #126)
-        let at_start = self.redial.at_start();
-        if self.waiting.iter().any(|c| changes_session(c) || (at_start && matches!(c, CatCmd::LoginWanted { .. }))) {
+        // (a `LoginWanted` logs in only during or after the start-up tries, a `LookForLogin` only once they ended
+        // without the login: otherwise they're nothing to wait for, #126)
+        let (at_start, never_found) = (self.redial.at_start(), self.never_found);
+        let logs_in = |c: &CatCmd| (at_start && matches!(c, CatCmd::LoginWanted { .. })) || (never_found && matches!(c, CatCmd::LookForLogin));
+        if self.waiting.iter().any(|c| changes_session(c) || logs_in(c)) {
             return false;
         }
         // taken quietly: an empty slot wakes no one
