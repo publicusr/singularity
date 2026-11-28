@@ -110,7 +110,7 @@ impl App {
                     s.shelves_shown = Some(false);
                     let key = s.track_key();
                     s.track_wheeled.by(&mut s.track_first, i32::MAX, key);
-                } else if n > 0 && (on_song || s.feed.shelves.is_empty()) && !(!s.short && shelves && s.songs_stop(step)) {
+                } else if n > 0 && (on_song || s.feed.shelves.is_empty()) && (s.short || !shelves || !s.songs_stop(step)) {
                     let key = s.track_key();
                     s.track_wheeled.by(&mut s.track_first, step, key);
                 } else {

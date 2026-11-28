@@ -414,26 +414,64 @@ def wheel(t, out):
     t.send(b"q", 0.5)
 
 
+def pane_rows(t, title):
+    """The text inside the Pane titled `title`, row by row between its frame: what it shows, without its neighbours."""
+    at = t.find(f"┌ {title} ")
+    if not at:
+        sys.exit(f"no Pane titled “{title}” on screen")
+    x0, y0 = at
+    d = t.screen.display
+    y1 = next((y for y in range(y0 + 1, len(d)) if d[y][x0] == "└"), len(d))
+    bottom = d[y1][x0 + 1:] if y1 < len(d) else ""
+    w = len(bottom) - len(bottom.lstrip("─"))
+    return [d[y][x0 + 1:x0 + 1 + w] for y in range(y0 + 1, y1)]
+
+
 def search_wheel(t, out):
-    """#176: the wheel over the search results with a song highlighted by the pointer, at the owner's sizes
-    (PTY_COLS/PTY_ROWS: 180×54, 90×50). Under All the five songs fit: the wheel over them moves the Shelves below;
-    the pointer then moving a cell lights the row under it and the view stays."""
+    """#176: the wheel over the search results with a song lit by the pointer, at the owner's sizes (PTY_COLS/PTY_ROWS:
+    264×68, 180×54, 90×50). Under All the five songs fit: the wheel over them moves the Shelves below. Then under Songs,
+    where the fake 8 songs don't all fit (a short screen, 120×30): the wheel moves them, and the pointer moving onto the
+    row now under it lights it and the view stays. Only the Search Pane's rows are compared; prints each check."""
+    def song(name):
+        at = t.find(name)
+        if not at:
+            sys.exit(f"search-wheel: “{name}” isn't on screen (no results?)")
+        return at
     t.pump(1.0)
     t.send(b"\x0c", 0.3)  # Ctrl+L
     t.send(b"mix", 1.2)
-    x, y = t.find("mix song 2")
+    x, y = song("mix song 2")
     mouse(t, 35, x + 2, y, wait=0.3)  # the pointer over the second song
     t.shot(f"{out}/0-highlighted.png")
-    before = list(t.screen.display)
+    before = pane_rows(t, "search")
     for _ in range(3):
         mouse(t, 65, x + 2, y, wait=0.1)  # wheel down, a notch each
     t.pump(0.4)
     t.shot(f"{out}/1-wheeled.png")
-    wheeled = list(t.screen.display)
-    print("three notches over a song moved the results:", wheeled != before)
+    wheeled = pane_rows(t, "search")
+    print("All: three notches over a song moved the results:", wheeled != before)
     mouse(t, 35, x + 3, y, wait=0.4)  # the pointer a cell on
     t.shot(f"{out}/2-pointer-moved.png")
-    print("the pointer moving a cell left the view where the wheel put it:", list(t.screen.display) == wheeled)
+    print("All: the pointer moving a cell left the view where the wheel put it:", pane_rows(t, "search") == wheeled)
+    t.send(b"\t", 0.6)  # Songs
+    if t.find("mix song 8"):
+        print("Songs: all 8 fake songs fit at this size; the Songs step needs a short screen (PTY_COLS=120 PTY_ROWS=30)")
+    else:
+        x, y = song("mix song 2")
+        mouse(t, 35, x + 2, y, wait=0.3)
+        t.shot(f"{out}/3-songs.png")
+        before = pane_rows(t, "search")
+        first = lambda: next((l.split("mix song ")[1].split()[0] for l in pane_rows(t, "search") if "mix song " in l), None)
+        shown = first()
+        for _ in range(2):
+            mouse(t, 65, x + 2, y, wait=0.1)
+        t.pump(0.4)
+        t.shot(f"{out}/4-songs-wheeled.png")
+        wheeled = pane_rows(t, "search")
+        print(f"Songs: two notches moved the songs: {wheeled != before} (first song shown {shown} → {first()})")
+        mouse(t, 35, x + 3, y, wait=0.4)
+        t.shot(f"{out}/5-songs-pointer-moved.png")
+        print(f"Songs: the pointer moving a cell left the view where the wheel put it: {pane_rows(t, 'search') == wheeled} (first song shown {first()})")
     t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.3)
     t.send(b"q", 0.5)
 
