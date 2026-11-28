@@ -1196,6 +1196,54 @@ async fn a_look_for_the_login_never_logs_in_someone_who_logged_out() {
     assert!(fresh_tries.lock().unwrap().is_empty(), "logged in with no NoSavedLogin");
 }
 
+/// #182 (review): a code login started after `NoSavedLogin` ends the looks, even when it doesn't finish: a Client
+/// connecting afterwards doesn't log back in to the old saved login (the Hub stopped asking at its first status too).
+#[tokio::test]
+async fn a_code_login_that_fails_ends_the_looks() {
+    let (mut st, tries, mut ev, _dir) = never_found().await;
+    st.ask_code = Arc::new(|| {
+        Box::pin(async { Ok(CodeAsked { url: "https://example.invalid/pair".into(), code: "ABCD".into(), token: Box::pin(async { Err(anyhow::anyhow!("the code ran out")) }) }) })
+    });
+    handle(&mut st, CatCmd::Login).await;
+    let seen = statuses_within(&mut ev, Duration::from_millis(100)).await;
+    assert!(matches!(seen.as_slice(), [CatalogueStatus::LoginPending { .. }, CatalogueStatus::LoggedOut]), "{seen:?}");
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert!(tries.lock().unwrap().is_empty(), "logged back in to the old login");
+}
+
+/// #182, #126: a `LookForLogin` waiting holds a search back only while it may log in (after `NoSavedLogin`); once
+/// that's over (here a logout), it's nothing to wait for.
+#[tokio::test]
+async fn a_look_for_the_login_holds_a_search_back_only_while_it_may_log_in() {
+    let (mut st, _tries, _ev, _dir) = never_found().await;
+    for held in [true, false] {
+        st.waiting = VecDeque::from([CatCmd::LookForLogin]);
+        st.pending.send_replace(Some(("x".into(), Instant::now())));
+        assert_eq!(st.search_between().await, !held, "held: {held}");
+        st.logout().await;
+    }
+}
+
+/// #182 (Q202): while the look's login is under way, a play's `LoginWanted` goes to browsing (`run` reads
+/// `start_tries`), so the play waits for that login instead of hearing "not logged in" at once.
+#[tokio::test]
+async fn a_play_during_the_look_s_login_waits_for_it() {
+    let (mut st, _tries, _ev, _dir) = never_found().await;
+    let (start_tries, creds) = (st.start_tries.clone(), st.dirs.credentials.clone());
+    st.start_tries.store(false, std::sync::atomic::Ordering::SeqCst);
+    let during: Arc<Mutex<Vec<bool>>> = Default::default();
+    let seen = during.clone();
+    let open = open_spotify(creds).0;
+    st.dial = Arc::new(move |session, c| {
+        seen.lock().unwrap().push(start_tries.load(std::sync::atomic::Ordering::SeqCst));
+        open(session, c)
+    });
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(*during.lock().unwrap(), [true], "a play's ask would be answered at once");
+}
+
 /// #182: a login the look finds that can't reach Spotify is then like a start-up login whose tries ran out (#168):
 /// nothing is planned, and a Client connecting or asking to play tries once more. Never a logout.
 #[tokio::test]

@@ -395,6 +395,8 @@ struct State<Q> {
     tried: bool,
     /// how a new session logs in: Spotify (`spotify_dial`), or what a test makes Spotify answer
     dial: Dial,
+    /// how the code login asks for its code: Spotify (`spotify_code`), or what a test makes Spotify answer
+    ask_code: AskCode,
 }
 
 /// Logs a new session in with these credentials.
@@ -402,6 +404,28 @@ type Dial = std::sync::Arc<dyn Fn(Session, Credentials) -> futures_util::future:
 
 fn spotify_dial() -> Dial {
     std::sync::Arc::new(|session, creds| Box::pin(async move { session.connect(creds, true).await }))
+}
+
+/// A code login under way: where to type the code, and the access token once the user has (or why not).
+struct CodeAsked {
+    url: String,
+    code: String,
+    token: futures_util::future::BoxFuture<'static, anyhow::Result<String>>,
+}
+
+/// Asks Spotify for a code login's code.
+type AskCode = std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, anyhow::Result<CodeAsked>> + Send + Sync>;
+
+fn spotify_code() -> AskCode {
+    std::sync::Arc::new(|| {
+        Box::pin(async {
+            let client = DeviceAuthClientBuilder::new(CLIENT_ID, SCOPES.to_vec()).build()?;
+            let auth = client.request_device_code_async().await?;
+            let (url, code) = (auth.url().to_string(), auth.user_code().to_string());
+            let token = Box::pin(async move { Ok(client.poll_for_token_async(&auth).await?.access_token) });
+            Ok(CodeAsked { url, code, token })
+        })
+    })
 }
 
 /// How often idle browsing looks whether Spotify ended the session (Q171): librespot only marks it ended, so it's
@@ -424,6 +448,10 @@ struct StartPace {
 }
 
 const START_PACE: StartPace = StartPace { first: Duration::from_secs(2), longest: Duration::from_secs(60), stop_after: Duration::from_secs(10 * 60) };
+
+/// How long browsing waits for the keyring when a Client connecting has the saved login looked for once more (#182):
+/// a keyring that doesn't answer by then hasn't got it.
+const KEYRING_LOOK: Duration = Duration::from_secs(5);
 
 /// Where the start-up login's tries are (#168).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -990,7 +1018,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code() }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1020,23 +1048,19 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     }
 
     async fn login(&mut self) -> bool {
-        let client = match DeviceAuthClientBuilder::new(CLIENT_ID, SCOPES.to_vec()).build() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
-                return false;
-            }
-        };
-        let auth = match client.request_device_code_async().await {
+        // a code login replaces the saved one whatever comes of it: a Client connecting no longer looks for that one
+        // (#182; the Hub stops asking at the code login's first status too)
+        self.never_found = false;
+        let asked = match (self.ask_code)().await {
             Ok(a) => a,
             Err(e) => {
                 self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
                 return false;
             }
         };
-        self.status(CatalogueStatus::LoginPending { url: auth.url().to_string(), code: auth.user_code().to_string() }).await;
-        match client.poll_for_token_async(&auth).await {
-            Ok(token) => self.connect(Some(Credentials::with_access_token(token.access_token))).await,
+        self.status(CatalogueStatus::LoginPending { url: asked.url, code: asked.code }).await;
+        match asked.token.await {
+            Ok(token) => self.connect(Some(Credentials::with_access_token(token))).await,
             Err(e) => {
                 self.status(CatalogueStatus::LoggedOut).await;
                 self.fail(format!("Spotify login failed: {e}")).await;
@@ -1238,7 +1262,10 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         if !self.never_found || logged_in_last_time(&self.dirs).is_none() {
             return;
         }
-        let Some(creds) = saved_credentials(&self.dirs) else {
+        // off browsing's task, and not for long: a keyring that hangs mustn't hold browsing up at every Client connecting
+        let dirs = self.dirs.clone();
+        let read = tokio::task::spawn_blocking(move || saved_credentials(&dirs));
+        let Ok(Ok(Some(creds))) = tokio::time::timeout(KEYRING_LOOK, read).await else {
             tracing::info!("catalogue login: a Client connected; the saved login still can't be read");
             return;
         };
