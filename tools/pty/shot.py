@@ -391,6 +391,18 @@ def meters(t, out):
     t.send(b"q", 0.5)
 
 
+def audio_permission(t, out):
+    """Q197: the Daemon says the audio Widgets hear nothing for want of macOS's permission
+    (SINGULARITY_FAKE_NO_AUDIO_PERMISSION=1): the popup opens over the Panes; Esc closes it. Never Enter here: that
+    opens System Settings on the screen."""
+    t.send(b" ", 3.0)
+    t.shot(f"{out}/0-popup.png")
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/1-closed.png")
+    t.send(b" ", 0.4)
+    t.send(b"q", 0.5)
+
+
 def wheel(t, out):
     """#26, D86: the wheel scrolls a track list (also over artist/album names) and the library; the highlight stays."""
     t.pump(1.0)
@@ -3187,6 +3199,8 @@ def main():
         env["SINGULARITY_BACKUP_CHECK_SECS"] = "2"
     if scenario == "stalls":
         env["SINGULARITY_FAKE_STALLS"] = "1"
+    if scenario == "audio-permission":
+        env["SINGULARITY_FAKE_NO_AUDIO_PERMISSION"] = "1"
     if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet"):
         env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
         seed_listening(env["SINGULARITY_DATA"])
@@ -3342,6 +3356,8 @@ def main():
             return history(t, out)
         if scenario == "meters":
             return meters(t, out)
+        if scenario == "audio-permission":
+            return audio_permission(t, out)
         if scenario == "jam":
             return jam(t, out)
         if scenario == "config":
