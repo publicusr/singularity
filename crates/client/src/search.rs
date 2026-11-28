@@ -111,11 +111,13 @@ impl Search {
         true
     }
 
-    /// Esc: false when the query was already empty (Esc then means back).
+    /// Esc: false when the query was already empty (Esc then means back). Words whose results showed are kept as a
+    /// recent search first (`keep_shown`).
     pub fn clear(&mut self) -> bool {
         if self.query.is_empty() {
             return false;
         }
+        self.keep_shown();
         self.query.clear();
         self.edited();
         true
@@ -216,7 +218,8 @@ impl Search {
         }
     }
 
-    /// A result was opened or played: the query is worth remembering (newest first, no duplicates). Saved on disk.
+    /// A result was used (played, opened, its artist link, its menu or its ♥): the query is worth remembering (newest
+    /// first, no duplicates). Saved on disk.
     pub fn remember(&mut self) {
         let q = self.query.trim();
         if q.chars().count() < 2 {
@@ -226,6 +229,15 @@ impl Search {
         self.recent.insert(0, q.to_string());
         self.recent.truncate(RECENT_MAX);
         save_recent(&self.recent);
+    }
+
+    /// Esc, or leaving Search (#181, Q210 B): the words on screen are kept as a recent search if their results showed
+    /// (something was found for them). One entry for the search, never one per typing pause.
+    pub fn keep_shown(&mut self) {
+        let found = |r: &SearchResults| [r.tracks.len(), r.episodes.len(), r.top.len(), r.artists.len(), r.albums.len(), r.playlists.len(), r.podcasts.len(), r.audiobooks.len()].iter().any(|n| *n > 0);
+        if self.answered() && self.results.as_ref().is_some_and(found) {
+            self.remember();
+        }
     }
 
     /// Other songs: no highlight, shown from the first.
