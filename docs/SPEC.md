@@ -174,15 +174,26 @@ audio, and looks spectacular.
     `reconnect:` line. In the background, a failed try waits 5 s, then twice as long each time up to 5 min (a login
     that works starts over), and a session that ends within a minute of its login waits the same way until one lasts;
     a request may log in again ahead of that wait only as the first try after the session ended, or once the last
-    try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried.
+    try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried. A login
+    Spotify refuses ends these tries too (#175, Q199): its error stays.
   - Start-up login (#168, Q184): one that can't reach Spotify (the network isn't up yet after boot) is tried again in
     the background, with or without a Client, after about 2 s, then twice as long each time up to 1 min between tries
     (a jitter takes up to a quarter off a wait), with the login read at start (the keyring isn't asked again). After
-    about 10 min of failures it stops and the login error stays; then a Client connecting or asking to play (play,
-    play/pause, play from a list) while the Catalogue isn't ready tries once more, never in a loop (asks within 5 s
-    of a try make none). A try that works fetches Home and the library. A login Spotify refuses ("login failed":
-    bad or revoked credentials) isn't tried again: its error shows at once. A connection the computer itself blocks
-    (a firewall or a VPN's kill switch at boot) counts as not reaching Spotify, and is tried again.
+    about 10 min of failures it stops and the login error stays. A Client connecting or asking to play (play,
+    play/pause, play from a list) while the Catalogue isn't ready tries at once, during those 10 min (#175, Q198) and
+    once more after them, never in a loop (asks within 5 s of a try make none). A try that works fetches Home and the
+    library. A login Spotify refuses ("login failed": bad or revoked credentials) isn't tried again: its error shows
+    at once. A connection the computer itself blocks (a firewall or a VPN's kill switch at boot) counts as not
+    reaching Spotify, and is tried again.
+  - A play pressed while the Catalogue logs in (at start, one of those tries, or one it set off) waits for that login,
+    up to 10 s, then plays (#175, Q202): a play from a list always, play and play/pause with an Engine driven over
+    Connect (librespot, the Spotify app; librespot is started when the login is in). A failed login ends the wait:
+    the play goes on and fails as before.
+  - Keyring not ready at start (#175, Q200): a Daemon that was logged in last time (an owner-only mark beside the
+    login cache, naming the account, written at each login and removed on logout) and finds no saved login isn't
+    logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
+    waits; only if they end without finding it is it logged out (Home and the library are forgotten, the mark goes;
+    a saved login it couldn't read isn't deleted). With no mark it's logged out at once, as before.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on the Spotify app
   on macOS; librespot's and the Soloist VM's samples in-process), runs FFT,
