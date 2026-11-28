@@ -46,9 +46,6 @@ pub enum Refused {
     SamePane,
     /// two empty Panes: nothing would move
     NothingToMove,
-    /// filling a Pane that holds this Widget already
-    #[cfg_attr(not(test), allow(dead_code))]
-    NotEmpty(Widget),
     /// a Widget already on screen (each is there at most once)
     OnScreen(Widget),
     /// a Required Widget (it can be moved, never removed)
@@ -72,7 +69,6 @@ impl Refused {
             Refused::NoPane => "That Pane is gone".into(),
             Refused::SamePane => "That's where it is".into(),
             Refused::NothingToMove => "Both Panes are empty".into(),
-            Refused::NotEmpty(w) => format!("{} is there already", name(w)),
             Refused::OnScreen(w) => format!("{} is on screen already", name(w)),
             Refused::Required(w) => format!("{} can be moved, but never removed", name(w)),
             Refused::LastPane => "It's the only Pane".into(),
@@ -154,7 +150,6 @@ impl Arrangement {
     }
 
     /// The floor plan, as saved.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn plan(&self) -> &Node {
         &self.plan
     }
@@ -181,16 +176,6 @@ impl Arrangement {
         plan.put(a, pb.widget);
         plan.put(b, pa.widget);
         Ok(Arrangement { plan, tray: self.tray.clone() })
-    }
-
-    /// Widget `w` (not on screen; from the Tray, if it waits there) into empty Pane `pane`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn fill(&self, pane: PaneId, w: Widget) -> Result<Arrangement, Refused> {
-        match self.plan.get(pane) {
-            None => Err(Refused::NoPane),
-            Some(p) if p.widget.is_some() => Err(Refused::NotEmpty(p.widget.unwrap_or(w))),
-            Some(_) => self.put_new(pane, w),
-        }
     }
 
     /// Pane `pane` shows Widget `w` (not on screen; from the Tray, if it waits there) instead of what it showed, which
@@ -364,8 +349,8 @@ impl Arrangement {
     }
 }
 
-/// The floor plan alone, without what's in it: what a contents edit must leave exactly as it was.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The floor plan alone, without what's in it: what a contents edit must leave exactly as it was (tests).
+#[cfg(test)]
 pub fn outline(n: &Node) -> Node {
     match n {
         Node::Pane(p) => Node::Pane(crate::layout::Pane { id: p.id, widget: None }),

@@ -30,6 +30,9 @@ pub enum Link {
 /// How long a pressed play/pause is shown before the player has said so.
 const PLAY_HOLD: Duration = Duration::from_millis(1500);
 
+/// What "Delete listening data" says before it deletes: everything it removes (#175, Q203).
+const DELETE_HINT: &str = "Again within 10 s deletes the log, every backup, the library copy and the demo stats";
+
 /// Everything a user can do. The palette lists these; keys and buttons trigger them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -1391,7 +1394,7 @@ impl App {
                     self.send(Command::DeleteLocalData);
                 } else {
                     self.confirm_delete = Some(Instant::now());
-                    self.say("Run “Delete listening data” again within 10 s to delete the log and every backup");
+                    self.say(DELETE_HINT);
                 }
             }
             Action::Health => {
@@ -2732,6 +2735,7 @@ impl App {
         if self.nudge.due.is_some_and(|d| Instant::now() >= d) {
             self.flush_nudge();
         }
+        self.demo_tick();
     }
 
     fn flush_nudge(&mut self) {
@@ -2838,10 +2842,11 @@ impl App {
 
     // ── mouse ─────────────────────────────────────────────────────────
 
-    /// A mouse event in cell units (tests, and terminals without pixel reports).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A mouse event in cell units, as a terminal without pixel reports sends it (tests).
+    #[cfg(test)]
     pub fn mouse(&mut self, m: MouseEvent) {
-        self.pointer(m, m.column as f64 + 0.5, false);
+        let (m, fx, precise) = crate::term::MouseUnits::Cells.to_cells(m);
+        self.pointer(m, fx, precise);
     }
 
     /// A mouse event; `fx` is the pointer's fractional column, `precise` whether it has real sub-cell resolution.
@@ -3302,7 +3307,7 @@ macro_rules! modals {
         }
 
         impl Modal {
-            #[cfg_attr(not(test), allow(dead_code))]
+            #[cfg(test)]
             pub(crate) const ALL: &[Modal] = &[$(Modal::$v),*];
         }
     };
@@ -3962,7 +3967,14 @@ mod tests {
         let mut app = App::new(Some(tx));
         app.link = Link::Connected { version: "t".into() };
         app.run(Action::DeleteListening);
-        assert!(rx.try_recv().is_err() && app.toast.as_ref().is_some_and(|(t, _)| t.contains("again")));
+        assert!(rx.try_recv().is_err() && app.toast.as_ref().is_some_and(|(t, _)| t.contains("Again within 10 s")));
+        // it names everything it removes (#175, Q203)
+        let hint = app.toast.as_ref().map(|(t, _)| t.clone()).unwrap_or_default();
+        for part in ["the log", "every backup", "the library copy", "the demo stats"] {
+            assert!(hint.contains(part), "{part}: {hint}");
+        }
+        let area = ratatui::layout::Rect::new(0, 0, 90, 30);
+        assert_eq!(crate::ui::toast_rect(area, &hint).width as usize, hint.chars().count() + 4, "cut at 90 columns");
         app.run(Action::DeleteListening);
         assert!(matches!(rx.try_recv(), Ok(Command::DeleteLocalData)));
         app.run(Action::ExportListening);

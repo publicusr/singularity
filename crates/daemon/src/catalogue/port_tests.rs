@@ -522,6 +522,24 @@ async fn a_stream_of_searches_lets_queued_work_through() {
     assert_eq!(order, ["s1", "s2", "s3", "qA", "s4", "qB"]);
 }
 
+/// #176: typing on while a search is with Spotify sends a search at each pause. Those the user has typed past are
+/// never made: once the search out comes back, only the newest goes, and nothing runs ahead of it.
+#[tokio::test]
+async fn searches_typed_past_while_one_is_with_spotify_are_never_made() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(100));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    tx.send(CatCmd::Search("red".into())).await.unwrap();
+    until_asked(&f, "searchDesktop", 1).await;
+    for q in ["red hot", "red hot chili", "red hot chili peppers"] {
+        tx.send(CatCmd::Search(q.into())).await.unwrap();
+    }
+    for want in ["red", "red hot chili peppers"] {
+        assert_eq!(next(&mut ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await, want);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"]);
+}
+
 /// Send each of `words` as a search while the one before it is with Spotify.
 async fn type_while_searching(f: &Fixtures, tx: &mpsc::Sender<CatCmd>, words: &[&str]) {
     for (i, q) in words.iter().enumerate() {
@@ -856,16 +874,47 @@ fn fake_spotify(refuse_from: usize) -> (Dial, Tries) {
     (dial, tries)
 }
 
+/// A Spotify that lets every login in, as the made-up account "someone", and when it was asked. (It takes the
+/// login's file out of `creds` first, as Spotify's own login moves it to the keyring: a test login must never write
+/// the fallback secrets file every test in this binary reads.)
+fn open_spotify(creds: std::path::PathBuf) -> (Dial, Tries) {
+    let tries: Tries = Default::default();
+    let asked = tries.clone();
+    let dial: Dial = Arc::new(move |session: Session, _| {
+        asked.lock().unwrap().push(Instant::now());
+        let _ = std::fs::remove_file(creds.join("credentials.json"));
+        session.set_username("someone");
+        session.set_user_attribute("type", "premium");
+        Box::pin(async move { Ok(()) })
+    });
+    (dial, tries)
+}
+
+/// A `LoginWanted` asked at `asked` that no play waits on.
+fn wanted(asked: Instant) -> CatCmd {
+    CatCmd::LoginWanted { asked, then: None }
+}
+
 /// The start-up tries 200 times faster: about 10 ms, doubling up to 300 ms, for 3 s.
 const FAST_START: StartPace = StartPace { first: Duration::from_millis(10), longest: Duration::from_millis(300), stop_after: Duration::from_secs(3) };
 
 /// A browsing State as `run` makes one, not yet started, with a saved login in its scratch dir, no Client connected
 /// and Spotify as `fake_spotify(refuse_from)`; idle browsing looks every 5 ms and the start-up tries go `FAST_START`.
 fn starting(refuse_from: usize) -> (State<Fixtures>, Tries, mpsc::Receiver<CatEvent>, mpsc::UnboundedSender<CatCmd>, tempfile::TempDir) {
+    let (mut st, _, ev, browse_tx, dir) = starting_with(true);
+    let (dial, tries) = fake_spotify(refuse_from);
+    st.dial = dial;
+    (st, tries, ev, browse_tx, dir)
+}
+
+/// `starting`, with a saved login or none, and a Spotify that lets the login in (`open_spotify`).
+fn starting_with(saved: bool) -> (State<Fixtures>, Tries, mpsc::Receiver<CatEvent>, mpsc::UnboundedSender<CatCmd>, tempfile::TempDir) {
     no_real_login();
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
-    cache(&dirs).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+    if saved {
+        cache(&dirs).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+    }
     let (ev_tx, ev) = mpsc::channel(256);
     let (connect_tx, connect_rx) = mpsc::unbounded_channel();
     std::mem::forget(connect_rx);
@@ -874,7 +923,7 @@ fn starting(refuse_from: usize) -> (State<Fixtures>, Tries, mpsc::Receiver<CatEv
     st.redial.every = Duration::from_millis(5);
     st.redial.pace = FAST_START;
     st.clients = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
-    let (dial, tries) = fake_spotify(refuse_from);
+    let (dial, tries) = open_spotify(st.dirs.credentials.clone());
     st.dial = dial;
     (st, tries, ev, browse_tx, dir)
 }
@@ -933,26 +982,28 @@ async fn after_the_tries_ran_out_a_client_sets_off_one_try() {
     st.redial.start = AtStart::GaveUp;
     let long_ago = Instant::now() - REDIAL_FIRST;
     st.redial.last_try = Some(long_ago);
-    handle(&mut st, CatCmd::LoginWanted(Instant::now())).await;
+    handle(&mut st, wanted(Instant::now())).await;
     assert_eq!(tries.lock().unwrap().len(), 1, "a Client's ask tries");
     assert!(st.redial.start == AtStart::GaveUp && !st.redial.owed, "and starts no new run");
-    handle(&mut st, CatCmd::LoginWanted(Instant::now())).await;
+    handle(&mut st, wanted(Instant::now())).await;
     assert_eq!(tries.lock().unwrap().len(), 1, "another ask within 5 s: none");
     st.redial.last_try = Some(long_ago);
-    handle(&mut st, CatCmd::LoginWanted(long_ago - Duration::from_secs(1))).await;
+    handle(&mut st, wanted(long_ago - Duration::from_secs(1))).await;
     assert_eq!(tries.lock().unwrap().len(), 1, "asked before the last try started: none");
-    handle(&mut st, CatCmd::LoginWanted(Instant::now())).await;
+    handle(&mut st, wanted(Instant::now())).await;
     assert_eq!(tries.lock().unwrap().len(), 2, "a new ask, 5 s on: one");
     assert_eq!(failed_tries_within(&mut ev, Duration::from_millis(100)).await, 2);
 }
 
-/// #168, #126: a `LoginWanted` waiting doesn't hold a search back unless it will log in (the start-up tries gave up).
+/// #168, #126: a `LoginWanted` waiting doesn't hold a search back unless it may log in (during the start-up tries,
+/// #175, or once they gave up).
 #[tokio::test]
-async fn a_login_wanted_holds_a_search_back_only_once_the_tries_gave_up() {
+async fn a_login_wanted_holds_a_search_back_only_while_it_may_log_in() {
     let (mut st, _tries, _ev, _browse, _dir) = starting(usize::MAX);
-    for (start, held) in [(AtStart::No, false), (AtStart::GaveUp, true)] {
+    let later = Instant::now() + Duration::from_secs(60);
+    for (start, held) in [(AtStart::No, false), (AtStart::Until(later), true), (AtStart::GaveUp, true)] {
         st.redial.start = start;
-        st.waiting = VecDeque::from([CatCmd::LoginWanted(Instant::now())]);
+        st.waiting = VecDeque::from([wanted(Instant::now())]);
         st.pending.send_replace(Some(("x".into(), Instant::now())));
         assert_eq!(st.search_between().await, !held, "{start:?}");
     }
@@ -965,7 +1016,7 @@ async fn a_refused_start_up_login_is_not_tried_again() {
     tokio::spawn(browse(st));
     let seen = statuses_within(&mut ev, Duration::from_millis(500)).await;
     assert!(matches!(seen.last(), Some(CatalogueStatus::Unavailable { message }) if message.contains("Bad credentials")), "the error at once: {seen:?}");
-    browse_tx.send(CatCmd::LoginWanted(Instant::now())).unwrap();
+    browse_tx.send(wanted(Instant::now())).unwrap();
     assert!(statuses_within(&mut ev, Duration::from_millis(500)).await.is_empty());
     assert_eq!(tries.lock().unwrap().len(), 1);
 }
@@ -976,7 +1027,7 @@ async fn a_refusal_ends_the_start_up_tries() {
     let (st, tries, mut ev, browse_tx, _dir) = starting(2);
     tokio::spawn(browse(st));
     statuses_within(&mut ev, Duration::from_millis(1000)).await;
-    browse_tx.send(CatCmd::LoginWanted(Instant::now())).unwrap();
+    browse_tx.send(wanted(Instant::now())).unwrap();
     statuses_within(&mut ev, Duration::from_millis(500)).await;
     assert_eq!(tries.lock().unwrap().len(), 3, "two unreachable, then the refusal");
 }
@@ -994,4 +1045,183 @@ fn only_spotify_s_login_failed_is_a_refusal() {
     assert!(!spotify_refused(&blocked), "blocked here");
     assert!(!spotify_refused(&Error::permission_denied("Login failed with reason: Try another access point")));
     assert!(!spotify_refused(&Error::unavailable("couldn't connect: network is unreachable")));
+}
+
+/// Every event the Catalogue sent within `wait`, or until `enough` says so.
+async fn events_until(ev: &mut mpsc::Receiver<CatEvent>, wait: Duration, enough: impl Fn(&CatEvent) -> bool) -> Vec<CatEvent> {
+    let mut seen = vec![];
+    let deadline = tokio::time::Instant::now() + wait;
+    while let Ok(Some(e)) = tokio::time::timeout_at(deadline, ev.recv()).await {
+        let done = enough(&e);
+        seen.push(e);
+        if done {
+            break;
+        }
+    }
+    seen
+}
+
+fn is_logged_out(e: &CatEvent) -> bool {
+    matches!(e, CatEvent::Status(CatalogueStatus::LoggedOut))
+}
+
+fn is_ready(e: &CatEvent) -> bool {
+    matches!(e, CatEvent::Status(CatalogueStatus::Ready { .. }))
+}
+
+fn looked_for_the_login(e: &CatEvent) -> bool {
+    matches!(e, CatEvent::Status(CatalogueStatus::Unavailable { message }) if message == singularity_proto::NO_SAVED_LOGIN)
+}
+
+/// #175 (Q200): logged in last time, but the saved login can't be read at start (the keyring isn't ready yet after
+/// boot). It isn't a logout: the account is named at once (its last Home and library show), the login is looked for
+/// again with the start-up tries' growing wait, and once the keyring has it, it logs in. Never a `LoggedOut` (that
+/// would forget Home and the library). A play asked for while that login is under way hears it's in once it is
+/// (Q202), with no second try.
+#[tokio::test]
+async fn a_keyring_not_ready_at_start_is_looked_at_again_and_is_not_a_logout() {
+    let (st, tries, mut ev, browse_tx, _dir) = starting_with(false);
+    let dirs = st.dirs.clone();
+    mark_logged_in(&dirs, "someone");
+    tokio::spawn(browse(st));
+    let early = events_until(&mut ev, Duration::from_millis(400), |_| false).await;
+    assert!(matches!(early.first(), Some(CatEvent::Account(name)) if name == "someone"), "the account first: {early:?}");
+    assert!(early.iter().filter(|e| looked_for_the_login(e)).count() >= 3, "looked again, the wait growing: {early:?}");
+    assert!(!early.iter().any(is_logged_out), "a logout: {early:?}");
+    assert!(tries.lock().unwrap().is_empty(), "Spotify asked with no login");
+    // the keyring answers now: the next look logs in (it takes a while: the account's details never come)
+    cache(&dirs).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+    let under_way = events_until(&mut ev, Duration::from_secs(5), |e| matches!(e, CatEvent::Status(CatalogueStatus::Connecting))).await;
+    assert!(!under_way.iter().any(is_logged_out), "a logout: {under_way:?}");
+    let (then, heard) = tokio::sync::oneshot::channel();
+    browse_tx.send(CatCmd::LoginWanted { asked: Instant::now(), then: Some(then) }).unwrap();
+    let later = events_until(&mut ev, Duration::from_secs(10), is_ready).await;
+    assert!(later.last().is_some_and(is_ready), "logged in: {later:?}");
+    assert!(!later.iter().any(is_logged_out), "a logout: {later:?}");
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), heard).await.unwrap(), Ok(true), "the play hears the login is in");
+    assert_eq!(tries.lock().unwrap().len(), 1);
+    assert_eq!(logged_in_last_time(&dirs).as_deref(), Some("someone"), "still marked");
+}
+
+/// #175 (Q202, review): with no start-up login left to try (here: never logged in), a play's `LoginWanted` is answered
+/// at once, not after the browsing queued ahead of it (a long track list).
+#[tokio::test]
+async fn with_no_start_up_login_to_try_a_play_hears_at_once() {
+    let f = Fixtures::new(|_, _| Ok(fixture("playlist.json"))).slow(|_| Duration::from_secs(3));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    assert!(matches!(next(&mut ev, |e| if let CatEvent::Status(s) = e { Some(s) } else { None }).await, CatalogueStatus::LoggedOut));
+    tx.send(CatCmd::Tracks("spotify:playlist:p".into())).await.unwrap();
+    until_asked(&f, "fetchPlaylist", 1).await;
+    let (then, heard) = tokio::sync::oneshot::channel();
+    tx.send(CatCmd::LoginWanted { asked: Instant::now(), then: Some(then) }).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_millis(500), heard).await, Ok(Ok(false)), "it waited behind the track list");
+}
+
+/// #175 (Q200): a saved login the keyring never gives (it stays locked, or the login is gone) is shown as logged out
+/// once the start-up tries run out (`NoSavedLogin`, never a plain `LoggedOut`, which forgets the copy on disk), and
+/// the mark stays: only a real logout removes it. Spotify is never asked.
+#[tokio::test]
+async fn a_keyring_that_never_answers_is_shown_logged_out_when_the_tries_run_out() {
+    let (st, tries, mut ev, browse_tx, _dir) = starting_with(false);
+    let dirs = st.dirs.clone();
+    mark_logged_in(&dirs, "someone");
+    let began = Instant::now();
+    tokio::spawn(browse(st));
+    let shown_out = |e: &CatEvent| matches!(e, CatEvent::NoSavedLogin);
+    let seen = events_until(&mut ev, FAST_START.stop_after + Duration::from_secs(3), shown_out).await;
+    assert!(seen.last().is_some_and(shown_out), "shown as logged out at the end: {seen:?}");
+    assert!(!seen.iter().any(is_logged_out), "a logout that forgets: {seen:?}");
+    assert!(began.elapsed() >= FAST_START.stop_after, "logged out early, at {:?}", began.elapsed());
+    assert!(seen.iter().filter(|e| looked_for_the_login(e)).count() >= 6, "{seen:?}");
+    assert_eq!(logged_in_last_time(&dirs).as_deref(), Some("someone"), "the mark stays");
+    // logged out: nothing more is tried, for a Client either
+    browse_tx.send(wanted(Instant::now())).unwrap();
+    assert!(statuses_within(&mut ev, Duration::from_millis(300)).await.is_empty());
+    assert!(tries.lock().unwrap().is_empty());
+}
+
+/// #175 (Q200): never logged in (no mark) and no saved login: logged out at once, as before. Nothing is looked for.
+#[tokio::test]
+async fn never_logged_in_is_logged_out_at_once() {
+    let (st, tries, mut ev, _browse, _dir) = starting_with(false);
+    tokio::spawn(browse(st));
+    let seen = events_until(&mut ev, Duration::from_millis(400), |_| false).await;
+    assert!(matches!(seen.as_slice(), [CatEvent::Status(CatalogueStatus::LoggedOut)]), "{seen:?}");
+    assert!(tries.lock().unwrap().is_empty());
+}
+
+/// #175 (Q200): a login marks the Daemon logged in (owner-only, naming the account); a logout removes the mark, so a
+/// user who logged out is never kept logged in by it.
+#[tokio::test]
+async fn a_login_marks_the_daemon_logged_in_and_a_logout_unmarks_it() {
+    let (mut st, _tries, mut ev, _browse, _dir) = starting_with(true);
+    assert_eq!(logged_in_last_time(&st.dirs), None);
+    assert!(st.connect(saved_credentials(&st.dirs)).await, "logged in");
+    assert_eq!(logged_in_last_time(&st.dirs).as_deref(), Some("someone"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(st.dirs.credentials.join(LOGGED_IN)).unwrap().permissions().mode() & 0o777, 0o600, "owner-only");
+    st.logout().await;
+    assert_eq!(logged_in_last_time(&st.dirs), None, "the mark went");
+    assert!(st.dirs.credentials.join(LOGGED_IN).symlink_metadata().is_err());
+    assert!(events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(is_logged_out));
+}
+
+/// #175 (Q199): a login Spotify refuses ends the tries after a dropped session too (#164's), not only the start-up
+/// ones: nothing is planned, a request and Connect's "it ended" don't try either. The login's error stays.
+#[tokio::test]
+async fn a_refusal_ends_the_tries_after_a_dropped_session() {
+    let (mut st, session, mut ev, _browse, _dir) = ended_soon(STEADY, 1);
+    let (dial, tries) = fake_spotify(0);
+    st.dial = dial;
+    st.reusable = Some(Credentials::with_access_token("not a real token"));
+    session.shutdown();
+    st.look().await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "logged in again at once");
+    match statuses_within(&mut ev, Duration::from_millis(100)).await.last() {
+        Some(CatalogueStatus::Unavailable { message }) => assert!(message.contains("Bad credentials"), "{message}"),
+        other => panic!("the login error isn't shown: {other:?}"),
+    }
+    assert!(!st.redial.owed && st.redial.at.is_none(), "another try planned: {:?}", st.redial);
+    // long past any wait: still nothing
+    st.redial.last_try = Some(Instant::now() - REDIAL_MAX);
+    st.look().await;
+    st.session().await;
+    handle(&mut st, CatCmd::Reconnect).await;
+    handle(&mut st, wanted(Instant::now())).await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "tried again after a refusal");
+}
+
+/// #175 (Q198): during the start-up tries (not only after them), a Client connecting or asking to play tries at once
+/// instead of waiting for the next planned try; asks within 5 s of a try make none, and the tries go on as planned. A
+/// play's ask hears the login failed.
+#[tokio::test]
+async fn during_the_start_up_tries_a_client_tries_at_once() {
+    let (mut st, tries, _ev, _browse, _dir) = starting(usize::MAX);
+    st.reusable = saved_credentials(&st.dirs);
+    // the first try failed; the next is a minute away
+    st.redial.pace = StartPace { first: Duration::from_secs(60), longest: Duration::from_secs(60), stop_after: Duration::from_secs(600) };
+    let failed = Instant::now() - REDIAL_FIRST;
+    st.redial.trying(failed);
+    st.redial.failed_at_start(failed);
+    let (then, heard) = tokio::sync::oneshot::channel();
+    handle(&mut st, CatCmd::LoginWanted { asked: Instant::now(), then: Some(then) }).await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "a Client's ask tries at once");
+    assert_eq!(heard.await, Ok(false), "and hears it failed");
+    assert!(matches!(st.redial.start, AtStart::Until(_)) && st.redial.owed && st.redial.at.is_some(), "the tries go on: {:?}", st.redial);
+    handle(&mut st, wanted(Instant::now())).await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "another ask within 5 s: none");
+}
+
+/// #175 (Q202): a play asked for while a login was under way is answered by that try, rather than setting off another
+/// once it's over.
+#[test]
+fn an_ask_made_during_a_try_is_answered_by_that_try() {
+    let mut r = Redial::new();
+    let began = Instant::now() - Duration::from_secs(30);
+    r.trying(began);
+    let asked = began + Duration::from_secs(1);
+    r.failed_at_start(began + Duration::from_secs(29));
+    let now = Instant::now();
+    assert!(r.tried_since(asked, now), "the try ended after the ask");
+    assert!(!r.tried_since(now, now + REDIAL_FIRST), "a new ask, 5 s on, tries");
 }

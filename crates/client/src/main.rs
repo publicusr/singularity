@@ -157,7 +157,8 @@ async fn main() -> anyhow::Result<()> {
                     Ok(x) => x,
                     Err(mpsc::RecvTimeoutError::Timeout) if group.is_some_and(|g| g < wait) => {
                         // the steps it held back (a touchpad's), now
-                        steps(&mut app, wheel.end(), Instant::now(), &units);
+                        let now = Instant::now();
+                        steps(&mut app, wheel.settle(now), now, &units);
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => break (due, fps),

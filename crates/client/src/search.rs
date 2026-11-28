@@ -234,6 +234,11 @@ impl Search {
         (self.track_first, self.track_wheeled, self.shelves_shown) = (0, Wheeled::default(), None);
     }
 
+    /// The songs' view can't go `step`'s way, as the last frame drew it: they all show, or it is at that end.
+    pub fn songs_stop(&self, step: i32) -> bool {
+        if step > 0 { self.track_wheeled.at_end(self.track_first) } else { self.track_first == 0 }
+    }
+
     /// A short Pane shows the Shelves (not the songs): where the wheel took it, else where the highlight is.
     pub fn showing_shelves(&self) -> bool {
         self.shelves_shown.unwrap_or(self.shelves.sel.is_some())
@@ -391,7 +396,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             // a short Pane shows a window that follows the highlight (↑ ↓), or where the wheel put it
             let (rows, len) = (r.bottom().saturating_sub(y) as usize, v.recent().len());
             let end = len.saturating_sub(rows);
-            let first = if v.recent_wheeled.follows(v.recent_sel, end) { crate::scroll::window(v.recent_sel, rows, len) } else { v.recent_first.min(end) };
+            let first = if v.recent_wheeled.follows(v.recent_sel, end) { crate::scroll::reveal(v.recent_sel, v.recent_first, rows, len) } else { v.recent_first.min(end) };
             v.recent_first = first;
             for (i, q) in v.recent().iter().enumerate().skip(first) {
                 if y >= r.bottom() {
@@ -431,7 +436,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let playing = app.playback.item.as_ref().map(|i| i.uri.clone());
             // more songs than fit: a window that follows the highlight (↑ ↓), or where the wheel put it
             let end = v.songs().saturating_sub(n);
-            let skip = if v.track_wheeled.follows(v.track_key(), end) { crate::scroll::window(v.track_sel.unwrap_or(0), n, v.songs()) } else { v.track_first.min(end) };
+            let skip = if v.track_wheeled.follows(v.track_key(), end) { crate::scroll::reveal(v.track_sel.unwrap_or(0), v.track_first, n, v.songs()) } else { v.track_first.min(end) };
             v.track_first = skip;
             if !episodes {
                 app.want_saved(rows.iter().skip(skip).take(n).map(|t| t.uri.as_str()), n);

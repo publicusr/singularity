@@ -123,6 +123,14 @@ impl App {
         self.demo_follow_up();
     }
 
+    /// Every frame, in demo mode: Home's looks that went unanswered for a while are given up on (#170: a Daemon older
+    /// than `Peek` never answers), and what waited for them goes ahead.
+    pub(crate) fn demo_tick(&mut self) {
+        if self.demo.as_mut().is_some_and(|d| d.give_up_looks(std::time::Instant::now())) {
+            self.demo_follow_up();
+        }
+    }
+
     /// Demo mode (Q155–Q157): Home and the player again when what decides them came (the library, a Demo playlist's
     /// songs, an artist's picture), what Home still needs looked at, and the track shown as playing for the Daemon.
     fn demo_follow_up(&mut self) {

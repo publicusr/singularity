@@ -274,7 +274,8 @@ fn a_name_already_taken_is_refused_and_suggestions_count_up() {
     a.set_design(0);
     a.enter_arrange();
     a.commit_layout(swapped(Node::singularity(), Widget::Stream, Widget::Queue));
-    a.arrange_done();
+    // Done
+    key(&mut a, KeyCode::Esc);
     assert_eq!(a.naming().unwrap().text, "Singularity 3", "2 is taken");
     for _ in 0..13 {
         key(&mut a, KeyCode::Backspace);

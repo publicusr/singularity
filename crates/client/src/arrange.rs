@@ -188,8 +188,8 @@ impl App {
         Arrange::moving(&self.gesture)
     }
 
-    /// Where the Tray strip is in Arrange mode: under the player bar, which is under the Panes (Q39).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Where the Tray strip is in Arrange mode: under the player bar, which is under the Panes (Q39). (Tests.)
+    #[cfg(test)]
     pub fn tray_rect(&self) -> Rect {
         self.rows(true)[3]
     }
@@ -234,8 +234,8 @@ impl App {
         self.arrange.chip_rect(&scene!(self), &self.gesture, area, text)
     }
 
-    /// The row target `id`'s label was drawn on last.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The row target `id`'s label was drawn on last (tests).
+    #[cfg(test)]
     pub fn label_row(&self, id: PaneId) -> Option<u16> {
         Arrange::label_row(&self.gesture, id)
     }
@@ -473,12 +473,6 @@ impl App {
     /// What keeps Done unavailable: "Home still needs a Pane", while it waits in the Tray.
     pub fn done_blocked(&self) -> Option<String> {
         done_blocked(&self.layout, self.shown.design())
-    }
-
-    /// Done (or Esc): Arrange mode ends, once Home has a Pane.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn arrange_done(&mut self) {
-        arrange!(self, done)
     }
 
     /// Keys in Arrange mode (`Arrange::key`).

@@ -58,14 +58,20 @@ fn daemon(dir: &std::path::Path, file: &std::path::Path) -> (std::path::PathBuf,
 
 /// `daemon` on the socket `path`, with its LocalStore in `store`.
 fn daemon_with(path: std::path::PathBuf, file: &std::path::Path, store: Option<std::path::PathBuf>) -> (std::path::PathBuf, tokio::sync::mpsc::Sender<CatEvent>) {
+    let (path, ev, _) = running(path, file, store);
+    (path, ev)
+}
+
+/// `daemon_with`, and its task: aborted, the Daemon stops as a signal stops it (`main` drops `serve_with`).
+fn running(path: std::path::PathBuf, file: &std::path::Path, store: Option<std::path::PathBuf>) -> (std::path::PathBuf, tokio::sync::mpsc::Sender<CatEvent>, tokio::task::JoinHandle<anyhow::Result<singularityd::Served>>) {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(16);
     // (kept open: a Catalogue that hasn't answered anything yet)
     std::mem::forget(cmd_rx);
     let (ev_tx, ev_rx) = tokio::sync::mpsc::channel(16);
     let listener = singularityd::bind(&path).unwrap();
     let extras = singularityd::Extras { last_seen: Some(file.to_path_buf()), store, ..Default::default() };
-    tokio::spawn(singularityd::serve_with(listener, Box::new(NoEngine { reason: "test".into() }), Some((cmd_tx, ev_rx)), None, extras));
-    (path, ev_tx)
+    let task = tokio::spawn(singularityd::serve_with(listener, Box::new(NoEngine { reason: "test".into() }), Some((cmd_tx, ev_rx)), None, extras));
+    (path, ev_tx, task)
 }
 
 fn write(file: &std::path::Path, seen: &Seen) {
@@ -199,6 +205,31 @@ async fn deleting_before_the_account_is_named_shows_and_keeps_nothing() {
     next(&mut a, |e| matches!(e, Event::Library(_))).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!file.exists(), "written back");
+}
+
+/// #170: the last Home and library are on disk once the Daemon has stopped, also with writes still queued behind each
+/// other on the writer's thread when it stops.
+#[tokio::test]
+async fn the_last_home_and_library_are_on_disk_once_the_daemon_has_stopped() {
+    let dir = common::scratch();
+    let file = dir.path().join("home-and-library.json");
+    let (_, ev, daemon) = running(dir.path().join("s.sock"), &file, None);
+    ev.send(ready("alice")).await.unwrap();
+    // a long library, again and again: each one a write of its own, synced
+    let long = Library { items: (0..5_000).map(|i| LibraryItem { name: format!("Playlist {i}"), ..library("").items[0].clone() }).collect() };
+    for _ in 0..60 {
+        ev.send(CatEvent::Library(long.clone())).await.unwrap();
+    }
+    ev.send(CatEvent::Home(home("Last"))).await.unwrap();
+    // the Catalogue's events are handled one after another, through a channel of 16: once 17 more are in, the one
+    // after Home was taken, so Home's write is queued
+    for _ in 0..17 {
+        ev.send(CatEvent::Error("after".into())).await.unwrap();
+    }
+    daemon.abort();
+    let _ = daemon.await;
+    let seen: Seen = serde_json::from_slice(&std::fs::read(&file).expect("written")).unwrap();
+    assert_eq!(seen.home, Some(home("Last")), "the last write was cut short");
 }
 
 /// What the file holds once the Daemon's writer has done what `done` waits for (it writes on its own thread).

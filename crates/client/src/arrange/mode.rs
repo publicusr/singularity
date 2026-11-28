@@ -603,14 +603,6 @@ impl Arrange {
         w.done()
     }
 
-    /// Done (or Esc).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn done(&mut self, sc: &Scene, g: &mut Option<Gesture>) -> Vec<Out> {
-        let mut w = Work::new(sc, g);
-        self.done_in(&mut w);
-        w.done()
-    }
-
     /// "New design…" (#42): Arrange mode from one empty Pane filling the screen, with Home waiting in the Tray. The
     /// Design on screen stays as it is (in its file too) until Done names the new one; Esc before anything is placed
     /// goes back to it. `theme` is the Theme on screen.
