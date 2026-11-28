@@ -245,6 +245,9 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   `cargo build -p singularityd --features fake`). `SINGULARITY_FAKE_DELAY_MS=<ms>` makes the fake Catalogue's Home and
   library that late, like Spotify's after a fresh start; `SINGULARITY_HOME_CACHE=on` keeps the last ones on disk for a
   fake Catalogue too (`off`: not even for Spotify's). Both are for tests (`tools/pty/README.md`).
+- `SINGULARITY_NO_SHM=1` makes the Client send kitty its pictures inline instead of through shared memory (which it
+  uses in kitty on the same computer), to check the path an SSH session takes. `SINGULARITY_STAND_IN=1` belongs to one
+  test (`conn::tests::only_a_singularityd_is_stopped`): the stand-in Daemon it starts waits for a signal.
 - `tools/check.sh` runs what CI runs (tests, clippy, `cargo deny`); on a Mac, `tools/check-linux.sh` type-checks the Linux build, x86_64 and aarch64 (zig, cargo-zigbuild,
   openssl@3: see the script). The pty harness in `tools/pty/` screenshots the real binaries (its README).
 - `git config core.hooksPath tools/hooks` turns on the pre-commit hook, which runs clippy (`SKIP_CLIPPY_HOOK=1` skips it).
