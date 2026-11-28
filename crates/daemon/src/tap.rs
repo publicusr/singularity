@@ -334,6 +334,9 @@ pub fn synth(t0: u64, frames: usize) -> Vec<f32> {
     out
 }
 
+/// The fake permission notice went out (once per Daemon, as the real one).
+static FAKE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Where the tap's audio comes from.
 #[derive(Clone, Debug)]
 pub enum TapSource {
@@ -410,6 +413,11 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
                 while listening(&hub) {
                     tick.tick().await;
                     let pb = hub.playback();
+                    // SINGULARITY_FAKE_NO_AUDIO_PERMISSION=1: as a Mac's process tap without the permission says it
+                    // (Q197), for the pty harness
+                    if pb.status == singularity_proto::PlayStatus::Playing && std::env::var("SINGULARITY_FAKE_NO_AUDIO_PERMISSION").as_deref() == Ok("1") && !FAKE_ASKED.swap(true, Ordering::Relaxed) {
+                        let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: "Soloist".into() });
+                    }
                     if volume.is_some_and(|v| v != pb.volume) {
                         an.reset_gain();
                     }

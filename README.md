@@ -109,8 +109,9 @@ All of them show up in Spotify's device pickers and are driven the same way; the
     longer used: delete it.
 - **The audio Widgets need a permission with Soloist or the app**: they hear the player through a Core Audio process
   tap, and macOS must let your terminal record other apps' audio: System Settings → Privacy & Security → Screen &
-  System Audio Recording → **System Audio Recording Only** → add your terminal app. Without it the Widgets stay flat
-  and Singularity says so once.
+  System Audio Recording → **System Audio Recording Only** → add your terminal app. Without it the Widgets stay flat,
+  and a popup says so once and opens that page of System Settings for you (Enter); the Widgets start moving by
+  themselves once it's allowed.
 - **`kind = "spotify-app"`** needs Spotify.app installed and logged in to the same account; Singularity starts it
   hidden and leaves it running.
 - **Audiobooks don't play with librespot** (an Intel Mac's default). Spotify won't give librespot the keys to
