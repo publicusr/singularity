@@ -1359,3 +1359,11 @@ flowchart LR
   timing"), Q207 yes (search only after a line-only match), Q208 yes (edge punctuation lights with its letter), Q209
   yes (the fill stops early only in quick songs, under 200 ms a syllable). Owner search test: the wheel doesn't scroll
   results, Esc doesn't keep a recent search, older queries hold up the newest: #176.
+  2026-11-28, late (PC): owner answered Q210 B (a search is kept as recent when a result is used, also through the
+  artist link, the song menu and ♥, and when Search is left or Esc pressed with its results shown; one entry per
+  search), Q211 yes (the newest search doesn't wait for one Spotify is answering), Q212 yes (time Spotify's suggestion
+  lookup on the owner's account first; a suggestions row only if well under half a second), Q213 yes (the artist page's
+  popular tracks get Search's wheel fixes), Q214 yes (↑/PgUp move the highlight inside the view after scrolling, as in
+  the other lists), Q215 yes (after the keyring tries end, a Client connecting looks once more), Q216 yes (the wheel
+  goes on into the Shelves at the songs' end, every size), Q217 yes (librespot stops retrying a refused login).
+  Tickets: #181, #182, #183. #178 merged.
