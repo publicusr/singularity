@@ -1241,13 +1241,17 @@ async fn demo_account(hub: &Hub) -> String {
 }
 
 /// The last Home and library reach the disk before the Daemon stops: the writes queued for the next start are done
-/// (they're on a thread of their own, which the process's end would cut short).
+/// (they're on a thread of their own, which the process's end would cut short), waiting at most [`LAST_SEEN_FLUSH`].
 struct FlushLastSeen(Arc<Hub>);
+
+/// How long a stopping Daemon waits for the last Home and library to be written: a slow or hung disk mustn't keep
+/// Ctrl+C or a takeover from ending it.
+const LAST_SEEN_FLUSH: Duration = Duration::from_secs(2);
 
 impl Drop for FlushLastSeen {
     fn drop(&mut self) {
         if let Some(l) = &self.0.last_seen {
-            l.flush();
+            l.flush_within(LAST_SEEN_FLUSH);
         }
     }
 }

@@ -155,11 +155,21 @@ impl LastSeen {
         let _ = self.jobs.send(Job::Remove);
     }
 
-    /// Wait until every write and removal asked for so far is done (tests).
+    /// Wait until every write and removal asked for so far is done, however long the disk takes (tests; a stopping
+    /// Daemon waits only so long: [`LastSeen::flush_within`]).
     pub fn flush(&self) {
         let (done, wait) = std::sync::mpsc::channel();
         if self.jobs.send(Job::Flush(done)).is_ok() {
             let _ = wait.recv();
+        }
+    }
+
+    /// [`LastSeen::flush`], waiting at most `limit`: a slow or hung disk mustn't keep a stopping Daemon from ending
+    /// (what isn't written by then is lost, and the next start shows the copy before it).
+    pub fn flush_within(&self, limit: std::time::Duration) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.jobs.send(Job::Flush(done)).is_ok() && matches!(wait.recv_timeout(limit), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            tracing::warn!("the Home and library for the next start weren't written within {} s; stopping without them", limit.as_secs());
         }
     }
 }
