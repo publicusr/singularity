@@ -102,6 +102,9 @@ pub enum CatCmd {
     /// tried at once, during its tries (#175, Q198) or once more after they stopped. `then` hears whether a session is
     /// in once that try (or the one under way) is over: a play waits for it (Q202).
     LoginWanted { asked: Instant, then: Option<tokio::sync::oneshot::Sender<bool>> },
+    /// a Client connected after the start-up tries ended without the saved login (`CatEvent::NoSavedLogin`): it's
+    /// looked for once more (#182, Q215)
+    LookForLogin,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +383,9 @@ struct State<Q> {
     /// logged in last time (`LOGGED_IN`), the saved login hasn't been readable since the start (#175, Q200: the
     /// keyring isn't ready yet after boot): the start-up tries look for it, and log out only if they end without it
     unread: bool,
+    /// the start-up tries ended without that login (`CatEvent::NoSavedLogin`), and nothing logged in or out since: a
+    /// Client connecting has the keyring looked at once more (`CatCmd::LookForLogin`, #182, Q215)
+    never_found: bool,
     /// the start-up login, or its tries (#168), may still be under way: a `LoginWanted` goes to browsing. Once they're
     /// over (logged in, refused, logged out) it never is again, and `run` answers one itself (#175)
     start_tries: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -389,6 +395,8 @@ struct State<Q> {
     tried: bool,
     /// how a new session logs in: Spotify (`spotify_dial`), or what a test makes Spotify answer
     dial: Dial,
+    /// how the code login asks for its code: Spotify (`spotify_code`), or what a test makes Spotify answer
+    ask_code: AskCode,
 }
 
 /// Logs a new session in with these credentials.
@@ -396,6 +404,28 @@ type Dial = std::sync::Arc<dyn Fn(Session, Credentials) -> futures_util::future:
 
 fn spotify_dial() -> Dial {
     std::sync::Arc::new(|session, creds| Box::pin(async move { session.connect(creds, true).await }))
+}
+
+/// A code login under way: where to type the code, and the access token once the user has (or why not).
+struct CodeAsked {
+    url: String,
+    code: String,
+    token: futures_util::future::BoxFuture<'static, anyhow::Result<String>>,
+}
+
+/// Asks Spotify for a code login's code.
+type AskCode = std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, anyhow::Result<CodeAsked>> + Send + Sync>;
+
+fn spotify_code() -> AskCode {
+    std::sync::Arc::new(|| {
+        Box::pin(async {
+            let client = DeviceAuthClientBuilder::new(CLIENT_ID, SCOPES.to_vec()).build()?;
+            let auth = client.request_device_code_async().await?;
+            let (url, code) = (auth.url().to_string(), auth.user_code().to_string());
+            let token = Box::pin(async move { Ok(client.poll_for_token_async(&auth).await?.access_token) });
+            Ok(CodeAsked { url, code, token })
+        })
+    })
 }
 
 /// How often idle browsing looks whether Spotify ended the session (Q171): librespot only marks it ended, so it's
@@ -418,6 +448,10 @@ struct StartPace {
 }
 
 const START_PACE: StartPace = StartPace { first: Duration::from_secs(2), longest: Duration::from_secs(60), stop_after: Duration::from_secs(10 * 60) };
+
+/// How long browsing waits for the keyring when a Client connecting has the saved login looked for once more (#182):
+/// a keyring that doesn't answer by then hasn't got it.
+const KEYRING_LOOK: Duration = Duration::from_secs(5);
 
 /// Where the start-up login's tries are (#168).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -612,7 +646,7 @@ enum LoggedIn {
 /// `AuthenticationError::LoginFailed`); "try another access point" after its last one isn't one. Nor is a connection
 /// the computer itself blocked (a firewall or a VPN's kill switch at boot: EPERM or EACCES), which librespot passes on
 /// as `PermissionDenied` too, without that text.
-fn spotify_refused(e: &librespot_core::Error) -> bool {
+pub(crate) fn spotify_refused(e: &librespot_core::Error) -> bool {
     let why = e.error.to_string();
     e.kind == librespot_core::error::ErrorKind::PermissionDenied && why.starts_with("Login failed with reason:") && !why.contains("Try another access point")
 }
@@ -634,6 +668,7 @@ fn is_connect(cmd: &CatCmd) -> bool {
         | CatCmd::Logout
         | CatCmd::Reconnect
         | CatCmd::LoginWanted { .. }
+        | CatCmd::LookForLogin
         | CatCmd::Home
         | CatCmd::Library
         | CatCmd::HomeAndLibrary
@@ -797,6 +832,7 @@ async fn handle<Q: Fetch + Sync + Clone>(st: &mut State<Q>, cmd: CatCmd) {
                 let _ = then.send(st.session.as_ref().is_some_and(|s| !s.is_invalid()));
             }
         }
+        CatCmd::LookForLogin => st.look_for_login().await,
         CatCmd::Login => {
             if st.login().await {
                 st.waiting.extend([CatCmd::Devices, CatCmd::HomeAndLibrary]);
@@ -982,7 +1018,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code() }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1012,23 +1048,19 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     }
 
     async fn login(&mut self) -> bool {
-        let client = match DeviceAuthClientBuilder::new(CLIENT_ID, SCOPES.to_vec()).build() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
-                return false;
-            }
-        };
-        let auth = match client.request_device_code_async().await {
+        // a code login replaces the saved one whatever comes of it: a Client connecting no longer looks for that one
+        // (#182; the Hub stops asking at the code login's first status too)
+        self.never_found = false;
+        let asked = match (self.ask_code)().await {
             Ok(a) => a,
             Err(e) => {
                 self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
                 return false;
             }
         };
-        self.status(CatalogueStatus::LoginPending { url: auth.url().to_string(), code: auth.user_code().to_string() }).await;
-        match client.poll_for_token_async(&auth).await {
-            Ok(token) => self.connect(Some(Credentials::with_access_token(token.access_token))).await,
+        self.status(CatalogueStatus::LoginPending { url: asked.url, code: asked.code }).await;
+        match asked.token.await {
+            Ok(token) => self.connect(Some(Credentials::with_access_token(token))).await,
             Err(e) => {
                 self.status(CatalogueStatus::LoggedOut).await;
                 self.fail(format!("Spotify login failed: {e}")).await;
@@ -1088,6 +1120,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         timing("keyring save", began);
         mark_logged_in(&self.dirs, &session.username());
         self.unread = false;
+        self.never_found = false;
         let ready = CatalogueStatus::Ready { username: session.username(), country: session.country(), premium };
         // in the slot first: what Ready sets off (librespot starting, an Engine's commands) finds the session there
         self.set_session(Some(session));
@@ -1106,6 +1139,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         self.redial.stop();
         self.reusable = None;
         self.unread = false;
+        self.never_found = false;
         unmark_logged_in(&self.dirs);
         let _ = std::fs::remove_file(self.dirs.credentials.join("credentials.json"));
         crate::secrets::clear("spotify");
@@ -1209,11 +1243,51 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
                 // later finds them all at the next start); only a real logout removes them
                 None if self.unread => {
                     self.unread = false;
+                    self.never_found = true;
                     self.redial.stop();
                     tracing::info!("catalogue login: the saved login still can't be read; shown as logged out");
                     self.emit(CatEvent::NoSavedLogin).await;
                 }
                 None => tracing::info!("reconnect: failed after {ms} ms; trying again when a Client connects or asks to play"),
+            }
+        }
+    }
+
+    /// A Client connected after the start-up tries ended without the saved login (#182, Q215): the keyring is looked at
+    /// once more, with no new run of tries. Found, it logs in as usual (Home and the library are fetched); not found,
+    /// it stays shown as logged out, and nothing is sent. Only in that state, and only while the logged-in mark is
+    /// there: a logout ends both, so this never logs in anyone who logged out. A login found that can't reach Spotify
+    /// is then like a start-up login whose tries ran out (#168): a Client connecting or asking to play tries once more.
+    async fn look_for_login(&mut self) {
+        if !self.never_found || logged_in_last_time(&self.dirs).is_none() {
+            return;
+        }
+        // off browsing's task, and not for long: a keyring that hangs mustn't hold browsing up at every Client connecting
+        let dirs = self.dirs.clone();
+        let read = tokio::task::spawn_blocking(move || saved_credentials(&dirs));
+        let Ok(Ok(Some(creds))) = tokio::time::timeout(KEYRING_LOOK, read).await else {
+            tracing::info!("catalogue login: a Client connected; the saved login still can't be read");
+            return;
+        };
+        tracing::info!("catalogue login: a Client connected; the saved login can be read now");
+        self.never_found = false;
+        self.reusable = Some(creds.clone());
+        // a play pressed meanwhile waits for this login (Q202): its `LoginWanted` comes to browsing
+        self.start_tries.store(true, std::sync::atomic::Ordering::SeqCst);
+        let began = Instant::now();
+        self.redial.trying(began);
+        let how = self.connect_how(Some(creds)).await;
+        let ms = began.elapsed().as_millis();
+        match how {
+            LoggedIn::Yes => self.waiting.extend([CatCmd::Devices, CatCmd::HomeAndLibrary]),
+            LoggedIn::Refused => {
+                self.redial.refused();
+                tracing::info!("catalogue login: Spotify refused the login after {ms} ms; not trying again");
+            }
+            LoggedIn::Failed | LoggedIn::NoLogin => {
+                self.redial.start = AtStart::GaveUp;
+                self.redial.failed(Instant::now());
+                tracing::info!("catalogue login: failed after {ms} ms; trying again when a Client connects or asks to play");
             }
         }
     }
@@ -1700,9 +1774,11 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     /// waits for that). True if one was made. Long work calls this between two of its requests.
     async fn search_between(&mut self) -> bool {
         self.take_arrived();
-        // (a `LoginWanted` logs in only during or after the start-up tries: otherwise it's nothing to wait for, #126)
-        let at_start = self.redial.at_start();
-        if self.waiting.iter().any(|c| changes_session(c) || (at_start && matches!(c, CatCmd::LoginWanted { .. }))) {
+        // (a `LoginWanted` logs in only during or after the start-up tries, a `LookForLogin` only once they ended
+        // without the login: otherwise they're nothing to wait for, #126)
+        let (at_start, never_found) = (self.redial.at_start(), self.never_found);
+        let logs_in = |c: &CatCmd| (at_start && matches!(c, CatCmd::LoginWanted { .. })) || (never_found && matches!(c, CatCmd::LookForLogin));
+        if self.waiting.iter().any(|c| changes_session(c) || logs_in(c)) {
             return false;
         }
         // taken quietly: an empty slot wakes no one
@@ -2203,7 +2279,7 @@ mod port_tests;
 /// A test Catalogue never finds the owner's real Spotify login: no keyring, and the fallback secrets file in a
 /// scratch config dir, for the whole test binary (set once, before the first Catalogue reads them).
 #[cfg(test)]
-fn no_real_login() {
+pub(crate) fn no_real_login() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let dir = tempfile::tempdir().unwrap().keep();
