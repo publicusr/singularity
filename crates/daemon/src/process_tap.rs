@@ -16,6 +16,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::tap::StreamOf;
+use std::time::Duration;
 
 /// Interleaved stereo float samples and their sample rate, from the real-time thread.
 pub type Sink = Box<dyn FnMut(&[f32], f64) + Send>;
@@ -218,7 +219,7 @@ fn engine_name(of: StreamOf) -> &'static str {
 /// 44.1 kHz); follow the process if it restarts. If macOS hands over only silence while it plays, say once where the
 /// permission is.
 pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Feed>) {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let mut tap: Option<(ProcessTap, Vec<i32>, Instant)> = None;
     let mut warned = false;
     loop {
@@ -261,19 +262,22 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
             };
         }
         let playing = hub.playback().status == singularity_proto::PlayStatus::Playing;
-        if let Some((t, _, since)) = &tap
-            && playing
-            && !t.heard()
-            && since.elapsed() > Duration::from_secs(6)
-            && !warned
-        {
+        let silent_for = tap.as_ref().filter(|(t, ..)| playing && !t.heard()).map(|(.., since)| since.elapsed());
+        if silent_for.is_some_and(|d| d > Duration::from_secs(6)) && !warned {
+            // once per Daemon start: the Clients open a popup that opens System Settings (Q197)
             warned = true;
-            let message = format!("{} (then restart Singularity)", no_permission(of));
-            tracing::warn!("{message}");
-            let _ = hub.events.send(singularity_proto::Event::Error { message });
+            tracing::warn!("{}", no_permission(of));
+            let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: engine_name(of).into() });
+        }
+        // still nothing: make the tap again now and then, so the permission, once given, takes without a restart
+        if silent_for.is_some_and(|d| d > RETAP) {
+            tap = None;
         }
     }
 }
+
+/// How long a tap that hears nothing while the Engine plays is kept before it's made again.
+const RETAP: Duration = Duration::from_secs(10);
 
 /// What to do when the tap gets only silence: macOS gives the permission to the app Singularity runs in.
 pub fn no_permission(of: StreamOf) -> String {

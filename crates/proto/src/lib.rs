@@ -267,6 +267,9 @@ pub enum Event {
     Spectrum(SpectrumFrame),
     /// A command was refused or failed.
     Error { message: String },
+    /// macOS: the audio Widgets hear only silence from `player` ("Soloist", "the Spotify app") because the terminal
+    /// isn't allowed "System Audio Recording Only" (#85, Q197). Once per Daemon start. Older Clients skip it.
+    NoAudioPermission { player: String },
     /// The listening log, summed up (answer to `GetListening`, and after every logged play).
     Listening(ListeningSummary),
     /// Stats for one period (answer to `GetStats`).

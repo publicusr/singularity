@@ -44,6 +44,7 @@ impl App {
             }
             ConnEvent::Msg(DaemonMsg::Event(Event::Playback(p))) => self.playback_event(p),
             ConnEvent::Msg(DaemonMsg::Event(Event::Error { message })) => self.say(message),
+            ConnEvent::Msg(DaemonMsg::Event(Event::NoAudioPermission { player })) => self.want_audio_ask(player),
             ConnEvent::Msg(DaemonMsg::Event(Event::Catalogue(c))) => {
                 if let singularity_proto::CatalogueStatus::LoginPending { url, .. } = &c
                     && !matches!(self.catalogue, Some(singularity_proto::CatalogueStatus::LoginPending { .. }))
