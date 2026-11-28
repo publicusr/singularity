@@ -310,14 +310,13 @@ audio, and looks spectacular.
     the same from the keyboard (Move mode, `m`; since #43 Arrange mode's keys, below). No drop may leave a Pane under its minimum; Home, the library, the
     queue and lyrics can move but never close. **Built (D66, 2026-10-31):** reopened from the parked state (D59). An edit
     never overwrites a built-in Design: the first one asks for a name (Enter saves a Design of your own, Esc keeps one
-    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit; "Reset design" goes back to the
-    built-in one (a Design of your own stays in the picker). **Delete design (#80, owner Q72/Q75, 2026-11-24)**
-    replaces Reset design: Ctrl+K → Delete design… or Delete/Backspace on one of your Designs in Pick a design asks
-    yes/no (`y`/Enter deletes, `n`/Esc keeps), then deletes the Design on screen. Deleting "<Design> (edited)" goes back
-    to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back, as it undid a Reset); deleting a
-    Design of your own goes to the default "Singularity" with its own Theme. Built-in Designs have no Delete (the
-    palette leaves it out). keys.toml's `reset_layout` still binds, as `delete_design`, with the same yes/no. **Undo
-    (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
+    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit. **Delete design (#80, owner Q72/Q75,
+    2026-11-24; Q151, Q161, 2026-11-28)**, the way back to a built-in Design: Ctrl+K → Delete design… or Delete/Backspace
+    in Pick a design deletes the Design on screen. On "<Design> (edited)" it asks yes/no first (`y`/Enter deletes,
+    `n`/Esc keeps) and goes back to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back); a
+    Design of your own is deleted at once and the default "Singularity" comes up with its own Theme (Undo, below).
+    Built-in Designs have no Delete (the palette leaves it out). keys.toml's older `reset_layout` still binds, as
+    `delete_design`. **Undo (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
     `Deleted "<name>" · u Undo` (Q159) and `u` or a click brings it back as it was (layout, Tray, name, place in the list) until
     the picker closes; from Ctrl+K the bar says `Deleted "<name>" · ^Z to undo` (the undo key from keys.toml), and
     Ctrl+Z brings it back whenever the screen shows what the delete left (the same built-in Design, layout and Theme,

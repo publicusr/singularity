@@ -48,6 +48,12 @@ const RANKED_SONGS: usize = 100;
 const STARTING_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 /// How many times a look for Home is made (the first, and one more after a failure, on the next library).
 const TRIES: u8 = 2;
+/// How long Home's looks wait for a first answer on a connection, counted from the last look asked; then the ones still
+/// out count as failed (#170: a Daemon older than `Peek` never answers, and the artists' pages wait for every list).
+/// Once one look is answered the Daemon knows `Peek`, and its looks are never given up on: they wait in its Catalogue's
+/// one queue behind the login, Home, the library and searches, which can take longer than this. An answer that comes
+/// later still counts.
+pub const PEEK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -263,6 +269,10 @@ pub struct Demo {
     failed: HashSet<String>,
     due: HashSet<String>,
     artist_asks: usize,
+    /// when a look for Home was last asked ([`PEEK_WAIT`]), and whether one was answered on this connection (then the
+    /// Daemon knows `Peek`, and nothing is given up on)
+    looked: Option<std::time::Instant>,
+    answered: bool,
     /// what this Client asked to play or queue in this session: shown when it plays
     played: HashSet<String>,
     /// tracks shown as playing that the Daemon was told of (its demo Listening log counts only those)
@@ -345,6 +355,7 @@ impl Demo {
                 Event::Tracks(self.tracks(p))
             }
             Event::Peeked { uri, tracks, artist } => {
+                self.answered = true;
                 match (tracks, artist) {
                     (Some(p), _) if !self.songs.contains_key(&uri) => self.keep_page(&p),
                     (_, Some(a)) => self.keep_artist(&a),
@@ -454,8 +465,8 @@ impl Demo {
     /// never answered are asked again.
     pub fn reconnected(&mut self) {
         self.reported.clear();
-        let unanswered: Vec<String> = self.asked.keys().filter(|u| !self.songs.contains_key(*u) && !self.artist_images.contains_key(*u) && !self.failed.contains(*u)).cloned().collect();
-        for u in unanswered {
+        self.answered = false;
+        for u in self.unanswered() {
             self.asked.remove(&u);
             self.due.remove(&u);
             if u.starts_with("spotify:artist:") {
@@ -464,10 +475,29 @@ impl Demo {
         }
     }
 
+    /// The looks for Home asked and not answered yet.
+    fn unanswered(&self) -> Vec<String> {
+        self.asked.keys().filter(|u| !self.songs.contains_key(*u) && !self.artist_images.contains_key(*u) && !self.failed.contains(*u)).cloned().collect()
+    }
+
+    /// No look for Home was answered on this connection, and none asked for [`PEEK_WAIT`] by `now` (a Daemon that
+    /// doesn't know `Peek`): the ones still out failed (asked once more on the next library, like any failure), so the
+    /// artists' pages no longer wait for them. Whether any did.
+    pub fn give_up_looks(&mut self, now: std::time::Instant) -> bool {
+        if self.answered || !self.looked.is_some_and(|t| now.saturating_duration_since(t) >= PEEK_WAIT) {
+            return false;
+        }
+        self.looked = None;
+        let out = self.unanswered();
+        self.failed.extend(out.iter().cloned());
+        !out.is_empty()
+    }
+
     /// A look for Home at `uri`, counted.
     fn ask(&mut self, uri: &str) -> Command {
         *self.asked.entry(uri.to_string()).or_default() += 1;
         self.due.remove(uri);
+        self.looked = Some(std::time::Instant::now());
         Command::Peek { uri: uri.to_string() }
     }
 

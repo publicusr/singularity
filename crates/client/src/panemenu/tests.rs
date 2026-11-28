@@ -161,8 +161,8 @@ fn the_name_the_key_and_the_palette_open_the_picker() {
     mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), x + 10, y + 6);
     assert!(a.gesture.carry().is_some_and(|t| t.live), "a drag from the name lifts the Pane");
     crate::arrange::Arrange::drop_held(&mut a.gesture);
-    // (the drag turned Arrange mode on)
-    a.arrange_done();
+    // (the drag turned Arrange mode on: Esc is Done)
+    key(&mut a, KeyCode::Esc);
     render(&mut a);
     // the key, on the focused Pane
     a.focus_on(Widget::Stream);

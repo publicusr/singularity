@@ -354,6 +354,8 @@ pub async fn serve_with(listener: UnixListener, engine: Box<dyn Engine>, catalog
         stopped_tasks: Default::default(),
         last_seen,
     });
+    // the Daemon stops when this returns, or when it is dropped (a signal, in `main`)
+    let _flush = FlushLastSeen(hub.clone());
     if hub.store.is_some() {
         let h = hub.clone();
         supervise(hub.clone(), "the listening log", move || log_plays(h.clone()));
@@ -1236,6 +1238,22 @@ async fn demo_account(hub: &Hub) -> String {
         return String::new();
     }
     tokio::task::spawn_blocking(|| catalogue::saved_credentials(&catalogue::Dirs::from_env()).and_then(|c| c.username)).await.ok().flatten().unwrap_or_default()
+}
+
+/// The last Home and library reach the disk before the Daemon stops: the writes queued for the next start are done
+/// (they're on a thread of their own, which the process's end would cut short), waiting at most [`LAST_SEEN_FLUSH`].
+struct FlushLastSeen(Arc<Hub>);
+
+/// How long a stopping Daemon waits for the last Home and library to be written: a slow or hung disk mustn't keep
+/// Ctrl+C or a takeover from ending it.
+const LAST_SEEN_FLUSH: Duration = Duration::from_secs(2);
+
+impl Drop for FlushLastSeen {
+    fn drop(&mut self) {
+        if let Some(l) = &self.0.last_seen {
+            l.flush_within(LAST_SEEN_FLUSH);
+        }
+    }
 }
 
 /// A demo Client's session, counted while it lasts (D90: plays go to the demo Listening log meanwhile).

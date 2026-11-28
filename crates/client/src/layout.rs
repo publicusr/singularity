@@ -119,8 +119,8 @@ pub struct Computed {
 }
 
 impl Computed {
-    /// Where the Pane holding `w` is.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Where the Pane holding `w` is (tests).
+    #[cfg(test)]
     pub fn rect_of(&self, w: Widget) -> Option<Rect> {
         self.panes.iter().find(|(p, _)| p.holds(w)).map(|(_, r)| *r)
     }

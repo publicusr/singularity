@@ -355,13 +355,14 @@ impl Store {
     }
 }
 
-/// Write `data` to `path` with owner-only permissions, atomically (a fresh temp file + rename).
+/// Write `data` to `path` with owner-only permissions, atomically (a fresh temp file + rename; a crash mid-write
+/// leaves the old file, and a temp file `.<name>.<pid>.<suffix>.tmp` beside it). The folder must exist.
 ///
 /// The temp name is random and created with `create_new` (which refuses an existing path, a symlink included): in a
 /// shared folder such as the Downloads folder a predictable `<name>.tmp` could be planted by another local user as a
 /// symlink to a file of ours, and a plain `open` would follow it (S2). `rename` replaces a link at the final name
-/// itself, never its target.
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// itself, never its target. The folder is synced after the rename, so the new name survives a power cut too.
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::ErrorKind;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
@@ -381,7 +382,11 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     })();
     drop(f);
     match written.and_then(|_| std::fs::rename(&tmp, path)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // (the file is in place either way: a folder that can't be synced, on some filesystems, isn't a failure)
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+            Ok(())
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
