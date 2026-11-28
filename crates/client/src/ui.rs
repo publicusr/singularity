@@ -3677,6 +3677,14 @@ mod tests {
         app.run(crate::app::Action::Stats);
         assert!(app.searching().is_none());
         assert!(app.search.recent().is_empty(), "Search left before an answer: {:?}", app.search.recent());
+        // a song played while the words typed on since have no answer yet: the words it answers are kept
+        let (mut app, _rx) = searched("red", true, true);
+        for c in " hot".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.search.recent(), ["red"], "the words the results answer, not those typed on");
         // one entry per search, not one per typing pause; the same words aren't kept twice in a row
         let (mut app, _rx) = searched("red", true, true);
         for c in " hot".chars() {

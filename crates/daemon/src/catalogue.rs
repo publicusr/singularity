@@ -310,6 +310,8 @@ const SLOW_BROWSING: Duration = Duration::from_secs(1);
 /// How a search was answered, for its log line.
 enum Searched {
     Kept,
+    /// the same words were already with Spotify: that answer is theirs too (#181)
+    Joined,
     Found { spotify: Duration, read: Duration, found: usize },
     Failed { spotify: Duration },
 }
@@ -320,6 +322,7 @@ fn search_line(waited: Duration, behind: &str, how: &Searched, all: Duration) ->
     let ms = |d: Duration| d.as_millis();
     let how = match how {
         Searched::Kept => "answered from what was kept".to_string(),
+        Searched::Joined => "the same words were already with Spotify".to_string(),
         Searched::Found { spotify, read, found } => format!("Spotify {} ms, read {} ms, {found} results", ms(*spotify), ms(*read)),
         Searched::Failed { spotify } => format!("Spotify failed after {} ms", ms(*spotify)),
     };
@@ -328,6 +331,10 @@ fn search_line(waited: Duration, behind: &str, how: &Searched, all: Duration) ->
 
 /// Searches made in a row ahead of queued work before one queued command runs: typing can't hold the rest back.
 const SEARCHES_IN_A_ROW: u32 = 3;
+
+/// Searches with Spotify at once: the one Spotify is answering and the newest beside it (#181). A newer one waits for
+/// a place, replacing any older one waiting (#126).
+const SEARCHES_OUT: usize = 2;
 
 /// A search asked of Spotify, and what its log line needs.
 struct AskedSearch {
@@ -1279,7 +1286,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             tokio::select! {
                 () = &mut fetch => return,
                 _ = searched.changed() => {
-                    let search = self.search_between();
+                    let search = self.search_beside();
                     let mut search = std::pin::pin!(search);
                     let mut fetched = false;
                     loop {
@@ -1717,8 +1724,18 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     /// The search that came while browsing was busy, if one did: made now, unless a login or logout is queued (it
     /// waits for that). True if one was made. Long work calls this between two of its requests.
     async fn search_between(&mut self) -> bool {
+        self.search_next(true).await
+    }
+
+    /// The same, for work that goes on beside the search (`home_and_library`): typing holds back only queued work.
+    async fn search_beside(&mut self) -> bool {
+        self.search_next(false).await
+    }
+
+    /// `holds`: the work running waits while the search is made.
+    async fn search_next(&mut self, holds: bool) -> bool {
         let Some((query, came)) = self.next_search() else { return false };
-        self.search(query, came).await;
+        self.search(query, came, holds).await;
         true
     }
 
@@ -1740,11 +1757,12 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     }
 
     /// `came`: when the Client's search reached the Catalogue. A newer search that comes while it is with Spotify goes
-    /// out at once, beside it (#181, Q211: it used to wait for that answer), unless typing has held waiting work back
-    /// long enough (`SEARCHES_IN_A_ROW`); each answer is sent on as it comes, the older ones too (the Client keeps
-    /// them by their words). Done once none is out. The log says where each one's time went (#126), without the
-    /// words (what you search for is personal).
-    async fn search(&mut self, query: String, came: Instant) {
+    /// out at once, beside it (#181, Q211: it used to wait for that answer): at most `SEARCHES_OUT` at once, and only
+    /// until typing has held waiting work back long enough (`SEARCHES_IN_A_ROW`; the work running too, if it `holds`);
+    /// words already with Spotify don't go out again. Each answer is sent on as it comes, the older ones too (the
+    /// Client keeps them by their words). Done once none is out. The log says where each one's time went (#126),
+    /// without the words (what you search for is personal).
+    async fn search(&mut self, query: String, came: Instant, holds: bool) {
         // the work running now, else the last that ended after the search came
         let behind = match (&self.busy, &self.last) {
             (Some((b, _)), _) => format!(" behind {b}"),
@@ -1754,30 +1772,41 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         let was = self.begin("Search".into());
         let mut searched = self.pending.subscribe();
         let mut out = futures_util::stream::FuturesUnordered::new();
+        // the words of those out, as the Daemon matches them
+        let mut asked: Vec<String> = vec![];
         let mut next = Some((query, came, behind));
         loop {
             if let Some((query, came, behind)) = next.take() {
                 self.in_a_row += 1;
                 let waited = came.elapsed();
-                if self.answer_kept(&query).await {
+                let key = query.trim().to_lowercase();
+                if asked.contains(&key) {
+                    // (that answer is sent as usual when it comes)
+                    tracing::info!("{}", search_line(waited, &behind, &Searched::Joined, came.elapsed()));
+                } else if self.answer_kept(&query).await {
                     tracing::info!("{}", search_line(waited, &behind, &Searched::Kept, came.elapsed()));
                 } else {
                     // a login again first, logged on its own: not Spotify's time for the search (Q171)
                     self.session().await;
+                    asked.push(key);
                     out.push(ask_search(self.queries.clone(), query, came, waited, behind));
                 }
             }
             tokio::select! {
-                Some(a) = out.next() => self.searched(a).await,
+                Some(a) = out.next() => {
+                    let key = a.query.trim().to_lowercase();
+                    asked.retain(|k| *k != key);
+                    self.searched(a).await;
+                }
                 _ = searched.changed(), if !out.is_empty() => {}
                 else => {}
             }
-            // (waiting work waits for searches typed on and on only so long; the work this came in the middle of too)
-            let held = was.is_some() || {
+            // (waiting work waits for searches typed on and on only so long)
+            let held = (holds && was.is_some()) || {
                 self.take_arrived();
                 !self.waiting.is_empty()
             };
-            if !held || self.in_a_row < SEARCHES_IN_A_ROW {
+            if out.len() < SEARCHES_OUT && (!held || self.in_a_row < SEARCHES_IN_A_ROW) {
                 let beside = if out.is_empty() { "" } else { " beside a search" };
                 next = self.next_search().map(|(q, c)| (q, c, beside.to_string()));
             }
