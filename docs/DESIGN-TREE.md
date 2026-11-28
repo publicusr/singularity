@@ -1367,3 +1367,8 @@ flowchart LR
   the other lists), Q215 yes (after the keyring tries end, a Client connecting looks once more), Q216 yes (the wheel
   goes on into the Shelves at the songs' end, every size), Q217 yes (librespot stops retrying a refused login).
   Tickets: #181, #182, #183. #178 merged.
+  2026-11-28, night (PC): owner answered Q218–Q221 yes (the suggestion probe on a never-merged branch, off by itself
+  after 30 min/200 searches/a 429, logs the letter count only, also times a songs-only search; #183), Q222 yes (the
+  extra keyring look only when a Client connects), Q223 yes (#184's three calls kept), Q224 yes (a Card's menu used in
+  Search keeps the search), Q225 yes (quitting keeps nothing), Q226 yes (at most two searches with Spotify at once).
+  #184 and #186 merged.
