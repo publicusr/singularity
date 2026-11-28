@@ -522,22 +522,58 @@ async fn a_stream_of_searches_lets_queued_work_through() {
     assert_eq!(order, ["s1", "s2", "s3", "qA", "s4", "qB"]);
 }
 
-/// #176: typing on while a search is with Spotify sends a search at each pause. Those the user has typed past are
-/// never made: once the search out comes back, only the newest goes, and nothing runs ahead of it.
+/// The words of the next `n` search answers, in the order they come.
+async fn answers(ev: &mut mpsc::Receiver<CatEvent>, n: usize) -> Vec<String> {
+    let mut got = vec![];
+    while got.len() < n {
+        got.push(next(ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await);
+    }
+    got
+}
+
+/// #176, #181 (Q211): typing on while a search is with Spotify sends a search at each pause. The newest goes out at
+/// once, beside the one with Spotify (it used to wait for that answer); those the user typed past meanwhile are never
+/// made. Both answers come back, the older one too (the Client keeps it by its words).
 #[tokio::test]
-async fn searches_typed_past_while_one_is_with_spotify_are_never_made() {
-    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(100));
+async fn the_newest_search_goes_out_beside_the_one_with_spotify() {
+    let latency = Duration::from_millis(400);
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(move |_| latency);
     let (_dir, tx, mut ev) = catalogue(&f);
     tx.send(CatCmd::Search("red".into())).await.unwrap();
     until_asked(&f, "searchDesktop", 1).await;
+    let typed = std::time::Instant::now();
     for q in ["red hot", "red hot chili", "red hot chili peppers"] {
         tx.send(CatCmd::Search(q.into())).await.unwrap();
     }
-    for want in ["red", "red hot chili peppers"] {
-        assert_eq!(next(&mut ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await, want);
-    }
+    until_asked(&f, "searchDesktop", 2).await;
+    assert!(typed.elapsed() < latency / 2, "the newest search waited {:?} for the one with Spotify", typed.elapsed());
+    let mut got = answers(&mut ev, 2).await;
+    let answered = typed.elapsed();
+    got.sort();
+    assert_eq!(got, ["red", "red hot chili peppers"]);
+    assert!(answered < latency * 3 / 2, "the newest search was answered {answered:?} after it was typed");
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"]);
+    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"], "no more requests than went out");
+    assert_eq!(f.most_out(), 2);
+}
+
+/// #181 (Q211): each search typed while the one before it is with Spotify goes out at once, one request each, and
+/// every answer comes back.
+#[tokio::test]
+async fn searches_typed_one_after_another_never_wait_for_spotify() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(300));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    tx.send(CatCmd::Search("s1".into())).await.unwrap();
+    let typed = std::time::Instant::now();
+    type_while_searching(&f, &tx, &["s2", "s3", "s4"]).await;
+    until_asked(&f, "searchDesktop", 4).await;
+    assert!(typed.elapsed() < Duration::from_millis(250), "a search waited for the one before: {:?}", typed.elapsed());
+    let mut got = answers(&mut ev, 4).await;
+    got.sort();
+    assert_eq!(got, ["s1", "s2", "s3", "s4"]);
+    let order = f.order();
+    let order: Vec<&str> = order.iter().map(|o| o.strip_prefix("searchDesktop ").unwrap_or(o)).collect();
+    assert_eq!(order, ["s1", "s2", "s3", "s4"]);
 }
 
 /// Send each of `words` as a search while the one before it is with Spotify.
