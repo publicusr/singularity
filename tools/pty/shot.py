@@ -414,6 +414,30 @@ def wheel(t, out):
     t.send(b"q", 0.5)
 
 
+def search_wheel(t, out):
+    """#176: the wheel over the search results with a song highlighted by the pointer, at the owner's sizes
+    (PTY_COLS/PTY_ROWS: 180×54, 90×50). Under All the five songs fit: the wheel over them moves the Shelves below;
+    the pointer then moving a cell lights the row under it and the view stays."""
+    t.pump(1.0)
+    t.send(b"\x0c", 0.3)  # Ctrl+L
+    t.send(b"mix", 1.2)
+    x, y = t.find("mix song 2")
+    mouse(t, 35, x + 2, y, wait=0.3)  # the pointer over the second song
+    t.shot(f"{out}/0-highlighted.png")
+    before = list(t.screen.display)
+    for _ in range(3):
+        mouse(t, 65, x + 2, y, wait=0.1)  # wheel down, a notch each
+    t.pump(0.4)
+    t.shot(f"{out}/1-wheeled.png")
+    wheeled = list(t.screen.display)
+    print("three notches over a song moved the results:", wheeled != before)
+    mouse(t, 35, x + 3, y, wait=0.4)  # the pointer a cell on
+    t.shot(f"{out}/2-pointer-moved.png")
+    print("the pointer moving a cell left the view where the wheel put it:", list(t.screen.display) == wheeled)
+    t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.3)
+    t.send(b"q", 0.5)
+
+
 def wheel_burst(t, out):
     """Ghostty sends three wheel reports per notch in one write: each burst moves the list one row (D86: the
     highlight stays, so Enter plays the first song)."""
@@ -3105,7 +3129,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "arrange-fixes") else "0"
@@ -3266,6 +3290,8 @@ def main():
             return mini(t, out)
         if scenario == "wheel":
             return wheel(t, out)
+        if scenario == "search-wheel":
+            return search_wheel(t, out)
         if scenario == "wheel-burst":
             return wheel_burst(t, out)
         if scenario == "touchpad":

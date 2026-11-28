@@ -633,3 +633,80 @@ fn enter_on_a_short_searchs_hidden_shelf_highlight_only_brings_the_shelves_back(
     key(&mut app, KeyCode::Enter);
     assert!(!matches!(app.page, Page::Search), "the second Enter opens it");
 }
+
+/// What Spotify sends for a search (`searchDesktop`, limit 20, 5 top results), under `chip`; songs named apart even in
+/// a narrow Pane.
+fn spotify_sized_search(app: &mut App, chip: usize) {
+    app.run(Action::Search);
+    let s = app.searching_mut().unwrap();
+    s.type_text("orbit");
+    let cards = |kind: &str, n: usize| (0..n).map(|i| card(i, kind)).collect::<Vec<_>>();
+    let tracks = (0..20).map(|i| TrackRow { name: format!("S{i}"), ..row(i, "track") }).collect();
+    s.receive(SearchResults { query: "orbit".into(), top: cards("album", 5), tracks, artists: cards("artist", 20), albums: cards("album", 20), playlists: cards("playlist", 20), podcasts: cards("show", 20), audiobooks: cards("show", 3), ..Default::default() });
+    s.set_chip(chip);
+}
+
+/// #176 (owner test, 2026-11-28): Search at the owner's sizes, a full screen and half of one, holding what Spotify
+/// sends. The pointer highlights a song, and the wheel over it moves the results notch by notch (under All the five
+/// songs fit, and over them the wheel moved nothing: the wheel test's short screen shows two, so they scroll there);
+/// the pointer then moving onto another row highlights it and leaves the view where the wheel put it (it jumped back to
+/// the top). The recent searches the same.
+#[test]
+fn search_results_scroll_under_the_pointer_at_the_owners_sizes() {
+    let moved = |app: &mut App, x: u16, y: u16| app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64 + 0.5, false);
+    let view = |app: &App| app.searching().map(|s| (s.track_first, s.recent_first, s.shelves.offset)).unwrap();
+    let mut bad = vec![];
+    for (w, h) in [(180, 54), (90, 50)] {
+        let draw = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            t.backend().buffer().clone()
+        };
+        for what in ["All", "Songs", "recent searches"] {
+            let mut app = app();
+            match what {
+                "All" => spotify_sized_search(&mut app, 0),
+                "Songs" => spotify_sized_search(&mut app, 1),
+                _ => {
+                    app.search = crate::search::Search::with_recent((0..40).map(|i| format!("query {i}")).collect());
+                    app.run(Action::Search);
+                }
+            }
+            draw(&mut app);
+            let r = pane(&app, Widget::Home);
+            let inner = Rect::new(r.x + 1, r.y + 1, r.width - 2, r.height - 2);
+            let what = format!("{what} at {w}x{h} ({}x{} Pane)", r.width, r.height);
+            // the second song (or recent search), under the pointer: it highlights
+            let x = inner.x + 3;
+            let row = |app: &App, i: usize| (inner.y..inner.bottom()).find(|&y| matches!(app.hit_at(x, y), Some(Hit::SearchTrack(j) | Hit::Recent(j)) if j == i));
+            let y = row(&app, 1).unwrap_or_else(|| panic!("{what}: no second row"));
+            app.focus_on(Widget::Home);
+            moved(&mut app, x, y);
+            let mut last = draw(&mut app);
+            // as many notches as there is more to show, up to five
+            let s = app.searching().unwrap();
+            let more = match s.songs() {
+                0 => s.recent().len().saturating_sub(inner.height as usize - 3),
+                n if s.feed.shelves.is_empty() => n - s.song_rows,
+                _ => usize::MAX,
+            };
+            for n in 1..=more.min(5) {
+                wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+                let now = draw(&mut app);
+                if cells(&now, inner) == cells(&last, inner) {
+                    bad.push(format!("{what}: notch {n} down over a song moved nothing\n{}", text(&now, inner)));
+                    break;
+                }
+                last = now;
+            }
+            // the pointer onto the row now under it: that row lights up, the view stays
+            let before = view(&app);
+            moved(&mut app, x + 1, y);
+            draw(&mut app);
+            if view(&app) != before {
+                bad.push(format!("{what}: the pointer moving a cell put the view back from {before:?} to {:?}", view(&app)));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
