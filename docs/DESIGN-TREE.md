@@ -1357,3 +1357,12 @@ flowchart LR
   LaunchAgent; Q194 only the owner's own pushes and this repository's branches run on it; Q195 a `macos` CI job nothing
   waits for, the draft release waits for the Mac binary; Q196 `run-hidden` on the Mac is a local stand-in in
   `~/.local/bin`, outside the repo. D54–D56 are superseded.
+  2026-11-28, evening (PC): owner answered Q198 yes (during start-up tries a Client connect or a play tries at once,
+  at most every 5 s), Q199 yes (a Spotify refusal ends every retry, not only start-up's), Q200 yes (a keyring not ready
+  at start isn't a logout when logged in last time), Q201 yes (`-h` = `--help`), Q202 yes (a play pressed during a
+  login waits for it and plays), Q203 yes (the Delete hint names everything it removes): #175. Karaoke (#166, PR #173):
+  Q204 yes with care ("some rap songs really will go that fast"): a line lights whole only when its word times are
+  faster than anyone raps (under 40 ms a syllable); Q205 yes (the ball rests left of a whole line), Q206 yes ("no word
+  timing"), Q207 yes (search only after a line-only match), Q208 yes (edge punctuation lights with its letter), Q209
+  yes (the fill stops early only in quick songs, under 200 ms a syllable). Owner search test: the wheel doesn't scroll
+  results, Esc doesn't keep a recent search, older queries hold up the newest: #176.
