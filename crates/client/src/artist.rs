@@ -35,6 +35,11 @@ impl ArtistView {
         self.feed = feed;
         self.page = Some(p);
     }
+
+    /// The popular tracks' view can't go `step`'s way, as the last frame drew it: they all show, or it is at that end.
+    pub fn top_stop(&self, step: i32) -> bool {
+        if step > 0 { self.top_wheeled.at_end(self.top_first) } else { self.top_first == 0 }
+    }
 }
 
 fn clip(s: &str, w: u16) -> String {
@@ -86,7 +91,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let playing = app.playback.item.as_ref().map(|i| i.uri.clone());
         // the rows that fit, a window that follows the highlight (keys, clicks), or where the wheel put it
         let end = page.top_tracks.len().saturating_sub(n);
-        let skip = if v.top_wheeled.follows(v.top_sel, end) { crate::scroll::window(v.top_sel, n, page.top_tracks.len()) } else { v.top_first.min(end) };
+        let skip = if v.top_wheeled.follows(v.top_sel, end) { crate::scroll::reveal(v.top_sel, v.top_first, n, page.top_tracks.len()) } else { v.top_first.min(end) };
         v.top_first = skip;
         app.want_saved(page.top_tracks.iter().skip(skip).take(n).map(|t| t.uri.as_str()), n);
         for (i, t) in page.top_tracks.iter().enumerate().skip(skip).take(n) {
