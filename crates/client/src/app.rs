@@ -2837,10 +2837,11 @@ impl App {
 
     // ── mouse ─────────────────────────────────────────────────────────
 
-    /// A mouse event in cell units (tests, and terminals without pixel reports).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A mouse event in cell units, as a terminal without pixel reports sends it (tests).
+    #[cfg(test)]
     pub fn mouse(&mut self, m: MouseEvent) {
-        self.pointer(m, m.column as f64 + 0.5, false);
+        let (m, fx, precise) = crate::term::MouseUnits::Cells.to_cells(m);
+        self.pointer(m, fx, precise);
     }
 
     /// A mouse event; `fx` is the pointer's fractional column, `precise` whether it has real sub-cell resolution.
@@ -3301,7 +3302,7 @@ macro_rules! modals {
         }
 
         impl Modal {
-            #[cfg_attr(not(test), allow(dead_code))]
+            #[cfg(test)]
             pub(crate) const ALL: &[Modal] = &[$(Modal::$v),*];
         }
     };
