@@ -158,8 +158,8 @@ impl WheelSteps {
         self.group.map(|(_, t, _)| t + Self::TOGETHER)
     }
 
-    /// The group under way, if it has ended by `now`: the steps it held back (none for a notch).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The group under way, if it has ended by `now` (the event loop asks once its deadline has passed): the steps it
+    /// held back (none for a notch).
     pub fn settle(&mut self, now: Instant) -> Vec<MouseEvent> {
         match self.deadline() {
             Some(end) if now >= end => self.end(),

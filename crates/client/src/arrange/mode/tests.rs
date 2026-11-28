@@ -560,7 +560,8 @@ fn done_asks_for_a_name_only_after_a_change_and_never_while_home_waits_in_the_tr
     b.enter();
     b.focus_on(Widget::Home);
     b.key(KeyCode::Char('t'));
-    b.run(|a, sc, g| a.done(sc, g));
+    // (Esc is Done)
+    b.key(KeyCode::Esc);
     assert!(b.a.is_on(), "Home still needs a Pane");
     assert_eq!(done_blocked(&b.layout, 0).as_deref(), Some("Home still needs a Pane"));
     b.undo(true);

@@ -18,7 +18,7 @@ Usage: singularity [--demo]
 
   --demo         start in demo mode, for recording videos (or SINGULARITY_DEMO=1, true or yes)
   -V, --version  print the version
-  --help         print this list
+  -h, --help     print this list
 ";
 
 /// `args` without the program's name; `demo_env` is `SINGULARITY_DEMO` (empty or unset: no demo mode).
@@ -28,7 +28,7 @@ pub fn read(args: &[String], demo_env: Option<&str>) -> Start {
         match a.as_str() {
             "--demo" => demo = true,
             "--version" | "-V" => return Start::Version,
-            "--help" => return Start::Help,
+            "--help" | "-h" => return Start::Help,
             _ => return Start::Wrong(format!("unknown argument '{a}'")),
         }
     }
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn an_unknown_argument_is_an_error() {
-        for typo in ["--dmeo", "-demo", "demo", "--demo=1", "-h", ""] {
+        for typo in ["--dmeo", "-demo", "demo", "--demo=1", "-H", "-help", ""] {
             assert_eq!(read(&args(&[typo]), None), Start::Wrong(format!("unknown argument '{typo}'")), "{typo}");
             assert_eq!(read(&args(&["--demo", typo]), Some("1")), Start::Wrong(format!("unknown argument '{typo}'")), "{typo} after --demo");
         }
@@ -73,11 +73,13 @@ mod tests {
     #[test]
     fn help_and_version_answer_before_anything_else() {
         assert_eq!(read(&args(&["--help"]), None), Start::Help);
+        assert_eq!(read(&args(&["-h"]), None), Start::Help, "-h is --help (#175)");
         assert_eq!(read(&args(&["--demo", "--help"]), Some("maybe")), Start::Help, "a bad SINGULARITY_DEMO waits");
+        assert_eq!(read(&args(&["--demo", "-h"]), Some("maybe")), Start::Help);
         assert_eq!(read(&args(&["--version"]), None), Start::Version);
         assert_eq!(read(&args(&["-V"]), None), Start::Version);
         // the list names exactly the switches `read` knows
-        for s in ["--demo", "-V, --version", "--help", "SINGULARITY_DEMO=1, true or yes"] {
+        for s in ["--demo", "-V, --version", "-h, --help", "SINGULARITY_DEMO=1, true or yes"] {
             assert!(HELP.contains(s), "{s}");
         }
         assert_eq!(HELP.matches("  -").count(), 3, "{HELP}");

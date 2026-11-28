@@ -207,7 +207,7 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   it by itself ("Updating singularityd…"; the music pauses for a moment). If systemd or launchd ran the
   old one, every Client gives them 5 s to start the new one, so the Daemon stays under the service.
 - **Demo mode**, for recording videos on your own account: `singularity --demo` (or `SINGULARITY_DEMO=1`, `true` or
-  `yes`; any other value, or a mistyped switch, stops with an error, and `singularity --help` lists the switches). A DEMO chip
+  `yes`; any other value, or a mistyped switch, stops with an error, and `singularity --help` or `-h` lists the switches). A DEMO chip
   shows in the top bar, and this Client hides or replaces everything personal: the library shows only the playlists in
   a Spotify folder called "Demo" (plus albums, artists, podcasts and audiobooks listed in `demo.toml` in the config
   folder, `library = ["spotify:album:…"]`, `liked = true` for Liked Songs; "Add to demo" in a menu writes there), Home
@@ -241,6 +241,9 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   `cargo build -p singularityd --features fake`). `SINGULARITY_FAKE_DELAY_MS=<ms>` makes the fake Catalogue's Home and
   library that late, like Spotify's after a fresh start; `SINGULARITY_HOME_CACHE=on` keeps the last ones on disk for a
   fake Catalogue too (`off`: not even for Spotify's). Both are for tests (`tools/pty/README.md`).
+- `SINGULARITY_NO_SHM=1` makes the Client send kitty its pictures inline instead of through shared memory (which it
+  uses in kitty on the same computer), to check the path an SSH session takes. `SINGULARITY_STAND_IN=1` belongs to one
+  test (`conn::tests::only_a_singularityd_is_stopped`): the stand-in Daemon it starts waits for a signal.
 - `tools/check.sh` runs what CI runs (tests, clippy, `cargo deny`); on a Mac, `tools/check-linux.sh` type-checks the Linux build, x86_64 and aarch64 (zig, cargo-zigbuild,
   openssl@3: see the script). The pty harness in `tools/pty/` screenshots the real binaries (its README).
 - `git config core.hooksPath tools/hooks` turns on the pre-commit hook, which runs clippy (`SKIP_CLIPPY_HOOK=1` skips it).

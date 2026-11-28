@@ -52,17 +52,17 @@ fn every_swap_is_allowed_even_below_a_widgets_smallest_size() {
     assert_eq!(outline(b.plan()), outline(a.plan()));
 }
 
+/// The Widget picker on an empty Pane (a split's) fills it through `replace`, as on any other Pane.
 #[test]
-fn fill_puts_a_widget_not_on_screen_into_an_empty_pane() {
+fn replace_puts_a_widget_not_on_screen_into_an_empty_pane() {
     let a = Arrangement::from(Node::classic());
     let a = a.split(id(&a, W::Queue), Bottom, None, AREA).unwrap();
     let empty = a.panes().into_iter().find(|p| p.widget.is_none()).unwrap().id;
-    let b = a.fill(empty, W::Fft).unwrap();
+    let b = a.replace(empty, W::Fft).unwrap();
     assert_eq!(b.widget_in(empty), Some(W::Fft));
     assert_eq!(outline(b.plan()), outline(a.plan()));
-    assert_eq!(a.fill(empty, W::Home), Err(Refused::OnScreen(W::Home)), "each Widget at most once");
-    assert_eq!(b.fill(empty, W::Rain), Err(Refused::NotEmpty(W::Fft)));
-    assert_eq!(a.fill(PaneId(999), W::Rain), Err(Refused::NoPane));
+    assert_eq!(a.replace(empty, W::Home), Err(Refused::OnScreen(W::Home)), "each Widget at most once");
+    assert_eq!(a.replace(PaneId(999), W::Rain), Err(Refused::NoPane));
 }
 
 #[test]
@@ -233,11 +233,13 @@ fn random_edit_sequences_keep_every_arrangement_sound() {
                             }
                             (true, got)
                         }
+                        // the Widget picker on an empty Pane
                         3 => {
-                            let p = pick(&mut rng);
-                            let got = now.fill(p, w_new);
-                            if let Err(e) = got {
-                                assert!(matches!(e, Refused::NotEmpty(_)) && now.widget_in(p).is_some() || e == Refused::OnScreen(w_new) && now.has(w_new), "{ctx}: fill refused: {e:?}");
+                            let Some(p) = panes.iter().find(|p| p.widget.is_none()).map(|p| p.id) else { continue };
+                            let got = now.replace(p, w_new);
+                            match got {
+                                Ok(ref n) => assert!(n.widget_in(p) == Some(w_new) && !n.tray().contains(&w_new), "{ctx}: an empty Pane filled"),
+                                Err(e) => assert!(e == Refused::OnScreen(w_new) && now.has(w_new), "{ctx}: an empty Pane's fill refused: {e:?}"),
                             }
                             (true, got)
                         }

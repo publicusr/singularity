@@ -172,15 +172,29 @@ audio, and looks spectacular.
     `reconnect:` line. In the background, a failed try waits 5 s, then twice as long each time up to 5 min (a login
     that works starts over), and a session that ends within a minute of its login waits the same way until one lasts;
     a request may log in again ahead of that wait only as the first try after the session ended, or once the last
-    try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried.
+    try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried. A login
+    Spotify refuses ends these tries too (#175, Q199): its error stays.
   - Start-up login (#168, Q184): one that can't reach Spotify (the network isn't up yet after boot) is tried again in
     the background, with or without a Client, after about 2 s, then twice as long each time up to 1 min between tries
     (a jitter takes up to a quarter off a wait), with the login read at start (the keyring isn't asked again). After
-    about 10 min of failures it stops and the login error stays; then a Client connecting or asking to play (play,
-    play/pause, play from a list) while the Catalogue isn't ready tries once more, never in a loop (asks within 5 s
-    of a try make none). A try that works fetches Home and the library. A login Spotify refuses ("login failed":
-    bad or revoked credentials) isn't tried again: its error shows at once. A connection the computer itself blocks
-    (a firewall or a VPN's kill switch at boot) counts as not reaching Spotify, and is tried again.
+    about 10 min of failures it stops and the login error stays. A Client connecting or asking to play (play,
+    play/pause, play from a list) while the Catalogue isn't ready tries at once, during those 10 min (#175, Q198) and
+    once more after them, never in a loop (asks within 5 s of a try make none). A try that works fetches Home and the
+    library. A login Spotify refuses ("login failed": bad or revoked credentials) isn't tried again: its error shows
+    at once. A connection the computer itself blocks (a firewall or a VPN's kill switch at boot) counts as not
+    reaching Spotify, and is tried again.
+  - A play pressed while the Catalogue logs in (at start, one of those tries, or one it set off) waits for that login,
+    up to 10 s, then plays (#175, Q202): a play from a list always, play and play/pause with an Engine driven over
+    Connect (librespot, the Spotify app; a librespot that couldn't start itself is started when the login is in). It
+    plays as soon as the Daemon has the login; a failed login, a logout or a code login ends the wait, and the play
+    goes on and fails as before. Once the start-up tries are over, the Daemon doesn't hold the play; a reconnect under
+    way is still waited for by Connect.
+  - Keyring not ready at start (#175, Q200): a Daemon that was logged in last time (an owner-only mark beside the
+    login cache, naming the account, written at each login and removed on logout) and finds no saved login isn't
+    logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
+    waits; only if they end without finding it is it shown as logged out, and nothing on disk is forgotten (the mark,
+    the Home and library copy and the saved login stay for the next start; only a real logout removes them). With no
+    mark it's logged out at once, as before.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on Soloist or the
   Spotify app on macOS; librespot's samples in-process), runs FFT,
@@ -294,14 +308,13 @@ audio, and looks spectacular.
     the same from the keyboard (Move mode, `m`; since #43 Arrange mode's keys, below). No drop may leave a Pane under its minimum; Home, the library, the
     queue and lyrics can move but never close. **Built (D66, 2026-10-31):** reopened from the parked state (D59). An edit
     never overwrites a built-in Design: the first one asks for a name (Enter saves a Design of your own, Esc keeps one
-    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit; "Reset design" goes back to the
-    built-in one (a Design of your own stays in the picker). **Delete design (#80, owner Q72/Q75, 2026-11-24)**
-    replaces Reset design: Ctrl+K → Delete design… or Delete/Backspace on one of your Designs in Pick a design asks
-    yes/no (`y`/Enter deletes, `n`/Esc keeps), then deletes the Design on screen. Deleting "<Design> (edited)" goes back
-    to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back, as it undid a Reset); deleting a
-    Design of your own goes to the default "Singularity" with its own Theme. Built-in Designs have no Delete (the
-    palette leaves it out). keys.toml's `reset_layout` still binds, as `delete_design`, with the same yes/no. **Undo
-    (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
+    unnamed "<Design> (edited)"); a Design of your own saves itself as you edit. **Delete design (#80, owner Q72/Q75,
+    2026-11-24; Q151, Q161, 2026-11-28)**, the way back to a built-in Design: Ctrl+K → Delete design… or Delete/Backspace
+    in Pick a design deletes the Design on screen. On "<Design> (edited)" it asks yes/no first (`y`/Enter deletes,
+    `n`/Esc keeps) and goes back to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back); a
+    Design of your own is deleted at once and the default "Singularity" comes up with its own Theme (Undo, below).
+    Built-in Designs have no Delete (the palette leaves it out). keys.toml's older `reset_layout` still binds, as
+    `delete_design`. **Undo (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
     `Deleted "<name>" · u Undo` (Q159) and `u` or a click brings it back as it was (layout, Tray, name, place in the list) until
     the picker closes; from Ctrl+K the bar says `Deleted "<name>" · ^Z to undo` (the undo key from keys.toml), and
     Ctrl+Z brings it back whenever the screen shows what the delete left (the same built-in Design, layout and Theme,
