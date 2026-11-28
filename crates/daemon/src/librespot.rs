@@ -90,7 +90,17 @@ async fn status(ev: &mpsc::Sender<EngineEvent>, s: EngineStatus) {
     let _ = ev.send(EngineEvent::Status(s)).await;
 }
 
-async fn run(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev: mpsc::Sender<EngineEvent>) {
+/// How a receiver starts: `start`, or what a test makes Spotify answer.
+type Starter = for<'a> fn(&'a LibrespotEngine, Credentials, Option<librespot_connect::SavedPlaybackState>) -> futures_util::future::BoxFuture<'a, anyhow::Result<Receiver>>;
+
+/// How long a receiver that couldn't start waits before it tries again, unless a command comes first.
+const START_AGAIN: Duration = Duration::from_secs(10);
+
+async fn run(engine: LibrespotEngine, cmds: mpsc::Receiver<Command>, ev: mpsc::Sender<EngineEvent>) {
+    run_with(engine, cmds, ev, |e, creds, saved| Box::pin(start(e, creds, saved)), START_AGAIN).await
+}
+
+async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev: mpsc::Sender<EngineEvent>, start: Starter, again: Duration) {
     let Some(cat) = engine.catalogue.clone() else {
         let reason = "librespot plays as your Spotify login, and this Daemon runs without the Catalogue".to_string();
         status(&ev, EngineStatus::NotConfigured { reason: reason.clone() }).await;
@@ -128,8 +138,21 @@ async fn run(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev: mps
             Err(e) => {
                 tracing::warn!("librespot: couldn't start: {e}");
                 status(&ev, EngineStatus::Failed { message: format!("librespot couldn't start: {e}") }).await;
-                // try again in a while, or at the next command
-                match tokio::time::timeout(Duration::from_secs(10), cmds.recv()).await {
+                // Spotify refused the login (bad or revoked credentials, #182, Q217): not tried again, like the
+                // Catalogue's tries, until a new login (the Hub restarts the Engine when the Catalogue logs in)
+                if e.downcast_ref().is_some_and(crate::catalogue::spotify_refused) {
+                    tracing::info!("librespot: Spotify refused the login; not trying again until a new login");
+                    loop {
+                        match cmds.recv().await {
+                            None => return,
+                            Some(Command::RestartEngine) => break,
+                            Some(_) => {}
+                        }
+                    }
+                    continue;
+                }
+                // anything else (no network yet): try again in a while, or at the next command
+                match tokio::time::timeout(again, cmds.recv()).await {
                     Ok(None) => return,
                     _ => continue,
                 }
@@ -287,5 +310,56 @@ mod tests {
     #[test]
     fn it_never_claims_lossless() {
         assert!(!stream_info().lossless());
+    }
+
+    /// librespot with a saved login in a scratch dir, its receiver starting as `start` says (no real session, no
+    /// sound), trying again 20 ms after a failure.
+    fn librespot(start: Starter) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
+        crate::catalogue::no_real_login();
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
+        librespot_core::cache::Cache::new(Some(&dirs.credentials), None, None, None).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+        let engine = LibrespotEngine { identity: Identity::default(), catalogue: Some(mpsc::channel(1).0), dirs, feed: Feed::new() };
+        let (cmds, cmd_rx) = mpsc::channel(16);
+        let (ev_tx, ev) = mpsc::channel(256);
+        tokio::spawn(run_with(engine, cmd_rx, ev_tx, start, Duration::from_millis(20)));
+        (cmds, ev, dir)
+    }
+
+    /// How many times it said it couldn't start within `wait`.
+    async fn failures_within(ev: &mut mpsc::Receiver<EngineEvent>, wait: Duration) -> usize {
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut n = 0;
+        while let Ok(Some(e)) = tokio::time::timeout_at(deadline, ev.recv()).await {
+            if matches!(e, EngineEvent::Status(EngineStatus::Failed { .. })) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// #182 (Q217): a login Spotify refused isn't tried again by librespot's own loop, on its timer or at a command,
+    /// like the Catalogue's tries; a new login (the Hub's `RestartEngine` when the Catalogue logs in) starts it again.
+    #[tokio::test]
+    async fn a_refused_login_stops_librespot_s_tries() {
+        let (cmds, mut ev, _dir) = librespot(|_, _, _| Box::pin(async { Err(librespot_core::Error::permission_denied("Login failed with reason: Bad credentials").into()) }));
+        assert_eq!(failures_within(&mut ev, Duration::from_millis(300)).await, 1, "tried again after a refusal");
+        cmds.send(Command::Pause).await.unwrap();
+        assert_eq!(failures_within(&mut ev, Duration::from_millis(200)).await, 0, "a command tried again");
+        cmds.send(Command::RestartEngine).await.unwrap();
+        assert_eq!(failures_within(&mut ev, Duration::from_millis(200)).await, 1, "a new login didn't start it again");
+    }
+
+    /// #182: Spotify out of reach, or a connection this computer blocks (a firewall or a VPN's kill switch at boot,
+    /// which librespot passes on as `PermissionDenied` too), is tried again as before.
+    #[tokio::test]
+    async fn librespot_tries_again_when_spotify_is_out_of_reach() {
+        let unreachable: Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::unavailable("couldn't connect: network is unreachable").into()) });
+        let blocked: Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied)).into()) });
+        for start in [unreachable, blocked] {
+            let (_cmds, mut ev, _dir) = librespot(start);
+            let n = failures_within(&mut ev, Duration::from_millis(500)).await;
+            assert!(n >= 3, "tried {n} times");
+        }
     }
 }

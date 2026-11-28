@@ -618,7 +618,7 @@ enum LoggedIn {
 /// `AuthenticationError::LoginFailed`); "try another access point" after its last one isn't one. Nor is a connection
 /// the computer itself blocked (a firewall or a VPN's kill switch at boot: EPERM or EACCES), which librespot passes on
 /// as `PermissionDenied` too, without that text.
-fn spotify_refused(e: &librespot_core::Error) -> bool {
+pub(crate) fn spotify_refused(e: &librespot_core::Error) -> bool {
     let why = e.error.to_string();
     e.kind == librespot_core::error::ErrorKind::PermissionDenied && why.starts_with("Login failed with reason:") && !why.contains("Try another access point")
 }
@@ -2252,7 +2252,7 @@ mod port_tests;
 /// A test Catalogue never finds the owner's real Spotify login: no keyring, and the fallback secrets file in a
 /// scratch config dir, for the whole test binary (set once, before the first Catalogue reads them).
 #[cfg(test)]
-fn no_real_login() {
+pub(crate) fn no_real_login() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let dir = tempfile::tempdir().unwrap().keep();
