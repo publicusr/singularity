@@ -3650,6 +3650,20 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.menu().is_none());
         assert_eq!(app.search.recent(), ["nova"], "the song's menu");
+        // a Card's menu (Q224): the same, kept once an item is used (Play), not when it is only opened and closed
+        let (mut app, _rx) = searched("nova", false, false);
+        let artists = vec![singularity_proto::Card { uri: "spotify:artist:nova".into(), name: "Nova Drift".into(), subtitle: String::new(), image_url: None, kind: "artist".into() }];
+        receive_search(&mut app, singularity_proto::SearchResults { query: "nova".into(), artists, ..Default::default() });
+        render(&mut app, 120, 40);
+        let card = app.all_hits().iter().find_map(|(r, h)| matches!(h, Hit::Card(_)).then_some(*r)).expect("a Card");
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: card.x + 1, row: card.y + 1, modifiers: KeyModifiers::NONE });
+        assert!(app.menu().is_some(), "the Card's menu");
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.search.recent().is_empty(), "a Card's menu closed unused: {:?}", app.search.recent());
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: card.x + 1, row: card.y + 1, modifiers: KeyModifiers::NONE });
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.menu().is_none());
+        assert_eq!(app.search.recent(), ["nova"], "a Card's menu");
         // the song's ♥
         let (mut app, mut rx) = searched("nova", true, true);
         let r = on_song_row(&app, |h| matches!(h, Hit::Save(l) if l.uri == "spotify:track:n0"));

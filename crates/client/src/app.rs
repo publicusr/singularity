@@ -2441,8 +2441,8 @@ impl App {
         if let Target::Pane(id) = m.target {
             return self.pane_menu_run(id, act);
         }
-        // a search result used from its menu: the search is worth remembering
-        if matches!(m.target, Target::Found { .. }) {
+        // a search result (a song, or a Card of its Shelves) used from its menu: the search is worth remembering
+        if matches!(m.target, Target::Found { .. }) || (matches!(m.target, Target::Card(_)) && matches!(self.page, Page::Search)) {
             self.search.remember();
         }
         let Some((uri, name, kind)) = self.target_track(&m.target) else {
