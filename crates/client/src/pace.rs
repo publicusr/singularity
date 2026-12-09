@@ -45,12 +45,13 @@ impl Pacer {
 
 /// How long frames must change nothing before the Client slows down.
 pub const STILL_AFTER: Duration = Duration::from_secs(1);
-/// The rate while nothing on screen changes: what changes next (a Daemon event, the song's clock) shows within 100 ms,
-/// and a frame that changes something brings the full rate back.
+/// The rate while nothing plays and nothing on screen changes. Input and Daemon events bring the full rate back at
+/// once, and so does a frame that changes something.
 pub const QUIET_FPS: u64 = 10;
 
-/// Whether the screen has stood still (#187: an idle Client drew 30 frames a second that changed nothing). A Visual
-/// that moves changes nearly every frame, so it never slows down (D62); only a screen with nothing moving does.
+/// Whether the screen has stood still (#187: a Client with nothing playing drew 30 frames a second that changed
+/// nothing). Only while nothing plays: a playing song moves its clock and its lyrics glide, which mustn't wait for a
+/// slow frame. A Visual that moves changes nearly every frame, so it never slows down (D62).
 #[derive(Default)]
 pub struct Still {
     /// the first of the frames in a row that changed nothing
@@ -72,10 +73,10 @@ impl Still {
         self.since = None;
     }
 
-    /// The rate to draw at, from the rate the App asks for.
-    pub fn fps(&self, fps: u64, now: Instant) -> u64 {
+    /// The rate to draw at, from the rate the App asks for; `playing`: a song plays.
+    pub fn fps(&self, fps: u64, now: Instant, playing: bool) -> u64 {
         match self.since {
-            Some(s) if now.saturating_duration_since(s) >= STILL_AFTER => fps.min(QUIET_FPS),
+            Some(s) if !playing && now.saturating_duration_since(s) >= STILL_AFTER => fps.min(QUIET_FPS),
             _ => fps,
         }
     }
@@ -203,7 +204,7 @@ mod tests {
             .map(|i| {
                 let now = t0 + period(fps) * i as u32;
                 s.frame(now, changed(i));
-                s.fps(fps, now)
+                s.fps(fps, now, false)
             })
             .collect()
     }
@@ -232,15 +233,17 @@ mod tests {
         let mut s = Still::default();
         let late = t0 + 2 * STILL_AFTER;
         s.frame(t0, false);
-        assert_eq!(s.fps(30, late), QUIET_FPS);
+        assert_eq!(s.fps(30, late, false), QUIET_FPS);
         // a frame that changed something (a Daemon event, the song's clock)
         s.frame(late, true);
-        assert_eq!(s.fps(30, late), 30);
+        assert_eq!(s.fps(30, late, false), 30);
         s.frame(late, false);
-        assert_eq!(s.fps(30, late + STILL_AFTER / 2), 30, "not quiet again before a whole while");
-        assert_eq!(s.fps(30, late + STILL_AFTER), QUIET_FPS);
-        // input
+        assert_eq!(s.fps(30, late + STILL_AFTER / 2, false), 30, "not quiet again before a whole while");
+        assert_eq!(s.fps(30, late + STILL_AFTER, false), QUIET_FPS);
+        // a song playing: its clock and lyrics move, never at the quiet rate
+        assert_eq!(s.fps(30, late + STILL_AFTER, true), 30);
+        // input, or a Daemon event
         s.wake();
-        assert_eq!(s.fps(30, late + 2 * STILL_AFTER), 30);
+        assert_eq!(s.fps(30, late + 2 * STILL_AFTER, false), 30);
     }
 }
