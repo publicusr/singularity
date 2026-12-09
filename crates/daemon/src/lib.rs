@@ -1757,19 +1757,78 @@ mod tests {
         assert!(!file.exists(), "a real logout keeps it");
     }
 
-    /// #147: with no D-Bus to serve on (a headless box), MPRIS is off for good: not a task that stopped, tried again and
-    /// again.
+    /// #147: with no D-Bus to serve on (a headless box), MPRIS is off, quietly: not a task that stopped, restarted again
+    /// and again with a health row and an error each time.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn mpris_without_a_bus_is_off_not_restarted() {
+    async fn mpris_without_a_bus_is_off_quietly() {
         let hub = test_hub();
         let mut events = hub.events.subscribe();
         let dir = tempfile::tempdir().unwrap();
         let address = format!("unix:path={}", dir.path().join("no-bus").display());
         os_media::start(&hub, Some(os_media::Options { address: Some(address), notify: Default::default() }));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(hub.stopped_tasks.lock().await.is_empty(), "the health view names it as stopped");
-        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error { .. })), "the Clients were told");
+        assert!(hub.stopped_tasks.lock().await.is_empty(), "a missing bus put MPRIS in the health view as a stopped task");
+        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error { .. })), "a missing bus sent the Clients an error");
+    }
+
+    /// #147: a bus that turns up later (the Daemon started over SSH, then a desktop login) is served once it's there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mpris_serves_a_bus_that_turns_up_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus");
+        let address = format!("unix:path={}", path.display());
+        let opts = os_media::Options { address: Some(address.clone()), notify: Default::default() };
+        let task = tokio::spawn(os_media::mpris::run_rechecking(test_hub(), opts, Duration::from_millis(100)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!task.is_finished(), "a missing bus ended the task");
+        let conf = dir.path().join("bus.conf");
+        std::fs::write(
+            &conf,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>{address}</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#
+            ),
+        )
+        .unwrap();
+        let Ok(mut bus) = std::process::Command::new("dbus-daemon").arg(format!("--config-file={}", conf.display())).arg("--nofork").stdout(std::process::Stdio::null()).spawn() else {
+            eprintln!("no dbus-daemon here: skipped");
+            task.abort();
+            return;
+        };
+        let served = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(c) = zbus::connection::Builder::address(address.as_str()).build().await
+                    && let Ok(dbus) = zbus::fdo::DBusProxy::new(&c).await
+                    && dbus.name_has_owner(os_media::mpris::BUS_NAME.try_into().unwrap()).await.unwrap_or(false)
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        task.abort();
+        let _ = bus.kill();
+        let _ = bus.wait();
+        assert!(served.is_ok(), "MPRIS never served the bus that turned up");
+    }
+
+    /// #147: a bus that's there but refuses (being restarted, not listening yet) isn't "no bus": MPRIS goes back to the
+    /// supervisor's backoff as before.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mpris_on_a_bus_that_refuses_is_restarted() {
+        let hub = test_hub();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refuses");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let address = format!("unix:path={}", path.display());
+        os_media::start(&hub, Some(os_media::Options { address: Some(address), notify: Default::default() }));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(hub.stopped_tasks.lock().await.contains(os_media::mpris::NAME), "a refused connection was taken for a missing bus");
     }
 
     /// A1: a background task that panics is named in the health view and started again.

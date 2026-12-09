@@ -28,20 +28,44 @@ pub const ON_A_BUS: bool = true;
 /// Nothing to tell when the Daemon runs without it.
 pub fn not_wanted() {}
 
+/// How often a missing bus is looked for again.
+const BUS_RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Serve MPRIS until the Daemon stops. Without a bus (a headless box, a container) the Daemon carries on without it.
 pub async fn run(hub: Arc<Hub>, opts: Options) {
-    if let Err(e) = serve(hub, opts).await {
-        tracing::warn!("MPRIS is off: {e}");
-        if no_bus(&e) {
-            // that won't change by trying again: stay off rather than end, which the supervisor restarts (#147)
-            std::future::pending::<()>().await;
+    run_rechecking(hub, opts, BUS_RECHECK).await
+}
+
+/// [`run`], looking for a missing bus again `every` so often (tests pass a short one). No bus is said once and then
+/// waited out quietly, not ended (which the supervisor would restart, with a health row and an error each time, #147);
+/// a bus that turns up later (the Daemon started over SSH, then a desktop login) is served. Any other error ends it.
+pub async fn run_rechecking(hub: Arc<Hub>, opts: Options, every: std::time::Duration) {
+    let mut told = false;
+    loop {
+        match serve(hub.clone(), opts.clone()).await {
+            Err(e) if no_bus(&e) => {
+                if !std::mem::replace(&mut told, true) {
+                    tracing::warn!("MPRIS is off: {e}");
+                }
+                tokio::time::sleep(every).await;
+            }
+            Err(e) => {
+                tracing::warn!("MPRIS is off: {e}");
+                return;
+            }
+            Ok(()) => return,
         }
     }
 }
 
-/// Whether `e` means there's no bus to serve on: no address for one, or nothing answering there.
+/// Whether `e` means there's no bus to serve on: no address for one, or no socket at it. (A socket that refuses or
+/// times out is a bus being restarted or not listening yet: that's for the supervisor's backoff.)
 fn no_bus(e: &zbus::Error) -> bool {
-    matches!(e, zbus::Error::Address(_) | zbus::Error::Connection(..))
+    match e {
+        zbus::Error::Address(_) => true,
+        zbus::Error::Connection(io, _) => io.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
 }
 
 async fn serve(hub: Arc<Hub>, opts: Options) -> zbus::Result<()> {
