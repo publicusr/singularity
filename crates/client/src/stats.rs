@@ -17,8 +17,10 @@ use unicode_width::UnicodeWidthStr;
 pub const TOP: usize = 10;
 /// From this inner width the three top lists stand side by side.
 const COLUMNS_FROM: u16 = 108;
-/// Below this many rows (or 24 columns) the listening clock steps aside for the summary and the lists.
+/// Below this many rows (or `CLOCK_WIDTH` columns) the listening clock steps aside for the summary and the lists.
 const CLOCK_FROM: u16 = 16;
+/// The listening clock's least width: an hour a column.
+const CLOCK_WIDTH: u16 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -188,7 +190,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         lines.push(Line::Text(format!("{} · {} plays{streak}", fmt_minutes(s.minutes), s.plays), Style::Strong));
         lines.push(Line::Blank);
         // (an hour a column: narrower, it would draw over the border)
-        if r.height >= CLOCK_FROM && w >= 24 {
+        if r.height >= CLOCK_FROM && w >= CLOCK_WIDTH {
             lines.push(Line::Text("when you listen".into(), Style::Heading));
             lines.extend([Line::Clock(0), Line::Clock(1), Line::Clock(2), Line::ClockLabels]);
             lines.push(Line::Blank);
