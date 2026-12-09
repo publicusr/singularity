@@ -37,14 +37,10 @@ impl Saved {
         }
     }
 
-    /// Note that `uri` is being asked about; false if it isn't due.
-    fn ask(&mut self, uri: &str) -> bool {
-        if !self.due(uri) {
-            return false;
-        }
+    /// Note that `uri` was just asked about (a try).
+    fn asked_now(&mut self, uri: &str) {
         let tries = self.asked.get(uri).map_or(0, |(_, n)| *n);
         self.asked.insert(uri.into(), (Instant::now(), tries + 1));
-        true
     }
 
     /// Every question was asked `ANSWER_WAIT` ago (tests).
@@ -120,9 +116,16 @@ impl App {
 
     /// Ask Spotify about these, once each unless no answer comes (the current track, an open page, a menu's target).
     pub fn check_saved(&mut self, uris: Vec<String>) {
-        let uris: Vec<String> = uris.into_iter().filter(|u| savable(u) && self.saved.ask(u)).collect();
-        if !uris.is_empty() && matches!(self.link, crate::app::Link::Connected { .. }) {
-            self.send(Command::CheckSaved { uris });
+        if !matches!(self.link, crate::app::Link::Connected { .. }) {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let uris: Vec<String> = uris.into_iter().filter(|u| savable(u) && self.saved.due(u) && seen.insert(u.clone())).collect();
+        // (only a question that went out is a try)
+        if !uris.is_empty() && self.send_ok(Command::CheckSaved { uris: uris.clone() }) {
+            for u in &uris {
+                self.saved.asked_now(u);
+            }
         }
     }
 
@@ -351,6 +354,19 @@ mod tests {
         assert_eq!(asked, ASK_TRIES, "asked again until the tries run out");
         // a page opened asks afresh
         app.recheck_saved("spotify:track:a");
+        assert_eq!(checks(&mut rx), vec![vec!["spotify:track:a".to_string()]]);
+    }
+
+    /// A question that couldn't go out (no Daemon yet) isn't a try: it goes as soon as the Daemon is there.
+    #[test]
+    fn rows_asked_about_before_the_daemon_is_there_are_asked_once_it_is() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut app = App::new(Some(tx));
+        let rows = ["spotify:track:a"];
+        app.want_saved(rows.into_iter(), 1);
+        assert!(checks(&mut rx).is_empty());
+        app.link = crate::app::Link::Connected { version: "test".into() };
+        app.want_saved(rows.into_iter(), 1);
         assert_eq!(checks(&mut rx), vec![vec!["spotify:track:a".to_string()]]);
     }
 }
