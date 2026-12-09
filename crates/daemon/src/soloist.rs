@@ -294,7 +294,8 @@ async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiv
     let runner = &engine.runner;
     let mut upd = Updates { staged: Arc::new(Notify::new()), days: watch::channel(None).0, handover: Handover::default() };
     let mut updater = None;
-    // progress while Soloist is made ready (the VM's first setup), for the status bar
+    // progress while Soloist is made ready, for the status bar (only the Soloist VM's setup reported any; none since
+    // Q189)
     let say = {
         let tx = ev_tx.clone();
         move |m: String| {
@@ -343,7 +344,7 @@ async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiv
             }
             Ok(Exit::Expired) => {
                 backoff = Duration::from_secs(2);
-                // the VM's guest replaces the build on its own: straight back up
+                // a runner that replaces the build on its own (the Soloist VM's did, until Q189): straight back up
                 if !runner.expired() {
                     continue;
                 }
@@ -447,7 +448,7 @@ struct Started {
     /// what its log says
     news: mpsc::Receiver<LogNews>,
     version: String,
-    /// (the VM's Soloist session: closing its stdin stops Soloist, so it's held for the run)
+    /// (held for the run: see `Launched::hold`)
     _hold: Option<tokio::process::ChildStdin>,
 }
 
@@ -456,7 +457,8 @@ async fn start<R: Runner>(engine: &SoloistEngine<R>, key: &str) -> anyhow::Resul
     let runner = &engine.runner;
     let state = engine.state_dir();
     // another Daemon's Soloist owns these files: touch nothing (its port file, its log)
-    runner.check_free()?;
+    let free = runner.clone();
+    tokio::task::spawn_blocking(move || free.check_free()).await??;
     private_state_dirs(&state)?;
     let mut log = open_log(&state)?;
     let Launched { mut child, hold } = runner.launch(key, &engine.device_name, engine.saved_volume()).await?;
@@ -594,8 +596,8 @@ async fn pump<R: Runner>(engine: &SoloistEngine<R>, run: &mut Started, s: &mut S
     let Some(addr) = addr else { anyhow::bail!("Soloist never opened its WebSocket") };
     let (ws, _) = tokio_tungstenite::connect_async(addr).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
-    // Soloist's pairing endpoint announced on the LAN while it waits for a phone (the VM's: a local Soloist announces
-    // itself)
+    // Soloist's pairing endpoint announced on the LAN while it waits for a phone, if the runner must (a local Soloist
+    // announces itself; only the Soloist VM's needed it, until Q189)
     let mut announced: Option<Announcement> = None;
 
     loop {

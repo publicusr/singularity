@@ -24,8 +24,8 @@ pub trait Runner: Clone + Send + Sync + 'static {
     /// What a command is answered with while Soloist can't be started (its [`prepare`](Runner::prepare) failed).
     fn unavailable(&self) -> &'static str;
 
-    /// Make sure there is a build to start (a staged one goes in now: Soloist isn't running), and whatever Soloist
-    /// runs in is up. Progress the user should see goes to `say`. The error says what's wrong, for the Engine's status.
+    /// Make sure there is a build to start (a staged one goes in now: Soloist isn't running). Progress the user should
+    /// see goes to `say`. The error says what's wrong, for the Engine's status.
     fn prepare(&self, say: &(dyn Fn(String) + Sync)) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Keep the build current, for as long as the Daemon runs: `staged` is told when a newer build waits to be
@@ -40,6 +40,7 @@ pub trait Runner: Clone + Send + Sync + 'static {
     fn expired(&self) -> bool;
 
     /// Fails if another Soloist already runs on this data (another Daemon's): then none of its files may be touched.
+    /// It may wait a few seconds (an orphaned Soloist being stopped), so it's called off the async workers.
     fn check_free(&self) -> anyhow::Result<()>;
 
     /// Start Soloist as `name` with this API key, at `volume` if one was saved. Its stdout and stderr are piped (its
@@ -66,7 +67,7 @@ pub trait Runner: Clone + Send + Sync + 'static {
 /// A started Soloist.
 pub struct Launched {
     pub child: Child,
-    /// the VM's Soloist runs while this stays open: closing it stops Soloist, so it is held for the run
+    /// held for the run if set: Soloist stops when it closes (only the Soloist VM's needed it; none since Q189)
     pub hold: Option<ChildStdin>,
 }
 
@@ -149,8 +150,8 @@ impl Runner for Local {
     fn check_free(&self) -> anyhow::Result<()> {
         if let Some(pid) = running_soloist(&self.state) {
             // macOS has no PR_SET_PDEATHSIG: a Soloist whose Daemon was killed outright runs on, handed to launchd.
-            // Nobody drives it any more, so it makes way for this Daemon's.
-            if orphaned(pid) {
+            // Nobody drives it any more, so it makes way for this Daemon's. (On Linux the kernel stopped it already.)
+            if singularity_config::host::MACOS && orphaned(pid) {
                 stop_orphan(pid);
                 return Ok(());
             }
