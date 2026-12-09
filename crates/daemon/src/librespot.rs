@@ -113,14 +113,14 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
     // how many times in a row Spotify was out of reach while a saved state waited for it
     let mut unreachable = 0;
     loop {
-        // the Catalogue's login; until there is one, look again on every command (the Hub sends one when the login
-        // is done) and every 10 s
+        // the Catalogue's login; until there is one, wait for the Catalogue to log in (the Hub sends `RestartEngine`
+        // then, #175): never read on its own, so it can't play as a login the Catalogue shows logged out (#185)
         let Some(creds) = crate::catalogue::saved_credentials(&engine.dirs) else {
             status(&ev, EngineStatus::NotConfigured { reason: "log in to Spotify first: librespot plays as your account".into() }).await;
-            match tokio::time::timeout(Duration::from_secs(10), cmds.recv()).await {
-                Ok(None) => return,
-                _ => continue,
+            if !next_login(&mut cmds).await {
+                return;
             }
+            continue;
         };
         status(&ev, EngineStatus::Starting).await;
         // a new Spirc consumes the saved state even when it then can't connect (after a sleep the network is often
@@ -142,12 +142,8 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                 // Catalogue's tries, until a new login (the Hub restarts the Engine when the Catalogue logs in)
                 if e.downcast_ref().is_some_and(crate::catalogue::spotify_refused) {
                     tracing::info!("librespot: Spotify refused the login; not trying again until a new login");
-                    loop {
-                        match cmds.recv().await {
-                            None => return,
-                            Some(Command::RestartEngine) => break,
-                            Some(_) => {}
-                        }
+                    if !next_login(&mut cmds).await {
+                        return;
                     }
                     continue;
                 }
@@ -238,6 +234,18 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
     }
 }
 
+/// Wait for the Catalogue's next login: the Hub's `RestartEngine` when it logs in (#175), or "Restart the player";
+/// other commands do nothing meanwhile. False: the Engine is being stopped.
+async fn next_login(cmds: &mut mpsc::Receiver<Command>) -> bool {
+    loop {
+        match cmds.recv().await {
+            None => return false,
+            Some(Command::RestartEngine) => return true,
+            Some(_) => {}
+        }
+    }
+}
+
 /// Does Spotify answer? Asks its access-point resolver, as a new session does first.
 async fn reachable(name: &str) -> bool {
     let session = Session::new(SessionConfig { device_id: device_id(name), ..SessionConfig::default() }, None);
@@ -315,10 +323,21 @@ mod tests {
     /// librespot with a saved login in a scratch dir, its receiver starting as `start` says (no real session, no
     /// sound), trying again 20 ms after a failure.
     fn librespot(start: Starter) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
-        crate::catalogue::no_real_login();
         let dir = tempfile::tempdir().unwrap();
+        save_login(&dir);
+        librespot_in(dir, start)
+    }
+
+    /// The stand-in keyring (librespot's cache file in the scratch dir) gets a login.
+    fn save_login(dir: &tempfile::TempDir) {
+        let credentials = dir.path().join("creds");
+        librespot_core::cache::Cache::new(Some(&credentials), None, None, None).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+    }
+
+    /// librespot in `dir`, with whatever login is saved there.
+    fn librespot_in(dir: tempfile::TempDir, start: Starter) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
+        crate::catalogue::no_real_login();
         let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
-        librespot_core::cache::Cache::new(Some(&dirs.credentials), None, None, None).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
         let engine = LibrespotEngine { identity: Identity::default(), catalogue: Some(mpsc::channel(1).0), dirs, feed: Feed::new() };
         let (cmds, cmd_rx) = mpsc::channel(16);
         let (ev_tx, ev) = mpsc::channel(256);
@@ -348,6 +367,38 @@ mod tests {
         assert_eq!(failures_within(&mut ev, Duration::from_millis(200)).await, 0, "a command tried again");
         cmds.send(Command::RestartEngine).await.unwrap();
         assert_eq!(failures_within(&mut ev, Duration::from_millis(200)).await, 1, "a new login didn't start it again");
+    }
+
+    /// How many times it began to start a receiver (it found a login) within `wait`, and its last status.
+    async fn starts_within(ev: &mut mpsc::Receiver<EngineEvent>, wait: Duration) -> (usize, Option<EngineStatus>) {
+        let deadline = tokio::time::Instant::now() + wait;
+        let (mut n, mut last) = (0, None);
+        while let Ok(Some(e)) = tokio::time::timeout_at(deadline, ev.recv()).await {
+            if let EngineEvent::Status(s) = e {
+                n += usize::from(s == EngineStatus::Starting);
+                last = Some(s);
+            }
+        }
+        (n, last)
+    }
+
+    /// Spotify out of reach: librespot keeps trying, so the test sees each start.
+    const UNREACHABLE: Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::unavailable("couldn't connect: network is unreachable").into()) });
+
+    /// #185: librespot follows the Catalogue's login. With no login at start it waits; a login that turns up in the
+    /// keyring later (the Catalogue shows logged out, `NoSavedLogin`) isn't read by librespot on its own, at a command
+    /// or on a timer. It starts when the Catalogue logs in (the Hub's `RestartEngine`, #175).
+    #[tokio::test]
+    async fn librespot_waits_for_the_catalogue_s_login_not_the_keyring() {
+        let (cmds, mut ev, dir) = librespot_in(tempfile::tempdir().unwrap(), UNREACHABLE);
+        let (n, last) = starts_within(&mut ev, Duration::from_millis(200)).await;
+        assert_eq!(n, 0);
+        assert!(matches!(last, Some(EngineStatus::NotConfigured { .. })), "{last:?}");
+        save_login(&dir);
+        cmds.send(Command::Pause).await.unwrap();
+        assert_eq!(starts_within(&mut ev, Duration::from_millis(300)).await.0, 0, "librespot read the keyring on its own");
+        cmds.send(Command::RestartEngine).await.unwrap();
+        assert!(starts_within(&mut ev, Duration::from_millis(300)).await.0 >= 1, "the Catalogue's login didn't start it");
     }
 
     /// #182: Spotify out of reach, or a connection this computer blocks (a firewall or a VPN's kill switch at boot,
