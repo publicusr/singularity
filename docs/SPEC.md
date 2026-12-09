@@ -155,7 +155,8 @@ audio, and looks spectacular.
     like the app; audio to the system output through cpal, and to the AudioTap in-process. The light choice: at most
     320 kbps, never lossless. One that couldn't start is tried again every 10 s or at the next command; a login
     Spotify refused isn't (#182, Q217), until a new login (the code login) starts it again. It follows the Catalogue's
-    login: with none found it doesn't read the keyring on its own, and starts when the Catalogue logs in (#185).
+    login: with none found it doesn't read the keyring on its own, and starts when the Catalogue logs in (#185); a
+    logout stops it until the next login (#147).
   - Commands Soloist lacks (play-at-offset, queue removal, device quality) go through *ConnectRemote*.
 - **Catalogue** (ADR-0002): Home, search, library, entity pages, lyrics, library writes.
   - *PrivateCatalogue*: device-code login with Spotify's desktop client id, a librespot session (spotatui's maintained

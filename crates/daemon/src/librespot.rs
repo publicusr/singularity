@@ -112,14 +112,19 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
     let mut saved = None;
     // how many times in a row Spotify was out of reach while a saved state waited for it
     let mut unreachable = 0;
+    // logged out (#147): stopped, and the keyring isn't read until the next login, though it may still hold the old one
+    // for a moment
+    let mut logged_out = false;
     loop {
         // the Catalogue's login; until there is one, wait for the Catalogue to log in (the Hub sends `RestartEngine`
         // then, #175): never read on its own, so it can't play as a login the Catalogue shows logged out (#185)
-        let Some(creds) = crate::catalogue::saved_credentials(&engine.dirs) else {
+        let creds = if logged_out { None } else { crate::catalogue::saved_credentials(&engine.dirs) };
+        let Some(creds) = creds else {
             status(&ev, EngineStatus::NotConfigured { reason: "log in to Spotify first: librespot plays as your account".into() }).await;
             if !next_login(&mut cmds).await {
                 return;
             }
+            logged_out = false;
             continue;
         };
         status(&ev, EngineStatus::Starting).await;
@@ -129,6 +134,10 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
             unreachable += 1;
             match tokio::time::timeout(Duration::from_secs(10), cmds.recv()).await {
                 Ok(None) => return,
+                Ok(Some(Command::Logout)) => {
+                    (logged_out, saved) = (true, None);
+                    continue;
+                }
                 _ => continue,
             }
         }
@@ -150,6 +159,10 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                 // anything else (no network yet): try again in a while, or at the next command
                 match tokio::time::timeout(again, cmds.recv()).await {
                     Ok(None) => return,
+                    Ok(Some(Command::Logout)) => {
+                        logged_out = true;
+                        continue;
+                    }
                     _ => continue,
                 }
             }
@@ -176,6 +189,15 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                         if tokio::time::timeout(Duration::from_secs(5), &mut task).await.is_err() {
                             task.abort();
                         }
+                        break false;
+                    }
+                    // logged out (#147): it stops playing as the account that left, and waits for the next login
+                    Some(Command::Logout) => {
+                        let _ = spirc.shutdown();
+                        if tokio::time::timeout(Duration::from_secs(5), &mut task).await.is_err() {
+                            task.abort();
+                        }
+                        logged_out = true;
                         break false;
                     }
                     Some(cmd) => {
@@ -399,6 +421,21 @@ mod tests {
         assert_eq!(starts_within(&mut ev, Duration::from_millis(300)).await.0, 0, "librespot read the keyring on its own");
         cmds.send(Command::RestartEngine).await.unwrap();
         assert!(starts_within(&mut ev, Duration::from_millis(300)).await.0 >= 1, "the Catalogue's login didn't start it");
+    }
+
+    /// #147: a logout stops librespot, and it goes back to waiting for a login, though the keyring may still hold the
+    /// old one for a moment (the Catalogue clears it); the next login (`RestartEngine`) starts it again.
+    #[tokio::test]
+    async fn a_logout_stops_librespot_until_the_next_login() {
+        let (cmds, mut ev, _dir) = librespot(UNREACHABLE);
+        assert!(starts_within(&mut ev, Duration::from_millis(200)).await.0 >= 1);
+        cmds.send(Command::Logout).await.unwrap();
+        let (_, last) = starts_within(&mut ev, Duration::from_millis(100)).await;
+        assert!(matches!(last, Some(EngineStatus::NotConfigured { .. })), "{last:?}");
+        cmds.send(Command::Pause).await.unwrap();
+        assert_eq!(starts_within(&mut ev, Duration::from_millis(300)).await.0, 0, "started again after the logout");
+        cmds.send(Command::RestartEngine).await.unwrap();
+        assert!(starts_within(&mut ev, Duration::from_millis(300)).await.0 >= 1, "the next login didn't start it");
     }
 
     /// #182: Spotify out of reach, or a connection this computer blocks (a firewall or a VPN's kill switch at boot,

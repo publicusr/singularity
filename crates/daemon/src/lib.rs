@@ -1082,6 +1082,10 @@ async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()
             if let ClientMsg::Command(cmd @ (Command::Play { .. } | Command::TogglePlay | Command::PlayFrom { .. })) = &msg {
                 play_wants_login(&hub, cmd).await;
             }
+            // librespot plays as the Catalogue's login: a logout stops it too, until the next login (#147)
+            if matches!(msg, ClientMsg::Command(Command::Logout)) && hub.engine_kind == proto::EngineKind::Librespot {
+                to_player(&hub, Command::Logout).await;
+            }
             match msg {
                 ClientMsg::Command(Command::Spectrum { on }) => {
                     use std::sync::atomic::Ordering;
@@ -1725,6 +1729,23 @@ mod tests {
             let sent = tokio::time::timeout(std::time::Duration::from_millis(500), engine.recv()).await.ok().flatten();
             assert_eq!(sent, None, "{status:?}");
             assert_eq!(*hub.engine_status.lock().await, Some(status));
+        }
+    }
+
+    /// #147: a Client's logout reaches librespot too, which plays as the Catalogue's login; the other Engines aren't
+    /// sent it (Soloist and the Spotify app have their own logins).
+    #[tokio::test]
+    async fn a_logout_reaches_librespot_too() {
+        for (kind, reaches) in [(proto::EngineKind::Librespot, true), (proto::EngineKind::Soloist, false), (proto::EngineKind::SpotifyApp, false)] {
+            let (mut client, _hub, mut cat, mut engine) = waiting_for_a_login(kind).await;
+            proto::write_msg(&mut client, &ClientMsg::Command(Command::Logout)).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !matches!(cat.recv().await, Some(CatCmd::Logout)) {}
+            })
+            .await
+            .expect("the Catalogue wasn't sent the logout");
+            let sent = tokio::time::timeout(std::time::Duration::from_millis(300), engine.recv()).await.ok().flatten();
+            assert_eq!(sent, reaches.then_some(Command::Logout), "{kind:?}");
         }
     }
 
