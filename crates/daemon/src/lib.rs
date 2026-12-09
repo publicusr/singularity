@@ -143,6 +143,11 @@ pub struct FollowLogin {
     waiting: bool,
     /// the Catalogue's last status was `Ready`
     ready: bool,
+    /// the Catalogue has a login, logged in or not: `Ready`, or `Unavailable` with one ("couldn't reach Spotify", also
+    /// after Spotify refused librespot's, and "Spotify ended the session"). Not: `LoggedOut` (also `NoSavedLogin`),
+    /// `LoginPending`, or `Unavailable` because the saved login can't be read (`NO_SAVED_LOGIN`). `Connecting` doesn't
+    /// tell, and changes nothing
+    has_login: bool,
     /// librespot was sent a logout (#147): its next "no login" is the logout's, which the Catalogue's `Ready` may not
     /// have caught up with, and doesn't start it as the account that left. Gone at the Catalogue's next word that
     /// isn't `Ready` (its `LoggedOut`)
@@ -193,6 +198,12 @@ impl Hub {
     fn catalogue_said(&self, s: &proto::CatalogueStatus) -> bool {
         let mut f = self.follow_login();
         f.ready = matches!(s, proto::CatalogueStatus::Ready { .. });
+        f.has_login = match s {
+            proto::CatalogueStatus::Ready { .. } => true,
+            proto::CatalogueStatus::Unavailable { message } => message != proto::NO_SAVED_LOGIN,
+            proto::CatalogueStatus::LoggedOut | proto::CatalogueStatus::LoginPending { .. } => false,
+            proto::CatalogueStatus::Connecting => f.has_login,
+        };
         if !f.ready {
             f.logging_out = false;
         }
@@ -204,11 +215,12 @@ impl Hub {
         self.follow_login().logging_out = true;
     }
 
-    /// What the Engine is sent for `cmd`. librespot reads the saved login only while the Catalogue is logged in
-    /// (#185): a restart from anywhere (Ctrl+K, the Hub's) while it isn't stops librespot to wait for the Catalogue's
-    /// login instead, as a logout does; the Catalogue's `Ready` starts it then.
+    /// What the Engine is sent for `cmd`. librespot reads the saved login only while the Catalogue has one (#185): a
+    /// restart from anywhere (Ctrl+K, the Hub's) while it has none stops librespot to wait for the Catalogue's login
+    /// instead, as a logout does; the Catalogue's `Ready` starts it then. With one, even out of reach of Spotify or
+    /// after Spotify refused librespot's, the restart goes as it is (Q223).
     fn for_the_engine(&self, cmd: Command) -> Command {
-        if self.engine_kind == proto::EngineKind::Librespot && cmd == Command::RestartEngine && !self.follow_login().ready {
+        if self.engine_kind == proto::EngineKind::Librespot && cmd == Command::RestartEngine && !self.follow_login().has_login {
             return Command::Logout;
         }
         cmd
@@ -598,6 +610,9 @@ async fn run_engine(engine: Box<dyn Engine>, hub: Arc<Hub>, mut commands: mpsc::
             if began.elapsed() >= TASK_HEALTHY {
                 backoff = TASK_BACKOFF_MIN;
             }
+            // (it no longer waits for a login: the one started again says "no login" afresh, and is started then if the
+            // Catalogue is logged in, #185; a `Ready` while it's down mustn't restart a player that isn't there)
+            hub.follow_login().waiting = false;
             let message = "the player stopped; the Daemon is starting it again".to_string();
             *hub.engine_status.lock().await = Some(proto::EngineStatus::Failed { message: message.clone() });
             let _ = hub.events.send(Event::Engine(proto::EngineStatus::Failed { message }));
@@ -1850,11 +1865,12 @@ mod tests {
         }
     }
 
-    /// #185 (review): a restart from anywhere (Ctrl+K, the Hub's) while the Catalogue isn't logged in doesn't have
-    /// librespot read the keyring: it stops it to wait for the Catalogue's login (as a logout does). While it's logged in
-    /// (a login Spotify refused librespot, Q223), the restart goes as it is.
+    /// #185 (review): a restart from anywhere (Ctrl+K, the Hub's) while the Catalogue has no login doesn't have librespot
+    /// read the keyring: it stops it to wait for the Catalogue's login (as a logout does). While it has one, logged in
+    /// or out of reach of Spotify (also after Spotify refused librespot's login, Q223, or ended the session), the
+    /// restart goes as it is.
     #[tokio::test]
-    async fn a_restart_while_the_catalogue_is_not_logged_in_waits_for_its_login() {
+    async fn a_restart_waits_for_a_login_only_when_the_catalogue_has_none() {
         let mut hub = Arc::into_inner(test_hub()).expect("one owner");
         let (commands, to_engine) = mpsc::channel(16);
         hub.commands = commands.clone();
@@ -1865,18 +1881,104 @@ mod tests {
         let mut events = hub.events.subscribe();
         let (seen, mut engine) = mpsc::channel(16);
         tokio::spawn(run_engine(Box::new(Says(proto::EngineStatus::Starting, seen)), hub.clone(), to_engine));
-        for (status, sent) in [(proto::CatalogueStatus::LoggedOut, Command::Logout), (proto::CatalogueStatus::Unavailable { message: "couldn't reach Spotify".into() }, Command::Logout), (ready_status(), Command::RestartEngine)] {
-            tx.send(CatEvent::Status(status.clone())).await.unwrap();
-            assert_eq!(next_catalogue(&mut events).await, status);
+        let unavailable = |message: &str| CatEvent::Status(proto::CatalogueStatus::Unavailable { message: message.into() });
+        let cases = [
+            // no login: waits
+            (CatEvent::Status(proto::CatalogueStatus::LoggedOut), Command::Logout),
+            (CatEvent::NoSavedLogin, Command::Logout),
+            (CatEvent::Status(proto::CatalogueStatus::LoginPending { url: "https://example.invalid".into(), code: "ABCD".into() }), Command::Logout),
+            (unavailable(proto::NO_SAVED_LOGIN), Command::Logout),
+            // a login: restarts
+            (CatEvent::Status(ready_status()), Command::RestartEngine),
+            (unavailable("couldn't reach Spotify: Permission denied { Login failed with reason: Bad credentials }"), Command::RestartEngine),
+            (unavailable("Spotify ended the session; logging in again"), Command::RestartEngine),
+            // `Connecting` doesn't tell: it keeps what was known
+            (CatEvent::Status(proto::CatalogueStatus::Connecting), Command::RestartEngine),
+            (CatEvent::Status(proto::CatalogueStatus::LoggedOut), Command::Logout),
+            (CatEvent::Status(proto::CatalogueStatus::Connecting), Command::Logout),
+        ];
+        for (said, sent) in cases {
+            let label = format!("{said:?}");
+            tx.send(said).await.unwrap();
+            next_catalogue(&mut events).await;
             commands.send(Command::RestartEngine).await.unwrap();
             let got = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
-            assert_eq!(got, Some(sent), "{status:?}");
+            assert_eq!(got, Some(sent), "{label}");
         }
     }
 
-    /// librespot as it runs in the Daemon, in `dir` (its saved login, the stand-in keyring), with a receiver that can't
-    /// reach Spotify (no real session, no sound): it says `Starting` each time it found a login.
-    struct ScratchLibrespot(tempfile::TempDir);
+    /// Spotify refuses librespot's login: its receiver can't start (no real session, no sound).
+    const REFUSED: librespot::Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::permission_denied("Login failed with reason: Bad credentials").into()) });
+
+    /// #182 (Q223), kept by #185: after Spotify refused librespot's saved login, the Catalogue says "couldn't reach
+    /// Spotify" with that login; Ctrl+K ("Restart the player") still has librespot try it once more.
+    #[tokio::test]
+    async fn restart_the_player_still_retries_a_refused_login() {
+        crate::catalogue::no_real_login();
+        let dir = tempfile::tempdir().unwrap();
+        librespot::tests::save_login(dir.path());
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (commands, to_engine) = mpsc::channel(16);
+        hub.commands = commands;
+        hub.engine_kind = proto::EngineKind::Librespot;
+        let hub = Arc::new(hub);
+        let mut events = hub.events.subscribe();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, hub.clone()));
+        tokio::spawn(run_engine(Box::new(ScratchLibrespot(dir, REFUSED)), hub.clone(), to_engine));
+        assert!(starting_within(&mut events, std::time::Duration::from_secs(2)).await, "it didn't try the saved login");
+        tx.send(CatEvent::Status(proto::CatalogueStatus::Unavailable { message: "couldn't reach Spotify: Permission denied { Login failed with reason: Bad credentials }".into() })).await.unwrap();
+        assert!(!starting_within(&mut events, std::time::Duration::from_millis(300)).await, "it tried a refused login again on its own");
+        to_player(&hub, Command::RestartEngine).await;
+        assert!(starting_within(&mut events, std::time::Duration::from_secs(2)).await, "Ctrl+K didn't try it again");
+    }
+
+    /// An Engine that says it waits for a login and then ends (a panic, say); started again, it's `Says`.
+    struct DiesWaiting(mpsc::Sender<Command>);
+
+    impl Engine for DiesWaiting {
+        fn spawn(self: Box<Self>) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>) {
+            let (ev_tx, ev_rx) = mpsc::channel(4);
+            let (cmd_tx, _) = mpsc::channel(4);
+            tokio::spawn(async move {
+                let _ = ev_tx.send(EngineEvent::Status(proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() })).await;
+            });
+            (cmd_tx, ev_rx)
+        }
+
+        fn respawn(&self) -> Option<Box<dyn Engine>> {
+            Some(Box::new(Says(proto::EngineStatus::NotConfigured { reason: "log in to Spotify first".into() }, self.0.clone())))
+        }
+    }
+
+    /// #185 (review): a librespot that ended while waiting for a login, the Catalogue logging in while it's down, is
+    /// started when it's back and says it has no login.
+    #[tokio::test]
+    async fn librespot_started_again_after_it_ended_starts_with_the_catalogue_s_login() {
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (commands, to_engine) = mpsc::channel(16);
+        hub.commands = commands;
+        hub.engine_kind = proto::EngineKind::Librespot;
+        let hub = Arc::new(hub);
+        let mut events = hub.events.subscribe();
+        let (seen, mut engine) = mpsc::channel(16);
+        tokio::spawn(run_engine(Box::new(DiesWaiting(seen)), hub.clone(), to_engine));
+        // down: the Hub says it's starting it again
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !matches!(events.recv().await, Ok(Event::Engine(proto::EngineStatus::Failed { .. }))) {}
+        })
+        .await
+        .expect("the Engine never ended");
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, hub.clone()));
+        tx.send(CatEvent::Status(ready_status())).await.unwrap();
+        let sent = tokio::time::timeout(TASK_BACKOFF_MIN + std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
+        assert_eq!(sent, Some(Command::RestartEngine));
+    }
+
+    /// librespot as it runs in the Daemon, in `dir` (its saved login, the stand-in keyring), its receiver starting as
+    /// the `Starter` says (no real session, no sound): it says `Starting` each time it found a login.
+    struct ScratchLibrespot(tempfile::TempDir, librespot::Starter);
 
     impl Engine for ScratchLibrespot {
         fn kind(&self) -> proto::EngineKind {
@@ -1890,7 +1992,7 @@ mod tests {
             let (ev_tx, ev_rx) = mpsc::channel(16);
             tokio::spawn(async move {
                 let _dir = self.0;
-                librespot::run_with(engine, cmd_rx, ev_tx, librespot::tests::UNREACHABLE, std::time::Duration::from_secs(60)).await
+                librespot::run_with(engine, cmd_rx, ev_tx, self.1, std::time::Duration::from_secs(60)).await
             });
             (cmd_tx, ev_rx)
         }
@@ -1925,7 +2027,7 @@ mod tests {
         let mut events = hub.events.subscribe();
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(run_catalogue(rx, hub.clone()));
-        tokio::spawn(run_engine(Box::new(ScratchLibrespot(dir)), hub.clone(), to_engine));
+        tokio::spawn(run_engine(Box::new(ScratchLibrespot(dir, librespot::tests::UNREACHABLE)), hub.clone(), to_engine));
         tx.send(CatEvent::NoSavedLogin).await.unwrap();
         assert!(!starting_within(&mut events, std::time::Duration::from_millis(200)).await, "started with no login");
         // the keyring opens
