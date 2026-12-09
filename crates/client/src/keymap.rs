@@ -69,7 +69,8 @@ impl Chord {
             _ => {
                 let mut cs = key.chars();
                 let c = cs.next()?;
-                if cs.next().is_some() {
+                // (Ctrl+Shift+z would be read as Ctrl+z, a different key: not one that can be bound, #147)
+                if cs.next().is_some() || mods.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) {
                     return None;
                 }
                 // Shift+l is L
@@ -349,5 +350,19 @@ mod tests {
         assert_eq!(m.label(Action::Next), "n", "an unreadable key is reported and the old one stays");
         let bad = Keymap::from_keys(&Keys { preset: "emacs".into(), ..Default::default() });
         assert!(bad.problems[0].contains("emacs") && bad.label(Action::Like) == "l");
+    }
+
+    /// #147: the keymap reads Ctrl+Shift+letter as Ctrl+letter, so a binding to it is reported, not quietly bound to
+    /// the key without Shift.
+    #[test]
+    fn ctrl_shift_letter_is_reported_not_bound_as_ctrl_letter() {
+        let mut k = Keys::default();
+        k.bindings.insert("shuffle".into(), OneOrMany::One("Ctrl+Shift+Z".into()));
+        let m = Keymap::from_keys(&k);
+        assert_eq!(m.problems, vec!["keys.toml: can't read the key \"Ctrl+Shift+Z\" (for shuffle)".to_string()]);
+        assert_eq!(m.label(Action::Shuffle), "s", "shuffle keeps its key");
+        assert_eq!(m.action(ev(KeyCode::Char('z'), KeyModifiers::CONTROL)), Some(Action::UndoLayout), "Ctrl+Z still undoes");
+        // Shift with Alt, or Ctrl with a key that isn't a character, still reads
+        assert!(Chord::parse("Alt+Shift+l").is_some() && Chord::parse("Ctrl+Shift+Right").is_some());
     }
 }
