@@ -14,17 +14,25 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::tap::StreamOf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Interleaved stereo float samples and their sample rate, from the real-time thread.
 pub type Sink = Box<dyn FnMut(&[f32], f64) + Send>;
 
+/// When the IO callback last ran, and last brought sound: nanoseconds after the tap was made, plus one (0: never).
+#[derive(Default)]
+struct Stamps {
+    call: AtomicU64,
+    sound: AtomicU64,
+}
+
 struct Ctx {
     sink: Sink,
     rate: f64,
-    heard: Arc<AtomicBool>,
+    made: Instant,
+    stamps: Arc<Stamps>,
 }
 
 /// A running tap; stopped and torn down when dropped.
@@ -33,7 +41,9 @@ pub struct ProcessTap {
     aggregate: AudioObjectID,
     proc_id: AudioDeviceIOProcID,
     _ctx: Box<Ctx>,
-    heard: Arc<AtomicBool>,
+    made: Instant,
+    rate: f64,
+    stamps: Arc<Stamps>,
 }
 
 // (the ids are plain numbers; the context is only touched by Core Audio's thread until drop)
@@ -42,7 +52,34 @@ unsafe impl Send for ProcessTap {}
 impl ProcessTap {
     /// Has anything but silence come through? (Silence for long while the app plays: no permission.)
     pub fn heard(&self) -> bool {
-        self.heard.load(Ordering::Relaxed)
+        self.last_sound().is_some()
+    }
+
+    /// When the IO callback last ran.
+    pub fn last_call(&self) -> Option<Instant> {
+        self.at(&self.stamps.call)
+    }
+
+    /// When the IO callback last brought anything but silence.
+    pub fn last_sound(&self) -> Option<Instant> {
+        self.at(&self.stamps.sound)
+    }
+
+    fn at(&self, stamp: &AtomicU64) -> Option<Instant> {
+        match stamp.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(self.made + Duration::from_nanos(n - 1)),
+        }
+    }
+
+    /// The sample rate the tap delivers at now (None: the tap is gone); it was [`Self::rate`] when made.
+    pub fn rate_now(&self) -> Option<f64> {
+        get::<AudioStreamBasicDescription>(self.tap, kAudioTapPropertyFormat).map(|f| f.mSampleRate)
+    }
+
+    /// The sample rate when it was made.
+    pub fn rate(&self) -> f64 {
+        self.rate
     }
 
     /// Tap the processes with these process objects (see [`objects_of`]).
@@ -85,8 +122,9 @@ impl ProcessTap {
                 AudioHardwareDestroyProcessTap(tap);
                 return Err(e);
             }
-            let heard = Arc::new(AtomicBool::new(false));
-            let mut ctx = Box::new(Ctx { sink, rate: format.mSampleRate, heard: heard.clone() });
+            let stamps = Arc::new(Stamps::default());
+            let made = Instant::now();
+            let mut ctx = Box::new(Ctx { sink, rate: format.mSampleRate, made, stamps: stamps.clone() });
             let mut proc_id: AudioDeviceIOProcID = None;
             let started = check(AudioDeviceCreateIOProcID(aggregate, Some(io_proc), (&mut *ctx as *mut Ctx).cast(), NonNull::from(&mut proc_id)), "add the IO callback")
                 .and_then(|_| check(AudioDeviceStart(aggregate, proc_id), "start the aggregate device"));
@@ -98,7 +136,7 @@ impl ProcessTap {
                 AudioHardwareDestroyProcessTap(tap);
                 return Err(e);
             }
-            Ok(ProcessTap { tap, aggregate, proc_id, _ctx: ctx, heard })
+            Ok(ProcessTap { tap, aggregate, proc_id, _ctx: ctx, made, rate: format.mSampleRate, stamps })
         }
     }
 }
@@ -119,6 +157,8 @@ unsafe extern "C-unwind" fn io_proc(_: AudioObjectID, _: NonNull<AudioTimeStamp>
     // SAFETY: `data` is the boxed Ctx registered with this callback; Core Audio's buffers are valid for the call
     unsafe {
         let ctx = &mut *(data as *mut Ctx);
+        let now = ctx.made.elapsed().as_nanos() as u64 + 1;
+        ctx.stamps.call.store(now, Ordering::Relaxed);
         let list = input.as_ref();
         if list.mNumberBuffers == 0 {
             return 0;
@@ -128,8 +168,8 @@ unsafe extern "C-unwind" fn io_proc(_: AudioObjectID, _: NonNull<AudioTimeStamp>
             return 0;
         }
         let samples = std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4);
-        if !ctx.heard.load(Ordering::Relaxed) && samples.iter().any(|s| s.abs() > 1e-4) {
-            ctx.heard.store(true, Ordering::Relaxed);
+        if samples.iter().any(|s| s.abs() > 1e-4) {
+            ctx.stamps.sound.store(now, Ordering::Relaxed);
         }
         // a panic must not unwind into Core Audio's thread: drop this buffer instead
         let rate = ctx.rate;
@@ -184,6 +224,12 @@ pub fn objects_of(pids: &[i32]) -> Vec<AudioObjectID> {
     }
 }
 
+/// Is one of these audio process objects playing out now? (Core Audio's own view: true while the Engine's audio
+/// runs, whatever the Daemon was told about playback.)
+pub fn sounding(objects: &[AudioObjectID]) -> bool {
+    objects.iter().any(|o| get::<u32>(*o, kAudioProcessPropertyIsRunningOutput).is_some_and(|r| r != 0))
+}
+
 /// Is a process of this name one of the Engine's? The Spotify app's ("Spotify", "Spotify Helper (…)": which of them
 /// plays isn't fixed, so all are tapped), or Soloist's.
 fn is_engine(of: StreamOf, name: &str) -> bool {
@@ -215,69 +261,178 @@ fn engine_name(of: StreamOf) -> &'static str {
     }
 }
 
-/// While the AudioTap wants samples and the Engine's process runs, keep a tap on it feeding `feed` (resampled to
-/// 44.1 kHz); follow the process if it restarts. If macOS hands over only silence while it plays, say once where the
-/// permission is.
-pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Feed>) {
-    use std::time::Instant;
-    let mut tap: Option<(ProcessTap, Vec<i32>, Instant)> = None;
-    let mut warned = false;
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if !feed.wanted() {
-            tap = None;
-            continue;
+/// How long after the Engine stops playing out the tap is closed (#187: an open tap keeps the Mac awake). Long enough
+/// for a pause or the gap between two songs not to make it again.
+const QUIET_CLOSE: Duration = Duration::from_secs(5);
+/// A tap whose IO callback hasn't run this long while the Engine plays out is dead (its device went away: sleep and
+/// wake, another output, Q243).
+const STALLED: Duration = Duration::from_secs(2);
+/// How long a tap that hears only silence while the Engine plays out is kept before it's made again: a tap gone deaf
+/// (Q243), or the permission given since (it takes on a new tap without a restart).
+const RETAP: Duration = Duration::from_secs(10);
+/// How long the Engine plays out with nothing ever heard before the permission popup (Q197): longer than a silent
+/// intro.
+const WARN_AFTER: Duration = Duration::from_secs(15);
+
+/// What `manage` sees each second.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// the AudioTap wants samples (someone listens)
+    wanted: bool,
+    /// the Engine's processes, and their audio process objects
+    pids: Vec<i32>,
+    objects: Vec<AudioObjectID>,
+    /// one of them plays out ([`sounding`])
+    sounding: bool,
+}
+
+/// The open tap, as far as deciding goes.
+#[derive(Clone, Debug)]
+struct Tapped {
+    pids: Vec<i32>,
+    objects: Vec<AudioObjectID>,
+    /// its rate when made, and now (None: gone)
+    rate: f64,
+    rate_now: Option<f64>,
+    opened: Instant,
+    last_call: Option<Instant>,
+    last_sound: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keep,
+    Open,
+    Close(&'static str),
+    /// close it and make a new one, saying why
+    Reopen(&'static str),
+}
+
+/// What to do with the tap now. `quiet_since`: when the Engine last stopped playing out (None: it plays).
+fn step(now: Instant, seen: &Seen, tap: Option<&Tapped>, quiet_since: Option<Instant>) -> Step {
+    let Some(t) = tap else {
+        let open = seen.wanted && seen.sounding && !seen.objects.is_empty();
+        return if open { Step::Open } else { Step::Keep };
+    };
+    if !seen.wanted {
+        return Step::Close("nobody listens");
+    }
+    if seen.pids.is_empty() {
+        return Step::Close("the Engine isn't running");
+    }
+    if !seen.sounding {
+        return match quiet_since {
+            Some(q) if now.saturating_duration_since(q) >= QUIET_CLOSE => Step::Close("the Engine stopped playing"),
+            _ => Step::Keep,
+        };
+    }
+    if t.pids != seen.pids || t.objects != seen.objects {
+        return Step::Reopen("the Engine's processes changed");
+    }
+    if t.rate_now.is_none_or(|r| (r - t.rate).abs() > 1.0) {
+        return Step::Reopen("its format changed");
+    }
+    let since = |at: Option<Instant>| now.saturating_duration_since(at.unwrap_or(t.opened));
+    if since(t.last_call) >= STALLED {
+        return Step::Reopen("it stopped delivering");
+    }
+    if since(t.last_sound) >= RETAP {
+        return Step::Reopen("it hears only silence");
+    }
+    Step::Keep
+}
+
+/// When to say the audio permission is missing (Q197): once per Daemon start, after the Engine has played out for
+/// [`WARN_AFTER`] with only silence heard, and never once anything was heard.
+#[derive(Default)]
+struct Warning {
+    heard: bool,
+    silent: Duration,
+    asked: bool,
+}
+
+impl Warning {
+    /// Another second went by: was the Engine playing out, did the tap hear anything? True: ask now.
+    fn second(&mut self, sounding: bool, heard: bool) -> bool {
+        self.heard |= heard;
+        if self.heard || self.asked || !sounding {
+            return false;
         }
-        let pids = pids_of(of);
-        if pids.is_empty() {
-            tap = None;
-            continue;
-        }
-        if tap.as_ref().map(|t| &t.1) != Some(&pids) {
-            let objects = objects_of(&pids);
-            if objects.is_empty() {
-                // it runs but hasn't opened audio yet
-                tap = None;
-                continue;
-            }
-            let f = feed.clone();
-            let mut resampler = crate::tap::Resampler::default();
-            let mut out = Vec::with_capacity(4096);
-            let sink: Sink = Box::new(move |samples, rate| {
-                out.clear();
-                resampler.push(samples, rate, &mut out);
-                if f.wanted() {
-                    f.push(out.clone());
-                }
-            });
-            tap = match ProcessTap::start(&objects, sink) {
-                Ok(t) => {
-                    tracing::info!("audio tap on {} ({} processes)", engine_name(of), pids.len());
-                    Some((t, pids, Instant::now()))
-                }
-                Err(e) => {
-                    tracing::warn!("audio tap on {}: {e}", engine_name(of));
-                    None
-                }
-            };
-        }
-        let playing = hub.playback().status == singularity_proto::PlayStatus::Playing;
-        let silent_for = tap.as_ref().filter(|(t, ..)| playing && !t.heard()).map(|(.., since)| since.elapsed());
-        if silent_for.is_some_and(|d| d > Duration::from_secs(6)) && !warned {
-            // once per Daemon start: the Clients open a popup that opens System Settings (Q197)
-            warned = true;
-            tracing::warn!("{}", no_permission(of));
-            let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: engine_name(of).into() });
-        }
-        // still nothing: make the tap again now and then, so the permission, once given, takes without a restart
-        if silent_for.is_some_and(|d| d > RETAP) {
-            tap = None;
-        }
+        self.silent += Duration::from_secs(1);
+        self.asked = self.silent >= WARN_AFTER;
+        self.asked
     }
 }
 
-/// How long a tap that hears nothing while the Engine plays is kept before it's made again.
-const RETAP: Duration = Duration::from_secs(10);
+/// While the AudioTap wants samples and the Engine plays out, keep a tap on it feeding `feed` (resampled to 44.1 kHz):
+/// closed a few seconds after the Engine stops (#187), made again if the Engine restarts or the tap goes dead or deaf
+/// (Q243). If macOS hands over only silence while it plays, say once where the permission is.
+pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Feed>) {
+    let mut open: Option<(ProcessTap, Vec<i32>, Vec<AudioObjectID>)> = None;
+    let mut quiet_since = None;
+    let mut warning = Warning::default();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = Instant::now();
+        let wanted = feed.wanted();
+        let pids = if wanted { pids_of(of) } else { vec![] };
+        let objects = if pids.is_empty() { vec![] } else { objects_of(&pids) };
+        let seen = Seen { wanted, sounding: sounding(&objects), pids, objects };
+        if seen.sounding {
+            quiet_since = None;
+        } else {
+            quiet_since.get_or_insert(now);
+        }
+        let tapped = open.as_ref().map(|(t, pids, objects)| Tapped {
+            pids: pids.clone(),
+            objects: objects.clone(),
+            rate: t.rate(),
+            rate_now: t.rate_now(),
+            opened: t.made,
+            last_call: t.last_call(),
+            last_sound: t.last_sound(),
+        });
+        let what = step(now, &seen, tapped.as_ref(), quiet_since);
+        match what {
+            Step::Keep => {}
+            Step::Close(why) => {
+                tracing::info!("audio tap on {} closed: {why}", engine_name(of));
+                open = None;
+            }
+            Step::Open | Step::Reopen(_) => {
+                if let Step::Reopen(why) = what {
+                    tracing::info!("audio tap on {}: made again, {why}", engine_name(of));
+                }
+                // the old one first: its private aggregate device has the same name, and a second can't be made
+                // while it exists (Core Audio's 'nope')
+                open = None;
+                let f = feed.clone();
+                let mut resampler = crate::tap::Resampler::default();
+                let mut out = Vec::with_capacity(4096);
+                let sink: Sink = Box::new(move |samples, rate| {
+                    out.clear();
+                    resampler.push(samples, rate, &mut out);
+                    if f.wanted() {
+                        f.push(out.clone());
+                    }
+                });
+                match ProcessTap::start(&seen.objects, sink) {
+                    Ok(t) => {
+                        tracing::info!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        open = Some((t, seen.pids.clone(), seen.objects.clone()));
+                    }
+                    Err(e) => tracing::warn!("audio tap on {}: {e}", engine_name(of)),
+                }
+            }
+        }
+        let heard = open.as_ref().is_some_and(|(t, ..)| t.heard());
+        if warning.second(seen.sounding && open.is_some(), heard) {
+            // once per Daemon start: the Clients open a popup that opens System Settings (Q197)
+            tracing::warn!("{}", no_permission(of));
+            let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: engine_name(of).into() });
+        }
+    }
+}
 
 /// What to do when the tap gets only silence: macOS gives the permission to the app Singularity runs in.
 pub fn no_permission(of: StreamOf) -> String {
@@ -287,6 +442,90 @@ pub fn no_permission(of: StreamOf) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const S: Duration = Duration::from_secs(1);
+
+    /// The Engine with one process (pid 7, audio object 70), listened to and playing.
+    fn seen() -> Seen {
+        Seen { wanted: true, pids: vec![7], objects: vec![70], sounding: true }
+    }
+
+    /// A tap made at `opened` on that process, at 48 kHz, delivering sound until `last`.
+    fn tapped(opened: Instant, last: Instant) -> Tapped {
+        Tapped { pids: vec![7], objects: vec![70], rate: 48000.0, rate_now: Some(48000.0), opened, last_call: Some(last), last_sound: Some(last) }
+    }
+
+    /// #187: the tap is made while the Engine plays out and closed a few seconds after it stops, so the Mac can sleep.
+    #[test]
+    fn the_tap_follows_the_engine_playing() {
+        let t0 = Instant::now();
+        assert_eq!(step(t0, &seen(), None, None), Step::Open);
+        let tap = tapped(t0, t0 + 20 * S);
+        let quiet = Seen { sounding: false, ..seen() };
+        // paused: kept a little (a pause, the gap between songs)...
+        assert_eq!(step(t0 + 21 * S, &quiet, Some(&tap), Some(t0 + 20 * S)), Step::Keep);
+        // ...then closed
+        assert!(matches!(step(t0 + 20 * S + QUIET_CLOSE, &quiet, Some(&tap), Some(t0 + 20 * S)), Step::Close(_)));
+        // nothing is made while nothing plays, or before the Engine has opened audio
+        assert_eq!(step(t0, &quiet, None, Some(t0)), Step::Keep);
+        assert_eq!(step(t0, &Seen { objects: vec![], ..seen() }, None, None), Step::Keep);
+        // nobody listening, or the Engine gone: closed at once
+        assert!(matches!(step(t0 + 21 * S, &Seen { wanted: false, ..seen() }, Some(&tap), None), Step::Close(_)));
+        assert!(matches!(step(t0 + 21 * S, &Seen { pids: vec![], objects: vec![], ..seen() }, Some(&tap), None), Step::Close(_)));
+    }
+
+    /// Q243: a tap that stops delivering, or delivers only silence while the Engine plays out (after sleep and wake),
+    /// is made again instead of leaving the audio Widgets still.
+    #[test]
+    fn a_tap_that_goes_dead_while_the_engine_plays_is_made_again() {
+        let t0 = Instant::now();
+        let healthy = tapped(t0, t0 + 30 * S);
+        assert_eq!(step(t0 + 30 * S + S / 2, &seen(), Some(&healthy), None), Step::Keep);
+        // the IO callback stopped
+        let stalled = Tapped { last_call: Some(t0 + 30 * S), last_sound: Some(t0 + 30 * S), ..healthy.clone() };
+        assert!(matches!(step(t0 + 30 * S + STALLED, &seen(), Some(&stalled), None), Step::Reopen(_)));
+        // it runs, but only silence comes through
+        let silent = Tapped { last_call: Some(t0 + 60 * S), last_sound: Some(t0 + 30 * S), ..healthy.clone() };
+        assert_eq!(step(t0 + 30 * S + RETAP - S, &seen(), Some(&silent), None), Step::Keep, "a quiet passage is no reason");
+        assert!(matches!(step(t0 + 30 * S + RETAP, &seen(), Some(&silent), None), Step::Reopen(_)));
+        // a tap that never heard anything counts from when it was made
+        let never = Tapped { last_call: Some(t0 + 60 * S), last_sound: None, ..healthy.clone() };
+        assert!(matches!(step(t0 + RETAP, &seen(), Some(&never), None), Step::Reopen(_)));
+        // the output's format changed (another device), or the tap is gone
+        let moved = Tapped { rate_now: Some(44100.0), ..healthy.clone() };
+        assert!(matches!(step(t0 + 30 * S, &seen(), Some(&moved), None), Step::Reopen(_)));
+        let gone = Tapped { rate_now: None, ..healthy.clone() };
+        assert!(matches!(step(t0 + 30 * S, &seen(), Some(&gone), None), Step::Reopen(_)));
+    }
+
+    /// Q243: Spotify or Soloist restarted (a new pid), or a process opened audio after the tap was made.
+    #[test]
+    fn new_engine_processes_are_tapped_again() {
+        let t0 = Instant::now();
+        let tap = tapped(t0, t0 + 5 * S);
+        assert!(matches!(step(t0 + 5 * S, &Seen { pids: vec![8], objects: vec![80], ..seen() }, Some(&tap), None), Step::Reopen(_)));
+        assert!(matches!(step(t0 + 5 * S, &Seen { pids: vec![7], objects: vec![70, 71], ..seen() }, Some(&tap), None), Step::Reopen(_)));
+    }
+
+    /// Q197: the permission popup comes only after the Engine has played out a while with nothing heard, never for a
+    /// silent intro once something was heard, and once.
+    #[test]
+    fn the_permission_warning_waits_for_long_silence() {
+        let mut w = Warning::default();
+        // a silent intro of 12 s at the first play: no popup
+        assert!(!(0..12).any(|_| w.second(true, false)));
+        // the music starts: heard, and never asked after that
+        assert!(!w.second(true, true));
+        assert!(!(0..60).any(|_| w.second(true, false)));
+        // no permission: only silence while it plays, asked once
+        let mut w = Warning::default();
+        let asked: Vec<bool> = (0..40).map(|_| w.second(true, false)).collect();
+        assert_eq!(asked.iter().filter(|a| **a).count(), 1);
+        assert_eq!(asked.iter().position(|a| *a), Some(WARN_AFTER.as_secs() as usize - 1));
+        // seconds while nothing plays out don't count
+        let mut w = Warning::default();
+        assert!(!(0..60).any(|_| w.second(false, false)));
+    }
 
     /// Q191: the tap finds Soloist's process as well as the Spotify app's, and never another's.
     #[test]
