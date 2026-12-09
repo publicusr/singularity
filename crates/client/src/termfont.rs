@@ -286,8 +286,9 @@ fn face(db: &fontdb::Database, id: fontdb::ID) -> Option<Face> {
     db.with_face_data(id, |data, index| Face { data: data.to_vec(), index })
 }
 
-/// The system's fonts as fontdb finds them: a scan that parses every font file (seconds when the files aren't in
-/// memory), done at most once and shared by `find` and `with_char`.
+/// The system's fonts, scanned at most once for [`find`] and [`with_char`] when fontconfig can't answer: every face in
+/// the system's font folders is opened and read (thousands on a Linux desktop). A few hundred ms when the files are in
+/// memory; seconds when they aren't, which is why nothing that draws waits for it (`bigtext::ready`).
 fn system_fonts() -> &'static fontdb::Database {
     static DB: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
     DB.get_or_init(|| {
@@ -328,6 +329,7 @@ pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
             }
         }
     }
+    // (the scan `find` made, if it needed one: no second one)
     let db = system_fonts();
     let mut faces: Vec<&fontdb::FaceInfo> = db.faces().collect();
     faces.sort_by_key(|f| (!f.monospaced, f.style != fontdb::Style::Normal, f.weight.0.abs_diff(400)));
