@@ -1372,3 +1372,9 @@ flowchart LR
   extra keyring look only when a Client connects), Q223 yes (#184's three calls kept), Q224 yes (a Card's menu used in
   Search keeps the search), Q225 yes (quitting keeps nothing), Q226 yes (at most two searches with Spotify at once).
   #184 and #186 merged.
+  2026-12-09 (PC, before an overnight session): owner answered Q240 yes (v1.0 ships without the #183 suggestion
+  probe; the probe comes after v1.0), Q241 yes (#174, native Soloist on the Mac with the VM gone, goes into v1 once
+  reviewed; the Mac live checks happen with the owner before the tag), Q242 yes (overnight, reviewed PRs merge into v1
+  and the PC build is reinstalled; main and the v1.0 tag wait for the owner), Q243 (owner's two rare bugs: a 10-15 s
+  start after quitting with q and starting again, on Linux; audio Widgets still while sound played, probably on
+  macOS), Q244 (the idle redraw fix #187 mentions is probably only on the Air; a Mac session coordinates overnight).
