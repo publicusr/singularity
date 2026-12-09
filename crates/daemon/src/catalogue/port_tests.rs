@@ -522,22 +522,131 @@ async fn a_stream_of_searches_lets_queued_work_through() {
     assert_eq!(order, ["s1", "s2", "s3", "qA", "s4", "qB"]);
 }
 
-/// #176: typing on while a search is with Spotify sends a search at each pause. Those the user has typed past are
-/// never made: once the search out comes back, only the newest goes, and nothing runs ahead of it.
+/// The words of the next `n` search answers, in the order they come.
+async fn answers(ev: &mut mpsc::Receiver<CatEvent>, n: usize) -> Vec<String> {
+    let mut got = vec![];
+    while got.len() < n {
+        got.push(next(ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await);
+    }
+    got
+}
+
+/// #176, #181 (Q211): typing on while a search is with Spotify sends a search at each pause. The newest goes out at
+/// once, beside the one with Spotify (it used to wait for that answer); those the user typed past meanwhile are never
+/// made. Both answers come back, the older one too (the Client keeps it by its words).
 #[tokio::test]
-async fn searches_typed_past_while_one_is_with_spotify_are_never_made() {
-    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(100));
+async fn the_newest_search_goes_out_beside_the_one_with_spotify() {
+    let latency = Duration::from_millis(400);
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(move |_| latency);
     let (_dir, tx, mut ev) = catalogue(&f);
     tx.send(CatCmd::Search("red".into())).await.unwrap();
     until_asked(&f, "searchDesktop", 1).await;
+    let typed = std::time::Instant::now();
     for q in ["red hot", "red hot chili", "red hot chili peppers"] {
         tx.send(CatCmd::Search(q.into())).await.unwrap();
     }
-    for want in ["red", "red hot chili peppers"] {
-        assert_eq!(next(&mut ev, |e| if let CatEvent::Search(r) = e { Some(r.query) } else { None }).await, want);
-    }
+    until_asked(&f, "searchDesktop", 2).await;
+    assert!(typed.elapsed() < latency / 2, "the newest search waited {:?} for the one with Spotify", typed.elapsed());
+    let mut got = answers(&mut ev, 2).await;
+    let answered = typed.elapsed();
+    got.sort();
+    assert_eq!(got, ["red", "red hot chili peppers"]);
+    assert!(answered < latency * 3 / 2, "the newest search was answered {answered:?} after it was typed");
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"]);
+    assert_eq!(f.order(), ["searchDesktop red", "searchDesktop red hot chili peppers"], "no more requests than went out");
+    assert_eq!(f.most_out(), 2);
+}
+
+/// Send each of `words` as a search `ms` after `began`; each must be asked of Spotify within `soon` of being sent.
+async fn type_at(f: &Fixtures, tx: &mpsc::Sender<CatCmd>, began: std::time::Instant, words: &[(&str, u64)], soon: Duration) -> Vec<String> {
+    let mut bad = vec![];
+    for (q, ms) in words {
+        tokio::time::sleep_until((began + Duration::from_millis(*ms)).into()).await;
+        tx.send(CatCmd::Search(q.to_string())).await.unwrap();
+        let asked = tokio::time::timeout(soon, async {
+            while !f.order().contains(&format!("searchDesktop {q}")) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        if asked.is_err() {
+            bad.push(format!("{q} wasn't asked within {soon:?} of being sent"));
+        }
+    }
+    bad
+}
+
+/// The searches asked of Spotify, in order, without the operation's name.
+fn searches(f: &Fixtures) -> Vec<String> {
+    f.order().iter().map(|o| o.strip_prefix("searchDesktop ").unwrap_or(o).to_string()).collect()
+}
+
+/// #181 (Q211): each search typed while the one before it is with Spotify goes out at once, one request each, and
+/// every answer comes back (Spotify takes 300 ms; each is typed while only the one before it is out).
+#[tokio::test]
+async fn searches_typed_one_after_another_never_wait_for_spotify() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(300));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    let bad = type_at(&f, &tx, std::time::Instant::now(), &[("s1", 0), ("s2", 150), ("s3", 330), ("s4", 480)], Duration::from_millis(100)).await;
+    assert!(bad.is_empty(), "{bad:?}");
+    let mut got = answers(&mut ev, 4).await;
+    got.sort();
+    assert_eq!(got, ["s1", "s2", "s3", "s4"]);
+    assert_eq!(searches(&f), ["s1", "s2", "s3", "s4"]);
+    assert_eq!(f.most_out(), 2);
+}
+
+/// #181 (review): at most two searches are with Spotify at once, the one it is answering and the newest beside it.
+/// Searches typed while two are out wait, the newest replacing the older (#126), and goes out when one comes back.
+/// Here five typed during one slow answer make three requests (the order before #181 made two: "s1", then "s5"; with
+/// no limit all five went out).
+#[tokio::test]
+async fn at_most_two_searches_are_with_spotify_at_once() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(600));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    let began = std::time::Instant::now();
+    for (q, ms) in [("s1", 0), ("s2", 100), ("s3", 200), ("s4", 300), ("s5", 400)] {
+        tokio::time::sleep_until((began + Duration::from_millis(ms)).into()).await;
+        tx.send(CatCmd::Search(q.into())).await.unwrap();
+    }
+    let mut got = answers(&mut ev, 3).await;
+    got.sort();
+    assert_eq!(got, ["s1", "s2", "s5"]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(searches(&f), ["s1", "s2", "s5"]);
+    assert_eq!(f.most_out(), 2);
+}
+
+/// #181 (review): words already with Spotify don't go out again (typed on and back, matched as the Daemon matches):
+/// that answer is theirs too, sent once.
+#[tokio::test]
+async fn words_already_with_spotify_are_not_asked_again() {
+    let f = Fixtures::new(|_, _| Ok(json!({}))).slow(|_| Duration::from_millis(400));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    tx.send(CatCmd::Search("red".into())).await.unwrap();
+    until_asked(&f, "searchDesktop", 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tx.send(CatCmd::Search("Red ".into())).await.unwrap();
+    assert_eq!(answers(&mut ev, 1).await, ["red"]);
+    tx.send(CatCmd::Search("red hot".into())).await.unwrap();
+    assert_eq!(answers(&mut ev, 1).await, ["red hot"], "no second answer for “Red ”");
+    assert_eq!(searches(&f), ["red", "red hot"]);
+}
+
+/// #181 (review): Home and the library are fetched beside a search, so typing doesn't hold them back: the newest
+/// search goes out at once there too, after more than `SEARCHES_IN_A_ROW` of them.
+#[tokio::test]
+async fn searches_during_the_start_fetch_never_wait_for_spotify() {
+    let tree = Arc::new(HashMap::from([("".to_string(), (0..2000).map(|i| ("playlist", format!("p{i}"))).collect::<Vec<_>>())]));
+    let t = tree.clone();
+    let f = Fixtures::new(move |op, vars| Ok(if op == "libraryV3" { paged_library(&t, vars) } else { json!({}) }))
+        .slow(|op| Duration::from_millis(if op == "searchDesktop" { 300 } else { 400 }));
+    let (_dir, tx, _ev) = catalogue(&f);
+    tx.send(CatCmd::HomeAndLibrary).await.unwrap();
+    until_asked(&f, "libraryV3", 2).await;
+    let words = [("s1", 0), ("s2", 150), ("s3", 330), ("s4", 480), ("s5", 660), ("s6", 810)];
+    let bad = type_at(&f, &tx, std::time::Instant::now(), &words, Duration::from_millis(100)).await;
+    assert!(bad.is_empty(), "{bad:?}");
 }
 
 /// Send each of `words` as a search while the one before it is with Spotify.
@@ -1138,6 +1247,127 @@ async fn a_keyring_that_never_answers_is_shown_logged_out_when_the_tries_run_out
     browse_tx.send(wanted(Instant::now())).unwrap();
     assert!(statuses_within(&mut ev, Duration::from_millis(300)).await.is_empty());
     assert!(tries.lock().unwrap().is_empty());
+}
+
+/// A browsing State whose start-up tries just ended without the saved login (`NoSavedLogin`), the way `reconnect` gets
+/// there; Spotify as `starting_with` makes it.
+async fn never_found() -> (State<Fixtures>, Tries, mpsc::Receiver<CatEvent>, tempfile::TempDir) {
+    let (mut st, tries, mut ev, _browse, dir) = starting_with(false);
+    mark_logged_in(&st.dirs, "someone");
+    st.unread = true;
+    st.redial.start = AtStart::GaveUp;
+    st.reconnect().await;
+    assert!(events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(|e| matches!(e, CatEvent::NoSavedLogin)));
+    (st, tries, ev, dir)
+}
+
+fn the_keyring_has_the_login(dirs: &Dirs) {
+    cache(dirs).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
+}
+
+/// #182 (Q215): once the start-up tries ended without the saved login, a Client connecting (`LookForLogin`) has the
+/// keyring looked at once more, with no new run of tries. Still absent: nothing changes (still shown logged out,
+/// nothing planned, Spotify not asked). There now: it logs in as usual, and Home and the library are fetched.
+#[tokio::test]
+async fn after_no_saved_login_a_client_connecting_looks_for_it_once_more() {
+    let (mut st, tries, mut ev, _dir) = never_found().await;
+    for _ in 0..2 {
+        handle(&mut st, CatCmd::LookForLogin).await;
+        let seen = events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+        assert!(seen.is_empty(), "something changed: {seen:?}");
+        assert!(!st.redial.owed && st.redial.at.is_none() && !st.redial.at_start(), "tries planned: {:?}", st.redial);
+    }
+    // the keyring has it now: the background doesn't look, a Client connecting does
+    the_keyring_has_the_login(&st.dirs);
+    st.look().await;
+    assert!(tries.lock().unwrap().is_empty(), "looked with no Client connecting");
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1);
+    let seen = events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+    assert!(seen.last().is_some_and(is_ready), "logged in: {seen:?}");
+    assert!(!seen.iter().any(is_logged_out), "a logout: {seen:?}");
+    assert!(st.waiting.iter().any(|c| matches!(c, CatCmd::HomeAndLibrary)), "Home and the library aren't fetched: {:?}", st.waiting);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1, "logged in: no more looks");
+}
+
+/// #182: the look is only for that state. A user who logged out since (the mark goes with the login), or never
+/// logged in, isn't logged in by a Client connecting, even with a login in the keyring.
+#[tokio::test]
+async fn a_look_for_the_login_never_logs_in_someone_who_logged_out() {
+    let (mut st, tries, _ev, _dir) = never_found().await;
+    st.logout().await;
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert!(tries.lock().unwrap().is_empty(), "logged in after a logout");
+    let (mut fresh, fresh_tries, _ev, _browse, _fresh_dir) = starting_with(true);
+    handle(&mut fresh, CatCmd::LookForLogin).await;
+    assert!(fresh_tries.lock().unwrap().is_empty(), "logged in with no NoSavedLogin");
+}
+
+/// #182 (review): a code login started after `NoSavedLogin` ends the looks, even when it doesn't finish: a Client
+/// connecting afterwards doesn't log back in to the old saved login (the Hub stopped asking at its first status too).
+#[tokio::test]
+async fn a_code_login_that_fails_ends_the_looks() {
+    let (mut st, tries, mut ev, _dir) = never_found().await;
+    st.ask_code = Arc::new(|| {
+        Box::pin(async { Ok(CodeAsked { url: "https://example.invalid/pair".into(), code: "ABCD".into(), token: Box::pin(async { Err(anyhow::anyhow!("the code ran out")) }) }) })
+    });
+    handle(&mut st, CatCmd::Login).await;
+    let seen = statuses_within(&mut ev, Duration::from_millis(100)).await;
+    assert!(matches!(seen.as_slice(), [CatalogueStatus::LoginPending { .. }, CatalogueStatus::LoggedOut]), "{seen:?}");
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert!(tries.lock().unwrap().is_empty(), "logged back in to the old login");
+}
+
+/// #182, #126: a `LookForLogin` waiting holds a search back only while it may log in (after `NoSavedLogin`); once
+/// that's over (here a logout), it's nothing to wait for.
+#[tokio::test]
+async fn a_look_for_the_login_holds_a_search_back_only_while_it_may_log_in() {
+    let (mut st, _tries, _ev, _dir) = never_found().await;
+    for held in [true, false] {
+        st.waiting = VecDeque::from([CatCmd::LookForLogin]);
+        st.pending.send_replace(Some(("x".into(), Instant::now())));
+        assert_eq!(st.search_between().await, !held, "held: {held}");
+        st.logout().await;
+    }
+}
+
+/// #182 (Q202): while the look's login is under way, a play's `LoginWanted` goes to browsing (`run` reads
+/// `start_tries`), so the play waits for that login instead of hearing "not logged in" at once.
+#[tokio::test]
+async fn a_play_during_the_look_s_login_waits_for_it() {
+    let (mut st, _tries, _ev, _dir) = never_found().await;
+    let (start_tries, creds) = (st.start_tries.clone(), st.dirs.credentials.clone());
+    st.start_tries.store(false, std::sync::atomic::Ordering::SeqCst);
+    let during: Arc<Mutex<Vec<bool>>> = Default::default();
+    let seen = during.clone();
+    let open = open_spotify(creds).0;
+    st.dial = Arc::new(move |session, c| {
+        seen.lock().unwrap().push(start_tries.load(std::sync::atomic::Ordering::SeqCst));
+        open(session, c)
+    });
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(*during.lock().unwrap(), [true], "a play's ask would be answered at once");
+}
+
+/// #182: a login the look finds that can't reach Spotify is then like a start-up login whose tries ran out (#168):
+/// nothing is planned, and a Client connecting or asking to play tries once more. Never a logout.
+#[tokio::test]
+async fn a_login_the_look_finds_that_cannot_reach_spotify_waits_for_a_client() {
+    let (mut st, _open, mut ev, _dir) = never_found().await;
+    let (dial, tries) = fake_spotify(usize::MAX);
+    st.dial = dial;
+    the_keyring_has_the_login(&st.dirs);
+    handle(&mut st, CatCmd::LookForLogin).await;
+    assert_eq!(tries.lock().unwrap().len(), 1);
+    assert!(st.redial.start == AtStart::GaveUp && !st.redial.owed && st.redial.at.is_none(), "{:?}", st.redial);
+    st.redial.last_try = Some(Instant::now() - REDIAL_FIRST);
+    handle(&mut st, wanted(Instant::now())).await;
+    assert_eq!(tries.lock().unwrap().len(), 2, "a Client's ask tries once more");
+    assert!(!events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(is_logged_out));
 }
 
 /// #175 (Q200): never logged in (no mark) and no saved login: logged out at once, as before. Nothing is looked for.

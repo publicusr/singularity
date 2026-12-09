@@ -151,7 +151,8 @@ audio, and looks spectacular.
     playback, queue and stream quality come from the Connect cluster. `[engine] kind` picks the Engine (default per OS).
   - *LibrespotEngine* (both OSes, D52; the default where Soloist has no build, an Intel Mac: Q190): librespot's Connect receiver and player inside the Daemon, driven over Connect
     like the app; audio to the system output through cpal, and to the AudioTap in-process. The light choice: at most
-    320 kbps, never lossless.
+    320 kbps, never lossless. One that couldn't start is tried again every 10 s or at the next command; a login
+    Spotify refused isn't (#182, Q217), until a new login (the code login) starts it again.
   - Commands Soloist lacks (play-at-offset, queue removal, device quality) go through *ConnectRemote*.
 - **Catalogue** (ADR-0002): Home, search, library, entity pages, lyrics, library writes.
   - *PrivateCatalogue*: device-code login with Spotify's desktop client id, a librespot session (spotatui's maintained
@@ -194,7 +195,10 @@ audio, and looks spectacular.
     logged out: the account's last Home and library show, and the login is looked for again with the start-up tries'
     waits; only if they end without finding it is it shown as logged out, and nothing on disk is forgotten (the mark,
     the Home and library copy and the saved login stay for the next start; only a real logout removes them). With no
-    mark it's logged out at once, as before.
+    mark it's logged out at once, as before. After that, each Client connecting looks in the keyring once more (#182,
+    Q215), with no new run of tries: found, it logs in as usual (Home and the library are fetched); not found, it stays
+    shown as logged out. A login found that can't reach Spotify is then tried once more for a Client connecting or
+    asking to play, as after the start-up tries.
 - **ConnectRemote** (D12): device list, transfer, remote control of any device, per-device quality (D17, to verify).
 - **AudioTap** (D16): captures only the Engine's stream (PipeWire on Linux; a Core Audio process tap on Soloist or the
   Spotify app on macOS; librespot's samples in-process), runs FFT,

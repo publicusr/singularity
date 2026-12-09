@@ -746,3 +746,88 @@ fn search_results_scroll_under_the_pointer_at_the_owners_sizes() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
 }
+
+/// An artist page as Spotify sends it (`queryArtistOverview`): ten popular tracks, then the Shelves of releases,
+/// appearances and related artists.
+fn spotify_sized_artist(app: &mut App) {
+    app.open("spotify:artist:a", "Nova Drift", "", "artist");
+    let shelf = |title: &str, kind: &str, n: usize| Shelf { id: String::new(), title: title.into(), kind: "shelf".into(), cards: (0..n).map(|i| card(i, kind)).collect() };
+    let shelves = vec![shelf("Popular releases", "album", 10), shelf("Albums", "album", 20), shelf("Singles and EPs", "album", 20), shelf("Compilations", "album", 5), shelf("Appears on", "album", 10), shelf("Fans also like", "artist", 20), shelf("Discovered on", "playlist", 10)];
+    let page = singularity_proto::ArtistPage { uri: "spotify:artist:a".into(), name: "Nova Drift".into(), top_tracks: (0..10).map(|i| row(i, "track")).collect(), shelves, ..Default::default() };
+    app.page.artist_mut().unwrap().set_page(page);
+}
+
+/// #181 (Q213): an artist page's popular tracks get Search's two wheel fixes (#176), at the owner's sizes (the PC's
+/// full screen, a laptop's, and half of one) and on a short 120×30 screen where only some of the ten show. The pointer
+/// lights a track, and the wheel over it moves the page notch by notch: where all ten show, it moved nothing; where
+/// they don't, they scroll to their end and the Shelves below go on from there. The pointer then moving onto the
+/// track now under it lights it and leaves the view where the wheel put it (it jumped back to the top). Then back up,
+/// every notch moving something, to the top.
+#[test]
+fn an_artists_popular_tracks_scroll_under_the_pointer_at_the_owners_sizes() {
+    let moved = |app: &mut App, x: u16, y: u16| app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64 + 0.5, false);
+    let view = |app: &App| app.page.artist().map(|a| (a.top_first, a.shelves.offset)).unwrap();
+    let lit = |app: &App| app.page.artist().map(|a| a.top_sel).unwrap();
+    let mut bad = vec![];
+    for (w, h) in [(264, 68), (180, 54), (90, 50), (120, 30)] {
+        let draw = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            t.backend().buffer().clone()
+        };
+        let mut app = app();
+        spotify_sized_artist(&mut app);
+        draw(&mut app);
+        let r = pane(&app, Widget::Home);
+        let inner = Rect::new(r.x + 1, r.y + 1, r.width - 2, r.height - 2);
+        let what = format!("an artist page at {w}x{h} ({}x{} Pane)", r.width, r.height);
+        let x = inner.x + 3;
+        let under = |app: &App, x: u16, y: u16| match app.hit_at(x, y) {
+            Some(Hit::TopTrack(i)) => Some(i),
+            _ => None,
+        };
+        // the second track, under the pointer: it lights up
+        let y = (inner.y..inner.bottom()).find(|&y| under(&app, x, y) == Some(1)).unwrap_or_else(|| panic!("{what}: no second track"));
+        app.focus_on(Widget::Home);
+        moved(&mut app, x, y);
+        let mut last = draw(&mut app);
+        assert_eq!(lit(&app), 1, "{what}: the pointer didn't light the track under it");
+        // as many notches as there are more tracks to show, and five more (on into the Shelves)
+        let shown = (inner.y..inner.bottom()).filter(|&y| under(&app, x, y).is_some()).count();
+        if (w, h) == (120, 30) {
+            assert!(shown < 10, "{what}: expected some tracks not to fit");
+        }
+        for n in 1..=10 - shown + 5 {
+            wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+            let now = draw(&mut app);
+            if cells(&now, inner) == cells(&last, inner) {
+                bad.push(format!("{what}: notch {n} down over a track moved nothing\n{}", text(&now, inner)));
+                break;
+            }
+            last = now;
+        }
+        // the pointer onto the track now under it: it lights up, the view stays
+        let before = view(&app);
+        moved(&mut app, x + 1, y);
+        last = draw(&mut app);
+        if view(&app) != before {
+            bad.push(format!("{what}: the pointer moving a cell put the view back from {before:?} to {:?}", view(&app)));
+        }
+        if under(&app, x + 1, y).is_some_and(|i| i != lit(&app)) {
+            bad.push(format!("{what}: the pointer is over track {:?} but track {} is lit", under(&app, x + 1, y), lit(&app)));
+        }
+        // and back up to the top, every notch moving something
+        let mut up = 0;
+        while view(&app) != (0, 0) {
+            wheel(&mut app, MouseEventKind::ScrollUp, x + 1, y, 1);
+            let now = draw(&mut app);
+            up += 1;
+            if cells(&now, inner) == cells(&last, inner) || up > 200 {
+                bad.push(format!("{what}: notch {up} up moved nothing, the view at {:?}\n{}", view(&app), text(&now, inner)));
+                break;
+            }
+            last = now;
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}

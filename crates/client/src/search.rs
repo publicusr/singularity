@@ -111,11 +111,13 @@ impl Search {
         true
     }
 
-    /// Esc: false when the query was already empty (Esc then means back).
+    /// Esc: false when the query was already empty (Esc then means back). Words whose results showed are kept as a
+    /// recent search first (`keep_shown`).
     pub fn clear(&mut self) -> bool {
         if self.query.is_empty() {
             return false;
         }
+        self.keep_shown();
         self.query.clear();
         self.edited();
         true
@@ -216,9 +218,16 @@ impl Search {
         }
     }
 
-    /// A result was opened or played: the query is worth remembering (newest first, no duplicates). Saved on disk.
+    /// A result was used (played, opened, its artist link, its menu or its ♥): the words those results answer are worth
+    /// remembering (newest first, no duplicates); with words typed on since, the answered ones, never words no answer
+    /// came for (#181). Saved on disk.
     pub fn remember(&mut self) {
-        let q = self.query.trim();
+        let q = match &self.results {
+            _ if self.answered() => self.query.trim().to_string(),
+            Some(r) => r.query.trim().to_string(),
+            None => return,
+        };
+        let q = q.as_str();
         if q.chars().count() < 2 {
             return;
         }
@@ -226,6 +235,15 @@ impl Search {
         self.recent.insert(0, q.to_string());
         self.recent.truncate(RECENT_MAX);
         save_recent(&self.recent);
+    }
+
+    /// Esc, or leaving Search (#181, Q210 B): the words on screen are kept as a recent search if their results showed
+    /// (something was found for them). One entry for the search, never one per typing pause.
+    pub fn keep_shown(&mut self) {
+        let found = |r: &SearchResults| [r.tracks.len(), r.episodes.len(), r.top.len(), r.artists.len(), r.albums.len(), r.playlists.len(), r.podcasts.len(), r.audiobooks.len()].iter().any(|n| *n > 0);
+        if self.answered() && self.results.as_ref().is_some_and(found) {
+            self.remember();
+        }
     }
 
     /// Other songs: no highlight, shown from the first.
@@ -666,6 +684,7 @@ mod tests {
         for q in ["Étoile", "étoile"] {
             s.clear();
             s.type_text(q);
+            s.receive(answer(q));
             s.remember();
         }
         assert_eq!(s.recent(), ["étoile"]);
@@ -693,8 +712,24 @@ mod tests {
         for q in ["daft punk", "nova", "Daft Punk", "x"] {
             s.clear();
             s.type_text(q);
+            s.receive(answer(q));
             s.remember();
         }
         assert_eq!(s.recent(), ["Daft Punk", "nova"]);
+    }
+
+    /// #181: a result used while the words typed on since haven't been answered keeps the words it answers, and with
+    /// nothing answered yet nothing is kept.
+    #[test]
+    fn a_result_used_keeps_the_words_it_answers() {
+        let mut s = Search::default();
+        s.type_text("red");
+        s.remember();
+        assert!(s.recent().is_empty(), "no answer yet: {:?}", s.recent());
+        s.receive(answer("red"));
+        s.type_text(" hot");
+        assert!(!s.answered() && s.results().is_some(), "the results for “red” still show");
+        s.remember();
+        assert_eq!(s.recent(), ["red"]);
     }
 }

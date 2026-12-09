@@ -1366,3 +1366,22 @@ flowchart LR
   timing"), Q207 yes (search only after a line-only match), Q208 yes (edge punctuation lights with its letter), Q209
   yes (the fill stops early only in quick songs, under 200 ms a syllable). Owner search test: the wheel doesn't scroll
   results, Esc doesn't keep a recent search, older queries hold up the newest: #176.
+  2026-11-28, late (PC): owner answered Q210 B (a search is kept as recent when a result is used, also through the
+  artist link, the song menu and ♥, and when Search is left or Esc pressed with its results shown; one entry per
+  search), Q211 yes (the newest search doesn't wait for one Spotify is answering), Q212 yes (time Spotify's suggestion
+  lookup on the owner's account first; a suggestions row only if well under half a second), Q213 yes (the artist page's
+  popular tracks get Search's wheel fixes), Q214 yes (↑/PgUp move the highlight inside the view after scrolling, as in
+  the other lists), Q215 yes (after the keyring tries end, a Client connecting looks once more), Q216 yes (the wheel
+  goes on into the Shelves at the songs' end, every size), Q217 yes (librespot stops retrying a refused login).
+  Tickets: #181, #182, #183. #178 merged.
+  2026-11-28, night (PC): owner answered Q218–Q221 yes (the suggestion probe on a never-merged branch, off by itself
+  after 30 min/200 searches/a 429, logs the letter count only, also times a songs-only search; #183), Q222 yes (the
+  extra keyring look only when a Client connects), Q223 yes (#184's three calls kept), Q224 yes (a Card's menu used in
+  Search keeps the search), Q225 yes (quitting keeps nothing), Q226 yes (at most two searches with Spotify at once).
+  #184 and #186 merged.
+  2026-12-09 (PC, before an overnight session): owner answered Q240 yes (v1.0 ships without the #183 suggestion
+  probe; the probe comes after v1.0), Q241 yes (#174, native Soloist on the Mac with the VM gone, goes into v1 once
+  reviewed; the Mac live checks happen with the owner before the tag), Q242 yes (overnight, reviewed PRs merge into v1
+  and the PC build is reinstalled; main and the v1.0 tag wait for the owner), Q243 (owner's two rare bugs: a 10-15 s
+  start after quitting with q and starting again, on Linux; audio Widgets still while sound played, probably on
+  macOS), Q244 (the idle redraw fix #187 mentions is probably only on the Air; a Mac session coordinates overnight).

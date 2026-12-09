@@ -3607,6 +3607,114 @@ mod tests {
         assert!(render(&mut app, 120, 40).contains("searching…"));
     }
 
+    /// Search with `words` typed and, if `found`, three songs by one artist found for them (else nothing found);
+    /// `answered: false` leaves it waiting for Spotify.
+    fn searched(words: &str, answered: bool, found: bool) -> (App, tokio::sync::mpsc::Receiver<singularity_proto::Command>) {
+        use singularity_proto::{SearchResults, TrackRow};
+        let (mut app, rx) = playing_app(1);
+        app.key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+        for c in words.chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        if answered {
+            let tracks = if found { (0..3).map(|i| TrackRow { uri: format!("spotify:track:n{i}"), name: format!("Nova song {i}"), artists: vec!["Nova Drift".into()], artist_uris: vec!["spotify:artist:nova".into()], duration_ms: 200_000, playable: true, ..Default::default() }).collect() } else { vec![] };
+            receive_search(&mut app, SearchResults { query: words.into(), tracks, ..Default::default() });
+        }
+        render(&mut app, 120, 40);
+        (app, rx)
+    }
+
+    /// Where a hit box of a song row of Search's results is (a row, its artist link or its ♥).
+    fn on_song_row(app: &App, want: impl Fn(&Hit) -> bool) -> Rect {
+        let rows: Vec<Rect> = app.all_hits().iter().filter(|(_, h)| matches!(h, Hit::SearchTrack(_))).map(|(r, _)| *r).collect();
+        app.all_hits().iter().find(|(r, h)| want(h) && rows.iter().any(|s| s.y == r.y)).map(|(r, _)| *r).expect("no such hit on a song row")
+    }
+
+    /// #181 (Q210 B): a search is kept as a recent search when a result is used, also through the ways that were
+    /// missed (an artist name in a song row, the song's menu, its ♥), and its words are kept when Esc clears them or
+    /// Search is left, if their results showed. One entry per search, the same words never twice.
+    #[test]
+    fn every_way_of_using_a_search_keeps_it_as_a_recent_search() {
+        // the artist name in a song row: the artist's page opens
+        let (mut app, _rx) = searched("nova", true, true);
+        let r = on_song_row(&app, |h| matches!(h, Hit::Link(l) if l.name == "Nova Drift"));
+        click(&mut app, r.x, r.y);
+        assert!(matches!(app.page, crate::app::Page::Artist(_)), "the artist's page");
+        assert_eq!(app.search.recent(), ["nova"], "the artist link");
+        // the song's menu: kept once an item is used, not when it is only opened and closed
+        let (mut app, _rx) = searched("nova", true, true);
+        let r = on_song_row(&app, |h| matches!(h, Hit::SearchTrack(1)));
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: r.x + 2, row: r.y, modifiers: KeyModifiers::NONE });
+        assert!(app.menu().is_some(), "the song's menu");
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.search.recent().is_empty(), "a menu closed unused: {:?}", app.search.recent());
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: r.x + 2, row: r.y, modifiers: KeyModifiers::NONE });
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.menu().is_none());
+        assert_eq!(app.search.recent(), ["nova"], "the song's menu");
+        // a Card's menu (Q224): the same, kept once an item is used (Play), not when it is only opened and closed
+        let (mut app, _rx) = searched("nova", false, false);
+        let artists = vec![singularity_proto::Card { uri: "spotify:artist:nova".into(), name: "Nova Drift".into(), subtitle: String::new(), image_url: None, kind: "artist".into() }];
+        receive_search(&mut app, singularity_proto::SearchResults { query: "nova".into(), artists, ..Default::default() });
+        render(&mut app, 120, 40);
+        let card = app.all_hits().iter().find_map(|(r, h)| matches!(h, Hit::Card(_)).then_some(*r)).expect("a Card");
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: card.x + 1, row: card.y + 1, modifiers: KeyModifiers::NONE });
+        assert!(app.menu().is_some(), "the Card's menu");
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.search.recent().is_empty(), "a Card's menu closed unused: {:?}", app.search.recent());
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: card.x + 1, row: card.y + 1, modifiers: KeyModifiers::NONE });
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.menu().is_none());
+        assert_eq!(app.search.recent(), ["nova"], "a Card's menu");
+        // the song's ♥
+        let (mut app, mut rx) = searched("nova", true, true);
+        let r = on_song_row(&app, |h| matches!(h, Hit::Save(l) if l.uri == "spotify:track:n0"));
+        click(&mut app, r.x, r.y);
+        assert!(sent(&mut rx).iter().any(|c| matches!(c, singularity_proto::Command::SetSaved { uri, .. } if uri == "spotify:track:n0")), "the ♥ likes it");
+        assert_eq!(app.search.recent(), ["nova"], "the ♥");
+        // Esc with the results shown: the words are kept, and cleared
+        let (mut app, _rx) = searched("nova", true, true);
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.searching().map(|s| s.query()), Some(""));
+        assert_eq!(app.search.recent(), ["nova"], "Esc with results shown");
+        // Esc with none shown: not yet answered, or nothing found
+        for (answered, why) in [(false, "no answer yet"), (true, "nothing found")] {
+            let (mut app, _rx) = searched("nova", answered, false);
+            app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(app.searching().map(|s| s.query()), Some(""));
+            assert!(app.search.recent().is_empty(), "Esc with {why}: {:?}", app.search.recent());
+        }
+        // leaving Search with the results shown (back), and before they showed
+        let (mut app, _rx) = searched("nova", true, true);
+        app.run(crate::app::Action::Back);
+        assert!(app.searching().is_none(), "Search was left");
+        assert_eq!(app.search.recent(), ["nova"], "Search left with results shown");
+        let (mut app, _rx) = searched("nova", false, false);
+        app.run(crate::app::Action::Stats);
+        assert!(app.searching().is_none());
+        assert!(app.search.recent().is_empty(), "Search left before an answer: {:?}", app.search.recent());
+        // a song played while the words typed on since have no answer yet: the words it answers are kept
+        let (mut app, _rx) = searched("red", true, true);
+        for c in " hot".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.search.recent(), ["red"], "the words the results answer, not those typed on");
+        // one entry per search, not one per typing pause; the same words aren't kept twice in a row
+        let (mut app, _rx) = searched("red", true, true);
+        for c in " hot".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let tracks = app.search.results().unwrap().tracks.clone();
+        receive_search(&mut app, singularity_proto::SearchResults { query: "red hot".into(), tracks, ..Default::default() });
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.search.recent(), ["red hot"], "a song played");
+        app.run(crate::app::Action::Back);
+        assert_eq!(app.search.recent(), ["red hot"], "the pause at “red” isn't kept, nor “red hot” twice");
+    }
+
     // ── Devices (#13) ──
 
     #[test]

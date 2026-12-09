@@ -204,7 +204,9 @@ _Avoid_: search box, search field, omnibox
 
 **Recent search**:
 A query run before, kept on this computer only and listed newest first under the Search bar while it's empty.
-Picking one runs it again at once (D74).
+Picking one runs it again at once (D74). A search is kept once one of its results is used (played, opened, its artist
+link, its menu, its ♥), or when Esc clears it or Search is left while its results show: one entry per search, never
+one per typing pause (Q210).
 _Avoid_: history, search history
 
 **Track list**:
