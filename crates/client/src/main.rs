@@ -117,7 +117,8 @@ async fn main() -> anyhow::Result<()> {
     execute!(stdout(), EnableMouseCapture, EnableFocusChange, EnableBracketedPaste)?;
     // the terminal's own pointer, whatever an earlier run (or another app) left
     stdout().write_all(arrange::pointer_shape_seq("").as_bytes())?;
-    // frames: 30 a second, `visuals.unfocused_fps` unfocused, `visuals.motion_fps` while something moves (pace.rs)
+    // frames: 30 a second, `visuals.unfocused_fps` unfocused, `visuals.motion_fps` while something moves, 10 once the
+    // screen has stood still for a second (pace.rs)
     let mut focused = true;
     // pixel-precise pointer where the terminal supports it (#24)
     let mut units = term::MouseUnits::detect();
@@ -136,6 +137,9 @@ async fn main() -> anyhow::Result<()> {
     });
     let mut wheel = term::WheelSteps::default();
     let mut pacer = pace::Pacer::new(Instant::now());
+    // a screen that has stood still is drawn at `pace::QUIET_FPS` until something changes (#187)
+    let mut still = pace::Still::default();
+    let mut shown = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::ZERO);
     // `SINGULARITY_FRAME_LOG=<file>`: a line per frame (when it started, its rate, how long its parts took)
     let mut log = std::env::var_os("SINGULARITY_FRAME_LOG").and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new);
     let t0 = Instant::now();
@@ -145,9 +149,9 @@ async fn main() -> anyhow::Result<()> {
         while !app.quit {
             // until the frame is due, input is handled as it comes
             let (due, fps) = loop {
-                let fps = app.frame_rate(focused);
-                let due = pacer.due(fps);
                 let now = Instant::now();
+                let fps = still.fps(app.frame_rate(focused), now);
+                let due = pacer.due(fps);
                 let Some(wait) = due.checked_duration_since(now).filter(|w| !w.is_zero()) else { break (due, fps) };
                 // a group of wheel reports under way ends when no report has come in its time (judged by when the
                 // reports came, not by when they're handled: a slow frame mustn't split a notch's three)
@@ -167,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
                 // input brings the frame forward: to the motion rate, or for a bare hover at most 60 a second
                 let hover = matches!(&ev, TermEvent::Mouse(m) if m.kind == MouseEventKind::Moved) && !app.moving_now();
                 pacer.input(if hover { 60.min(app.motion_fps()) } else { app.motion_fps() });
+                still.wake();
                 for (at, ev) in moves.push(at, ev).into_iter().flatten() {
                     handle(&mut app, ev, at, &mut focused, &mut units, &mut wheel)?;
                 }
@@ -185,18 +190,26 @@ async fn main() -> anyhow::Result<()> {
             out.write_all(b"\x1b[?2026h")?; // synchronized output: the frame and its images appear together
             drop(out);
             let mut framed = Duration::ZERO;
-            tui.draw(|f| {
+            let done = tui.draw(|f| {
                 let t = Instant::now();
                 ui::frame(f, &mut app);
                 framed = t.elapsed();
             })?;
+            // what this frame changed: a cell, a picture, the pointer's shape
+            let mut changed = *done.buffer != shown;
+            if changed {
+                shown = done.buffer.clone();
+            }
             let drawn = start.elapsed();
             let mut out = stdout().lock();
             if let Some(k) = app.kitty.as_mut() {
-                k.flush(&mut out)?;
+                let mut sent = term::Counted::new(&mut out);
+                k.flush(&mut sent)?;
+                changed |= sent.bytes > 0;
             }
             let shape = app.pointer_shape();
             if shape != app.pointer_shape_sent {
+                changed = true;
                 out.write_all(arrange::pointer_shape_seq(shape).as_bytes())?;
                 app.pointer_shape_sent = shape;
             }
@@ -209,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
             out.write_all(b"\x1b[?2026l")?;
             out.flush()?;
             drop(out);
+            still.frame(start, changed);
             if let Some(l) = log.as_mut() {
                 let us = |d: Duration| d.as_micros();
                 // start, rate, then µs: tick, the frame (App::frame_begins and ui::draw), diff and write, images and flush
