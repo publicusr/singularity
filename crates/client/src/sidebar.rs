@@ -290,7 +290,8 @@ fn home_icon(buf: &mut Buffer, slot: Rect, c: Rgb, bg: Color, app: &mut App) {
     if slot.width == 0 || slot.height == 0 {
         return;
     }
-    if let Some((cw, ch)) = app.pixel_text_for(slot)
+    // (until the system font with ⌂ is found, if the terminal's lacks it: the dots; drawing never waits for the look)
+    if let Some((cw, ch)) = app.pixel_text_for(slot).filter(|_| crate::bigtext::ready_for('⌂'))
         && let (img_w, img_h) = ((slot.width as f64 * cw).round() as u32, (slot.height as f64 * ch).round() as u32)
         && let Some((px, pen, baseline)) = centred(img_w, img_h, |px| ink('⌂', px))
         && let Some(kitty) = app.kitty.as_mut()

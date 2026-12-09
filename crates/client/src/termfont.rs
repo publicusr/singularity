@@ -229,15 +229,25 @@ fn face(db: &fontdb::Database, id: fontdb::ID) -> Option<Face> {
     db.with_face_data(id, |data, index| Face { data: data.to_vec(), index })
 }
 
-/// The terminal's font, found once (a scan of the system's font folders, a few tens of ms): `None` when no candidate
-/// family is installed.
+/// The system's fonts, scanned once for [`find`] and [`with_char`]: every face in the system's font folders is opened and
+/// read (thousands on a Linux desktop). A few hundred ms when the files are in memory; seconds when they aren't, which
+/// is why nothing that draws waits for it (`bigtext::ready`).
+fn system_fonts() -> &'static fontdb::Database {
+    static DB: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    })
+}
+
+/// The terminal's font, found once (on the scan of [`system_fonts`]): `None` when no candidate family is installed.
 pub fn find() -> Option<TermFont> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
+    let db = system_fonts();
     candidates().into_iter().find_map(|family| {
-        let r = pick(&db, &family, 400)?;
-        let b = pick(&db, &family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= 600)).unwrap_or(r);
-        Some(TermFont { family: family.clone(), regular: face(&db, r)?, bold: face(&db, b)? })
+        let r = pick(db, &family, 400)?;
+        let b = pick(db, &family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= 600)).unwrap_or(r);
+        Some(TermFont { family: family.clone(), regular: face(db, r)?, bold: face(db, b)? })
     })
 }
 
@@ -265,8 +275,8 @@ pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
             }
         }
     }
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
+    // (the scan `find` already made: no second one)
+    let db = system_fonts();
     let mut faces: Vec<&fontdb::FaceInfo> = db.faces().collect();
     faces.sort_by_key(|f| (!f.monospaced, f.style != fontdb::Style::Normal, f.weight.0.abs_diff(400)));
     faces.into_iter().find_map(|f| db.with_face_data(f.id, |data, index| has(data, index).then(|| Face { data: data.to_vec(), index })).flatten())
