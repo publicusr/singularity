@@ -1352,7 +1352,7 @@ flowchart LR
   Tickets: #166, #167, #168, #170 (v1), #169 (after v1.0).
   2026-11-28 (Mac session, logged on the PC 2026-12-09): owner answered Q197 yes (when the macOS process tap stays
   silent while a song plays, a Popup says the audio Widgets need the audio permission and Enter opens System Settings;
-  a new Event, the tap tries again every 10 s; PR #174). Q188-Q196 are logged in #174's body.
+  a new Event, the tap tries again every 10 s; PR #174). The Mac session's other answers (Q188-Q196) are in #174's body.
   2026-11-28, evening (PC): owner answered Q198 yes (during start-up tries a Client connect or a play tries at once,
   at most every 5 s), Q199 yes (a Spotify refusal ends every retry, not only start-up's), Q200 yes (a keyring not ready
   at start isn't a logout when logged in last time), Q201 yes (`-h` = `--help`), Q202 yes (a play pressed during a
