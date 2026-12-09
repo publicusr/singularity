@@ -2418,9 +2418,9 @@ def tiling(t, out, env):
     """D87, a drag moves contents: drag a Pane's title onto another Pane (a shot while the pointer is still down:
     nothing has moved, the Pane under the pointer is lit with "swap with …" and the Widget's chip follows the pointer;
     another after the release: the two Widgets swapped, every outline where it was), a release on its own Pane and over the top bar (nothing happens), Esc cancelling a drag, a close with the x,
-    a split from the right-click menu with the Widget list, and Arrange mode's keys (Enter picks up, ↑ aims, Enter swaps,
-    + - size). Run it at
-    PTY_COLS=160 PTY_ROWS=48 (the default here)."""
+    a split from the right-click menu with the Widget list, Arrange mode's keys (the first drag left it on: Enter picks
+    up, ↑ aims, Enter swaps, + + size, Esc is Done and its name prompt), the Design picker, and Delete design… on the
+    "(edited)" copy answered yes. Run it at PTY_COLS=160 PTY_ROWS=48 (the default here)."""
     # (the pixel tier's first frames and the fake Catalogue take a while: start once they're there)
     t.pump(6.0)
     t.send(b" ", 0.5)
@@ -2434,22 +2434,31 @@ def tiling(t, out, env):
         x, y = t.find(title)
         return x + 2, y
 
-    def pull(title, to, shot=None, steps=6, hold=False):
+    def until(seen, secs=3.0):
+        # the pixel tier's debug build can lag a few frames behind the pointer: wait for what the step shows
+        end = time.time() + secs
+        while not seen() and time.time() < end:
+            t.pump(0.1)
+
+    def pull(title, to, shot=None, steps=6, hold=False, seen=lambda: False):
         x0, y0 = title_at(title)
         mouse(t, 0, x0, y0)
         for i in range(1, steps + 1):
             mouse(t, 32, x0 + (to[0] - x0) * i // steps, y0 + (to[1] - y0) * i // steps, wait=0.12)
         t.pump(0.3)
+        until(seen)
         if shot:
             t.shot(f"{out}/{shot}")
         if not hold:
             mouse(t, 0, to[0], to[1], release=True, wait=0.5)
 
     t.shot(f"{out}/00-start.png")
-    # 1. onto the queue: the queue lit, "swap with queue", the chip by the pointer; released, the two swap
+    # 1. onto the queue: the queue lit, "swap with queue", the chip by the pointer; released, the two swap. The drag
+    # enters Arrange mode, which makes room for the Tray once (Q47): the queue's title moves up a line meanwhile
     qx, qy = t.find("\u250c queue")
-    pull("stream", (qx + 25, qy + 6), "01-swap-drag.png", hold=True)
+    pull("stream", (qx + 25, qy + 6), "01-swap-drag.png", hold=True, seen=lambda: t.find("swap with queue"))
     print("mid-drag:", "label shown" if t.find("swap with queue") else "NO LABEL", "·", "chip shown" if t.find("\u283f stream") else "NO CHIP")
+    qx, qy = t.find("\u250c queue")
     mouse(t, 0, qx + 25, qy + 6, release=True, wait=0.5)
     t.shot(f"{out}/02-swap-done.png")
     print("after the swap: stream where the queue was" if t.find("\u250c stream") == (qx, qy) else f"stream at {t.find(chr(0x250c) + ' stream')}, the queue was at {(qx, qy)}")
@@ -2479,7 +2488,8 @@ def tiling(t, out, env):
     t.shot(f"{out}/11-before-close.png")
     mouse(t, 0, cx, ly); mouse(t, 0, cx, ly, release=True, wait=0.6)
     t.shot(f"{out}/12-closed.png")
-    # 6. split: right-click a title, the Split row (the second; → lit), pick a Widget for the new empty Pane
+    # 6. split: right-click a title, the Split row (the second; its arrow along the longer side lit, Q30), pick a
+    # Widget (the second) for the new empty Pane
     x0, y0 = title_at("~/library")
     mouse(t, 2, x0, y0); mouse(t, 2, x0, y0, release=True, wait=0.4)
     t.shot(f"{out}/13-title-menu.png")
@@ -2489,30 +2499,50 @@ def tiling(t, out, env):
     t.send(b"\x1b[B", 0.2)
     t.send(b"\r", 0.6)
     t.shot(f"{out}/15-split-done.png")
-    # 7. Arrange mode's keys: the queue (where stream was, bottom left) focused with a click on its body; Enter picks it
-    # up, ↑ aims at the Pane above it, Enter swaps; + + grow its Pane; Esc is Done (its name prompt kept unnamed)
-    t.send(b"m", 0.4)
+    # 7. Arrange mode's keys (still on since the first drag; `m` would leave it, Q70): the queue (bottom left)
+    # focused with a click on its body; Enter picks it up, ↑ aims at the Pane above it, Enter swaps; + + grow its
+    # Pane; Esc is Done: something changed, so it asks for a name
+    print("still arranging:", "ARRANGE" in t.screen.display[ROWS - 1])
     qx, qy = t.find("\u250c queue")
     mouse(t, 0, qx + 6, qy + 3); mouse(t, 0, qx + 6, qy + 3, release=True, wait=0.4)
     t.send(b"\r", 0.3)
     t.send(b"\x1b[A", 0.4)
+    until(lambda: t.find("swap with "))
     t.shot(f"{out}/16-picked-up-aimed.png")
     lab = t.find("swap with ")
-    print("aimed:", t.screen.display[lab[1]][lab[0]:lab[0] + 24].strip() if lab else "NO LABEL", "·", "chip shown" if t.find("\u283f queue") else "NO CHIP")
+    print("aimed:", re.match(r"swap with \w+", t.screen.display[lab[1]][lab[0]:]).group(0) if lab else "NO LABEL", "·", "chip shown" if t.find("\u283f queue") else "NO CHIP")
     t.send(b"\r", 0.4)
     t.shot(f"{out}/17-swapped-up.png")
     print("swapped: the queue moved up from", (qx, qy), "to", t.find("\u250c queue"))
+    def queue_width():
+        x, y = t.find("\u250c queue")
+        return t.screen.display[y].find("\u2510", x) - x + 1
+    before = queue_width()
     t.send(b"+", 0.3); t.send(b"+", 0.3)
     t.shot(f"{out}/18-grown.png")
-    t.send(b"\x1b", 0.5)
-    t.send(b"\x1b", 0.5)
-    # 8. the design list has your design, and the file is on disk
-    t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    t.shot(f"{out}/19-picker.png")
+    print("grown: the queue's Pane", before, "->", queue_width(), "cells wide")
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/19-done-asks.png")
+    print("Done asks for a name:", bool(t.find("Keep your changes as a design")))
+    # Esc on the prompt keeps the edit unnamed, as "Singularity (edited)"
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/20-kept.png")
+    print("after Done: arranging:", "ARRANGE" in t.screen.display[ROWS - 1])
+    # 8. the Design picker lists the "(edited)" copy, and the file is on disk
+    t.send(b"\x0b", 0.3); t.send(b"pick a design", 0.3); t.send(b"\r", 0.6)
+    t.shot(f"{out}/21-picker.png")
+    print("picker lists the copy:", bool(t.find("(edited)")))
     t.send(b"\x1b", 0.3)
     import glob
     files = sorted(glob.glob(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/*.toml"))
     print("layout files:", [os.path.basename(f) for f in files])
+    # 9. Delete design… on the "(edited)" copy: asked yes/no, y goes back to the built-in Design (#80)
+    t.send(b"\x0b", 0.3); t.send(b"delete design", 0.3); t.send(b"\r", 0.6)
+    t.shot(f"{out}/22-delete-ask.png")
+    t.send(b"y", 0.6)
+    t.shot(f"{out}/23-deleted.png")
+    files = sorted(glob.glob(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/*.toml"))
+    print("layout files after Delete design:", [os.path.basename(f) for f in files])
     t.send(b"q", 0.5)
 
 

@@ -1152,7 +1152,12 @@ flowchart LR
   Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from the system font folders (`fontdb`), the static file
   before a variable one, bold the family's bold (≥ 600) or its regular. The bundled Noto Sans stays for characters the
   terminal's font lacks and when none is found. Line metrics come from the font (`bigtext::ascent()`/`line()`). The
-  scan runs on a thread at startup (pixel tier only). Lyrics and Karaoke both use it. Tests keep the bundled font so
+  scan runs on a thread at startup (pixel tier only), and no frame waits for it (2026-12-09, Q243: on a PC with
+  thousands of font files it takes seconds when they aren't in memory, and a first frame that drew big text froze the
+  start that long): until the terminal's font is found, the lyrics and Karaoke draw as on the cell tier, and Home's ⌂
+  in its dots until the system font with ⌂ is found too; the frame after has big text, a held view on the same line
+  (`bigtext::ready`). Cells first is as built; whether a short wait before falling back is wanted is the owner's
+  question (f), pending. Lyrics and Karaoke both use it. Tests keep the bundled font so
   they don't depend on the PC. **Listening**: the big Pane pinned its numbers to the bottom, leaving the rows between
   the grid (or the breakdown) and them empty ("a ton of dead space"); the parts now stack a row apart and the block is
   centred in the Pane's height (`the_big_listening_pane_keeps_its_numbers_close_under_the_grid`, ten sizes).
@@ -1357,6 +1362,9 @@ flowchart LR
   LaunchAgent; Q194 only the owner's own pushes and this repository's branches run on it; Q195 a `macos` CI job nothing
   waits for, the draft release waits for the Mac binary; Q196 `run-hidden` on the Mac is a local stand-in in
   `~/.local/bin`, outside the repo. D54–D56 are superseded.
+  2026-11-28 (Mac session, logged on the PC 2026-12-09): owner answered Q197 yes (when the macOS process tap stays
+  silent while a song plays, a Popup says the audio Widgets need the audio permission and Enter opens System Settings;
+  a new Event, the tap tries again every 10 s; PR #174). The Mac session's other answers (Q188-Q196) are in #174's body.
   2026-11-28, evening (PC): owner answered Q198 yes (during start-up tries a Client connect or a play tries at once,
   at most every 5 s), Q199 yes (a Spotify refusal ends every retry, not only start-up's), Q200 yes (a keyring not ready
   at start isn't a logout when logged in last time), Q201 yes (`-h` = `--help`), Q202 yes (a play pressed during a

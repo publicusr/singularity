@@ -357,6 +357,16 @@ fn on_the_pixel_tier_home_is_the_font_s_own_house_drawn_big() {
     };
     // a system font has ⌂ (here the bundled one stands in, drawing its box)
     crate::bigtext::pretend_system_has(true);
+    // Q243: while that font is still being looked for, the dots; drawing never waits for the look
+    crate::bigtext::pretend_still_finding_any(true);
+    let th = crate::theme::builtin("singularity").unwrap();
+    let mut app = pixel_app();
+    let (buf, apc) = draw_px(&mut app, &th);
+    crate::bigtext::pretend_still_finding_any(false);
+    let home = entry(&app, 0).unwrap();
+    assert!(!apc.contains("f=32"), "no big ⌂ yet: {apc:.200}");
+    assert!(dot_rows(&buf, Rect::new(home.x + 1, home.y, 2 * home.height, home.height)).iter().any(|&n| n > 0), "the dots meanwhile");
+    // once it's found, the big ⌂
     for theme in ["singularity", "classic"] {
         let th = crate::theme::builtin(theme).unwrap();
         let mut app = pixel_app();
