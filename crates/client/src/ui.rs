@@ -3888,7 +3888,7 @@ mod tests {
             Modal::Menu => {
                 app.open_queue_menu(0, Some((20, 3)));
                 let m = app.menu_mut().unwrap();
-                let more: Vec<_> = (0..50).map(|i| (format!("Item {i}"), m.items[0].1.clone())).collect();
+                let more: Vec<_> = (0..50).map(|i| (format!("Item {i}"), m.items[0].1)).collect();
                 m.items.extend(more);
             }
             Modal::Help => app.run(Action::Help),
