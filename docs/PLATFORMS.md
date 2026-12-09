@@ -164,7 +164,7 @@ make its socket on a Mac. A new release is needed first.
 - [ ] Home without empty slots, a one-Card Shelf as a Spotlight, search on Home, the library on its own, Search keeps
   its query (D68–D72, D74).
 - [ ] Lyrics and the Karaoke Widget and Design (D67, D75), big text in the terminal's own font (Ghostty's config where
-  macOS keeps it, `termfont.rs`).
+  macOS keeps it, `termfont.rs`; without fontconfig the font is found by fontdb's scan of the font folders, #194).
 - [ ] Free tiling and Arrange mode (D66, D84, D87): mouse, touchpad and keyboard at the Mac's sizes; the Tray, the
   Widget picker, New design…, Delete design (#80) and its undo, the picker's hint saying "⌫ delete" (Q132, Q160); every Widget
   at the Mac's Pane sizes (#6).

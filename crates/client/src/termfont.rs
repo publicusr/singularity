@@ -5,8 +5,10 @@
 //! Which family: `SINGULARITY_BIG_FONT` when set, else the terminal's own setting (Ghostty's first `font-family`
 //! across its config files and their `config-file` includes, or in Ghostty with none set its built-in JetBrains Mono,
 //! as installed or as a Nerd Font build; kitty's `font_family`), else the system's monospace (`fc-match monospace`, where fontconfig is), else a few common monospace families.
-//! The face files come from the system font folders (`fontdb`); a family that isn't installed is skipped. None
-//! found: big text keeps the bundled font.
+//! The face files are found through fontconfig's cache (`fc-match`, a few ms) where it is installed, else (macOS, or
+//! none of the families there) by a scan of the system font folders (`fontdb`, which opens every font file: seconds
+//! when they aren't in memory, #194); a family that isn't installed is skipped. None found: big text keeps the bundled
+//! font.
 
 use std::path::{Path, PathBuf};
 
@@ -197,11 +199,17 @@ fn fc_monospace() -> Option<String> {
     fc_family(std::process::Command::new("fc-match"))
 }
 
-/// What `fc` (an `fc-match`) names as the monospace family. It runs without the Soloist key (audit S10).
-fn fc_family(mut fc: std::process::Command) -> Option<String> {
-    let out = fc.env_remove(singularity_config::host::SECRET_ENV).args(["-f", "%{family[0]}", "monospace"]).stderr(std::process::Stdio::null()).output().ok()?;
-    let s = String::from_utf8(out.stdout).ok()?;
-    (out.status.success() && !s.trim().is_empty()).then(|| s.trim().to_string())
+/// What `fc` (an `fc-match`) names as the monospace family.
+fn fc_family(fc: std::process::Command) -> Option<String> {
+    let s = fc_run(fc, &["-f", "%{family[0]}", "monospace"])?;
+    (!s.trim().is_empty()).then(|| s.trim().to_string())
+}
+
+/// What `fc` (an `fc-match`) prints with `args`; None when it isn't installed or fails. It runs without the Soloist key
+/// (audit S10, #112).
+fn fc_run(mut fc: std::process::Command, args: &[&str]) -> Option<String> {
+    let out = fc.env_remove(singularity_config::host::SECRET_ENV).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// A variable font's file (Google's `Name[wght].ttf`, `…-VF`): fontdue draws only its default instance, so a static
@@ -225,19 +233,81 @@ fn pick(db: &fontdb::Database, family: &str, weight: u16) -> Option<fontdb::ID> 
         .map(|f| f.id)
 }
 
+/// One face as fontconfig's cache describes it (`FC_FORMAT`), without opening the font file.
+struct FcFace {
+    families: Vec<String>,
+    file: PathBuf,
+    /// the face's index in its file; a variable font's named instance has its number in the upper 16 bits
+    index: u32,
+    /// fontconfig's scale: 80 regular, 180 semibold, 200 bold
+    weight: f32,
+    /// upright (fontconfig's slant 0, roman)
+    upright: bool,
+}
+
+/// What `fc-match` prints of a face: index, weight, slant, its families (comma-separated), then the file (last, so a
+/// `|` in a path is kept).
+const FC_FORMAT: &str = "%{index}|%{weight}|%{slant}|%{family}|%{file}";
+
+fn fc_face(answer: &str) -> Option<FcFace> {
+    let mut f = answer.splitn(5, '|');
+    let (index, weight, slant, families, file) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    Some(FcFace {
+        index: index.trim().parse().ok()?,
+        weight: weight.trim().parse().ok()?,
+        upright: slant.trim().parse::<f32>().ok()? == 0.0,
+        families: families.split(',').map(|n| n.trim().to_string()).collect(),
+        file: PathBuf::from(file),
+    })
+}
+
+/// `family`'s regular and bold faces as fontconfig has them (`fc` makes an `fc-match`): an answer from its cache in a
+/// few ms, where fontdb's scan opens every font file on the system. None when fontconfig isn't there, or names another
+/// family (it always names some font: a substitute when `family` isn't installed).
+///
+/// The same choice as `pick`: upright, normal width, nearest the weight; not the variable font's own entry, whose
+/// weight is a range (`variable=false`; fontconfig then prefers a static file, or a named instance of the same weight).
+/// fontdue draws only a variable font's default instance, so a named instance is read as its file's face (the lower 16
+/// bits) and is no bold, as fontdb sees such a file.
+fn fc_find(family: &str, fc: impl Fn() -> std::process::Command) -> Option<TermFont> {
+    let ask = |weight: &str| {
+        let pattern = format!("{family}:weight={weight}:slant=roman:width=normal:variable=false");
+        let f = fc_face(&fc_run(fc(), &["-f", FC_FORMAT, &pattern])?)?;
+        (f.upright && f.families.iter().any(|n| n.eq_ignore_ascii_case(family))).then_some(f)
+    };
+    let read = |f: &FcFace| Some(Face { data: std::fs::read(&f.file).ok()?, index: f.index & 0xffff });
+    let regular = read(&ask("regular")?)?;
+    let bold = ask("bold").filter(|b| b.weight >= 180.0 && b.index >> 16 == 0).and_then(|b| read(&b));
+    let bold = bold.unwrap_or_else(|| Face { data: regular.data.clone(), index: regular.index });
+    Some(TermFont { family: family.to_string(), regular, bold })
+}
+
 fn face(db: &fontdb::Database, id: fontdb::ID) -> Option<Face> {
     db.with_face_data(id, |data, index| Face { data: data.to_vec(), index })
 }
 
-/// The terminal's font, found once (a scan of the system's font folders, a few tens of ms): `None` when no candidate
-/// family is installed.
+/// The system's fonts as fontdb finds them: a scan that parses every font file (seconds when the files aren't in
+/// memory), done at most once and shared by `find` and `with_char`.
+fn system_fonts() -> &'static fontdb::Database {
+    static DB: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    })
+}
+
+/// The terminal's font: the first candidate family fontconfig has (`fc_find`), else, where there is no fontconfig
+/// (macOS) or it has none of them, the first one fontdb's scan finds. `None` when no candidate family is installed.
 pub fn find() -> Option<TermFont> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-    candidates().into_iter().find_map(|family| {
-        let r = pick(&db, &family, 400)?;
-        let b = pick(&db, &family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= 600)).unwrap_or(r);
-        Some(TermFont { family: family.clone(), regular: face(&db, r)?, bold: face(&db, b)? })
+    let families = candidates();
+    families.iter().find_map(|f| fc_find(f, || std::process::Command::new("fc-match"))).or_else(|| {
+        let db = system_fonts();
+        families.iter().find_map(|family| {
+            let r = pick(db, family, 400)?;
+            let b = pick(db, family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= 600)).unwrap_or(r);
+            Some(TermFont { family: family.clone(), regular: face(db, r)?, bold: face(db, b)? })
+        })
     })
 }
 
@@ -247,15 +317,8 @@ pub fn find() -> Option<TermFont> {
 pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
     let has = |data: &[u8], index: u32| ttf_parser::Face::parse(data, index).is_ok_and(|f| f.glyph_index(c).is_some());
     let pattern = format!("{}:charset={:x}", family.unwrap_or("monospace"), c as u32);
-    let out = std::process::Command::new("fc-match")
-        .env_remove(singularity_config::host::SECRET_ENV)
-        .args(["-s", "-f", "%{file}|%{index}\\n", &pattern])
-        .stderr(std::process::Stdio::null())
-        .output();
-    if let Ok(out) = out
-        && out.status.success()
-    {
-        for line in String::from_utf8_lossy(&out.stdout).lines().take(64) {
+    if let Some(out) = fc_run(std::process::Command::new("fc-match"), &["-s", "-f", "%{file}|%{index}\\n", &pattern]) {
+        for line in out.lines().take(64) {
             let Some((file, index)) = line.rsplit_once('|') else { continue };
             let index = index.trim().parse().unwrap_or(0);
             if let Ok(data) = std::fs::read(file)
@@ -265,8 +328,7 @@ pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
             }
         }
     }
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
+    let db = system_fonts();
     let mut faces: Vec<&fontdb::FaceInfo> = db.faces().collect();
     faces.sort_by_key(|f| (!f.monospaced, f.style != fontdb::Style::Normal, f.weight.0.abs_diff(400)));
     faces.into_iter().find_map(|f| db.with_face_data(f.id, |data, index| has(data, index).then(|| Face { data: data.to_vec(), index })).flatten())
@@ -385,26 +447,74 @@ mod tests {
         assert!(!variable(Path::new("NotoSansMono-Bold.ttf")));
     }
 
-    /// #112: `fc-match` is found on `PATH` and never sees the Soloist key (audit S10). The stand-in prints the key it
-    /// was handed, or a family name when it has none.
-    #[test]
-    fn fc_match_runs_without_the_soloist_key() {
+    /// A stand-in `fc-match` with `body` as its script, in a scratch folder to put on `PATH`, and the command that runs
+    /// it, with the Soloist key in its environment when `key`.
+    fn fake_fc_match(body: &str) -> (tempfile::TempDir, impl Fn(bool) -> std::process::Command + use<>) {
         use singularity_config::host::SECRET_ENV;
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("fc-match");
         // written by a child process, so no other test's child can hold it open for writing when it runs
         // ("Text file busy")
-        let body = format!("#!/bin/sh\nprintf '%s' \"${{{SECRET_ENV}:-Fake Mono}}\"\n");
-        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body]).arg(&fake).status().unwrap().success());
-        let fc = |key: bool| {
+        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", body]).arg(&fake).status().unwrap().success());
+        let path = dir.path().to_path_buf();
+        let fc = move |key: bool| {
             let mut c = std::process::Command::new("fc-match");
-            c.env("PATH", dir.path());
+            c.env("PATH", &path);
             if key {
                 c.env(SECRET_ENV, "fake-key");
             }
             c
         };
+        (dir, fc)
+    }
+
+    /// #112: `fc-match` is found on `PATH` and never sees the Soloist key (audit S10). The stand-in prints the key it
+    /// was handed, or a family name when it has none.
+    #[test]
+    fn fc_match_runs_without_the_soloist_key() {
+        use singularity_config::host::SECRET_ENV;
+        let (_dir, fc) = fake_fc_match(&format!("#!/bin/sh\nprintf '%s' \"${{{SECRET_ENV}:-Fake Mono}}\"\n"));
         assert_eq!(fc_family(fc(false)), Some("Fake Mono".into()), "the stand-in on the scratch PATH answers");
         assert_eq!(fc_family(fc(true)), Some("Fake Mono".into()), "a key in the environment is not passed on");
+    }
+
+    /// #194: the terminal's font from fontconfig's answer (no scan of every font), used only when it is the family
+    /// asked for: `fc-match` always names some font, another family when the one asked for isn't installed. The
+    /// stand-in answers from the pattern it is given (the last argument); the bundled Noto Sans files stand in for the
+    /// faces.
+    #[test]
+    fn fc_matchs_answer_is_used_only_when_it_is_the_family_asked_for() {
+        use singularity_config::host::SECRET_ENV;
+        let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+        let (reg, bold) = (fonts.join("NotoSans-Regular.ttf"), fonts.join("NotoSans-Bold.ttf"));
+        let (reg_data, bold_data) = (std::fs::read(&reg).unwrap(), std::fs::read(&bold).unwrap());
+        let (reg, bold) = (reg.display(), bold.display());
+        let (_dir, fc) = fake_fc_match(&format!(
+            "#!/bin/sh\nfor a; do p=$a; done\n[ -n \"${SECRET_ENV}\" ] && {{ printf '0|80|0|Leaked Mono|{reg}'; exit 0; }}\ncase \"$(printf '%s' \"$p\" | PATH=/usr/bin:/bin tr A-Z a-z)\" in\n\
+             'fake mono:'*weight=regular*|'fake mono alias:'*weight=regular*) printf '0|80|0|Fake Mono,Fake Mono Alias|{reg}';;\n\
+             'fake mono:'*weight=bold*|'fake mono alias:'*weight=bold*) printf '0|200|0|Fake Mono,Fake Mono Alias|{bold}';;\n\
+             'light mono:'*weight=regular*) printf '0|80|0|Light Mono|{reg}';;\n\
+             'light mono:'*) printf '0|80|0|Light Mono|{bold}';;\n\
+             'instance mono:'*weight=regular*) printf '262144|80|0|Instance Mono|{reg}';;\n\
+             'instance mono:'*) printf '458752|200|0|Instance Mono|{bold}';;\n\
+             'slanted mono:'*) printf '0|80|100|Slanted Mono|{reg}';;\n\
+             *) printf '0|80|0|DejaVu Sans|{bold}';;\nesac\n"
+        ));
+        let find = |family: &str| fc_find(family, || fc(false));
+
+        let f = find("Fake Mono").expect("the family asked for is used");
+        assert_eq!((f.family.as_str(), &f.regular.data, &f.bold.data), ("Fake Mono", &reg_data, &bold_data));
+        assert!(find("fake mono").is_some(), "the family's name in any case, as fontdb's");
+        assert!(find("Fake Mono Alias").is_some(), "any of the face's family names");
+
+        assert!(find("Missing Mono").is_none(), "fontconfig substituted another family: the next candidate is tried");
+        assert!(find("Slanted Mono").is_none(), "only an upright face, as fontdb's");
+
+        let f = find("Light Mono").unwrap();
+        assert_eq!(f.bold.data, reg_data, "a family without a bold face: bold is the regular one");
+        let f = find("Instance Mono").unwrap();
+        assert_eq!((f.regular.index, &f.bold.data), (0, &reg_data), "a variable font's named instance draws as its default: no bold, the face's own index");
+
+        assert!(fc_find("Leaked Mono", || fc(true)).is_none() && fc_find("Fake Mono", || fc(true)).is_some(), "fc-match runs without the Soloist key (#112)");
     }
 }
