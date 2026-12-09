@@ -1757,6 +1757,21 @@ mod tests {
         assert!(!file.exists(), "a real logout keeps it");
     }
 
+    /// #147: with no D-Bus to serve on (a headless box), MPRIS is off for good: not a task that stopped, tried again and
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mpris_without_a_bus_is_off_not_restarted() {
+        let hub = test_hub();
+        let mut events = hub.events.subscribe();
+        let dir = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", dir.path().join("no-bus").display());
+        os_media::start(&hub, Some(os_media::Options { address: Some(address), notify: Default::default() }));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(hub.stopped_tasks.lock().await.is_empty(), "the health view names it as stopped");
+        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error { .. })), "the Clients were told");
+    }
+
     /// A1: a background task that panics is named in the health view and started again.
     #[tokio::test]
     async fn a_background_task_that_panics_is_restarted_and_named() {

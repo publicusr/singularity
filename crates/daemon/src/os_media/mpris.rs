@@ -32,7 +32,16 @@ pub fn not_wanted() {}
 pub async fn run(hub: Arc<Hub>, opts: Options) {
     if let Err(e) = serve(hub, opts).await {
         tracing::warn!("MPRIS is off: {e}");
+        if no_bus(&e) {
+            // that won't change by trying again: stay off rather than end, which the supervisor restarts (#147)
+            std::future::pending::<()>().await;
+        }
     }
+}
+
+/// Whether `e` means there's no bus to serve on: no address for one, or nothing answering there.
+fn no_bus(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::Address(_) | zbus::Error::Connection(..))
 }
 
 async fn serve(hub: Arc<Hub>, opts: Options) -> zbus::Result<()> {
