@@ -114,6 +114,9 @@ async fn main() -> anyhow::Result<()> {
         bigtext::warm();
     }
     let mut tui = ratatui::init();
+    // ratatui's hook gives the terminal back on any panic; the font look's is caught and the Client goes on, so it
+    // keeps the terminal (its reason is said at the end, `bigtext::failed`)
+    std::panic::set_hook(bigtext::sparing_the_look(std::panic::take_hook()));
     execute!(stdout(), EnableMouseCapture, EnableFocusChange, EnableBracketedPaste)?;
     // the terminal's own pointer, whatever an earlier run (or another app) left
     stdout().write_all(arrange::pointer_shape_seq("").as_bytes())?;

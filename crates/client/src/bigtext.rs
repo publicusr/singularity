@@ -64,11 +64,31 @@ fn fonts() -> &'static Fonts {
 /// session (all big text, or only Home's ⌂), and the Client says so once it has given the terminal back ([`failed`]).
 static FAILED: OnceLock<String> = OnceLock::new();
 
+/// The thread [`warm`] looks on: a panic there is caught and reported at the end ([`failed`]), so the panic hook leaves
+/// the terminal alone for it ([`spares`]).
+const LOOK_THREAD: &str = "font-look";
+
+/// Whether a panic on the thread named `thread` is the font look's: caught, the Client goes on, the terminal stays as
+/// it is (every other thread's panic restores it, as `ratatui::init`'s hook does).
+pub fn spares(thread: Option<&str>) -> bool {
+    thread == Some(LOOK_THREAD)
+}
+
+/// A panic hook for the Client: `restore` (`ratatui::init`'s, which gives the terminal back), except for a panic on
+/// the font look's thread ([`spares`]).
+pub fn sparing_the_look(restore: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static> {
+    Box::new(move |info| {
+        if !spares(std::thread::current().name()) {
+            restore(info);
+        }
+    })
+}
+
 /// Find the fonts now, once, on a thread of their own, so the first big text doesn't wait for the scan (`ready`).
 pub fn warm() {
     static WARM: std::sync::Once = std::sync::Once::new();
     WARM.call_once(|| {
-        std::thread::spawn(|| {
+        let look = std::thread::Builder::new().name(LOOK_THREAD.into()).spawn(|| {
             let found = std::panic::catch_unwind(|| {
                 fonts();
                 FOUND.get_or_init(find_any);
@@ -78,6 +98,9 @@ pub fn warm() {
                 let _ = FAILED.set(why.unwrap_or_else(|| "a panic".into()));
             }
         });
+        if let Err(e) = look {
+            let _ = FAILED.set(format!("no thread to look on: {e}"));
+        }
     });
 }
 
@@ -426,6 +449,33 @@ mod tests {
         assert!(!scanned(&fonts, &found, Some('⌂')), "the ⌂ waits for its system font");
         let _ = found.set(vec![]);
         assert!(scanned(&fonts, &found, Some('⌂')), "found (none has it: the dots, not a wait)");
+    }
+
+    /// A panic in the font look is caught and the Client goes on, so the hook must not give the terminal back for it;
+    /// a panic on any other thread still does (`ratatui::init`'s hook, here a recorder standing in for it).
+    #[test]
+    fn only_the_font_looks_panic_keeps_the_terminal() {
+        use std::sync::{Arc, Mutex};
+        assert!(spares(Some(LOOK_THREAD)));
+        assert!(!spares(None) && !spares(Some("main")) && !spares(Some("tokio-runtime-worker")));
+        // the hook as the Client sets it, over a stand-in that notes which threads it restored for (and passes every
+        // panic on to the test harness's own hook, so other tests' messages still show)
+        let before: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> = Arc::from(std::panic::take_hook());
+        let restored = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (seen, chained) = (restored.clone(), before.clone());
+        std::panic::set_hook(sparing_the_look(move |info| {
+            seen.lock().unwrap().push(std::thread::current().name().unwrap_or("").to_string());
+            chained(info);
+        }));
+        for name in [LOOK_THREAD, "q243-other"] {
+            let t = std::thread::Builder::new().name(name.into()).spawn(|| panic!("a test panic")).unwrap();
+            assert!(t.join().is_err());
+        }
+        let back = before.clone();
+        std::panic::set_hook(Box::new(move |info| back(info)));
+        let restored = restored.lock().unwrap();
+        assert!(restored.iter().any(|n| n == "q243-other"), "another thread's panic restores the terminal: {restored:?}");
+        assert!(!restored.iter().any(|n| n == LOOK_THREAD), "the font look's doesn't: {restored:?}");
     }
 
     #[test]
