@@ -482,14 +482,18 @@ pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, nam
     r
 }
 
+/// How many times, and how far apart, a missing file is looked for before the defaults are written (200 ms in all).
+const APPEAR_LOOKS: u32 = 5;
+const APPEAR_STEP: std::time::Duration = std::time::Duration::from_millis(40);
+
 /// Whether `path` is there, or turns up within a moment: an editor that saves by removing the file and writing it anew
 /// leaves a gap, and the defaults must never land in it (#147).
 fn appears(path: &Path) -> bool {
-    for _ in 0..5 {
+    for _ in 0..APPEAR_LOOKS {
         if path.exists() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::thread::sleep(APPEAR_STEP);
     }
     path.exists()
 }
@@ -1094,7 +1098,7 @@ minutes = 3
             let (p, mine) = (p.clone(), mine.clone());
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(60));
-                std::fs::write(&p, mine).unwrap();
+                write_atomic(&p, &mine).unwrap();
             })
         };
         let r = load_config(&p);

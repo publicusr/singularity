@@ -453,7 +453,13 @@ async fn follow_config(notify: Arc<std::sync::atomic::AtomicBool>) {
     let mut first = true;
     loop {
         if first || watched.changed() {
-            let r = singularity_config::load_config(&path);
+            // (a missing file is waited for a moment: off the async workers)
+            let at = path.clone();
+            let r = match tokio::task::spawn_blocking(move || singularity_config::load_config(&at)).await {
+                Ok(r) => r,
+                // a panic stays a panic, for the supervisor
+                Err(e) => std::panic::resume_unwind(e.into_panic()),
+            };
             // the start's problems the Daemon logged with its Engine assembly; a save's are new
             for p in r.problems.iter().filter(|_| !first) {
                 tracing::warn!("{p}");
