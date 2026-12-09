@@ -1152,7 +1152,12 @@ flowchart LR
   Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from the system font folders (`fontdb`), the static file
   before a variable one, bold the family's bold (≥ 600) or its regular. The bundled Noto Sans stays for characters the
   terminal's font lacks and when none is found. Line metrics come from the font (`bigtext::ascent()`/`line()`). The
-  scan runs on a thread at startup (pixel tier only). Lyrics and Karaoke both use it. Tests keep the bundled font so
+  scan runs on a thread at startup (pixel tier only), and no frame waits for it (2026-12-09, Q243: on a PC with
+  thousands of font files it takes seconds when they aren't in memory, and a first frame that drew big text froze the
+  start that long): until the terminal's font is found, the lyrics and Karaoke draw as on the cell tier, and Home's ⌂
+  in its dots until the system font with ⌂ is found too; the frame after has big text, a held view on the same line
+  (`bigtext::ready`). Cells first is as built; whether a short wait before falling back is wanted is the owner's
+  question (f), pending. Lyrics and Karaoke both use it. Tests keep the bundled font so
   they don't depend on the PC. **Listening**: the big Pane pinned its numbers to the bottom, leaving the rows between
   the grid (or the breakdown) and them empty ("a ton of dead space"); the parts now stack a row apart and the block is
   centred in the Pane's height (`the_big_listening_pane_keeps_its_numbers_close_under_the_grid`, ten sizes).

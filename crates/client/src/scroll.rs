@@ -161,6 +161,15 @@ impl Follow {
         self.held.set(Some((to, Instant::now())));
     }
 
+    /// The rows were numbered anew (wrapped for another layout): the view, and where the wheel holds it, move to `to`
+    /// of the rows they were on. The hold keeps its time.
+    pub fn renumber(&self, to: impl Fn(usize) -> usize) {
+        self.shown.set(to(self.shown.get()));
+        if let Some((at, t)) = self.held.get() {
+            self.held.set(Some((to(at), t)));
+        }
+    }
+
     /// Whether the wheel has the view.
     pub fn held(&self) -> bool {
         self.held.get().is_some_and(|(_, t)| t.elapsed() < HOLD)

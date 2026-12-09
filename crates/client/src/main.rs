@@ -228,6 +228,10 @@ async fn main() -> anyhow::Result<()> {
     let _ = stdout().write_all(arrange::pointer_shape_seq("").as_bytes());
     let _ = execute!(stdout(), DisableMouseCapture, DisableFocusChange, DisableBracketedPaste);
     ratatui::restore();
+    // (said once the screen is the shell's again: the Client has no log of its own)
+    if let Some(why) = bigtext::failed() {
+        eprintln!("singularity: finding the fonts for big text failed, so it kept to the cells ({why})");
+    }
     res
 }
 
