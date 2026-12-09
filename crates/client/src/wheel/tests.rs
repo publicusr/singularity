@@ -385,6 +385,43 @@ fn a_big_queues_two_row_songs_take_the_pointer_and_the_wheel_song_by_song() {
     assert_eq!((app.queue_view.sel, app.queue_view.top), (0, n - 1));
 }
 
+/// #148 (Q146): the library and queue popups (D87: their Panes' lists, where no Pane shows them) under the wheel as
+/// over their Panes: the view a row a notch, notch by notch to its end, the highlight where it is, every notch
+/// changing what the box shows; a notch up comes back a row.
+#[test]
+fn the_library_and_queue_popups_wheel_their_view_as_their_panes_do() {
+    for (w, show) in [(Widget::Library, Action::ShowLibrary), (Widget::Queue, Action::ShowQueue)] {
+        let mut app = app();
+        (cases(w)[0].set)(&mut app);
+        app.layout = Node::pane(Widget::Home).into();
+        render(&mut app);
+        app.run(show);
+        let mut last = render(&mut app);
+        let r = app.overlays.first().copied().unwrap_or_else(|| panic!("{w}: no popup"));
+        let at = |app: &App| if w == Widget::Library { (app.sidebar.sel, app.sidebar.top) } else { (app.queue_view.sel, app.queue_view.top) };
+        let (x, y) = (r.x + r.width / 3, r.y + r.height / 2);
+        let mut n = 0;
+        loop {
+            wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+            let now = render(&mut app);
+            if at(&app).1 == n {
+                // its end: nothing moves
+                assert!(cells(&now, r) == cells(&last, r), "{w}: past the end");
+                break;
+            }
+            n += 1;
+            assert_eq!(at(&app), (0, n), "{w}: notch {n}: the view a row, the highlight where it was");
+            assert!(cells(&now, r) != cells(&last, r), "{w}: notch {n} moved nothing\n{}", text(&now, r));
+            last = now;
+            assert!(n < 100, "{w}: the wheel never reaches the end");
+        }
+        assert!(n >= 10, "{w}: the popup holds more than fits ({n} notches to its end)");
+        wheel(&mut app, MouseEventKind::ScrollUp, x, y, 1);
+        assert!(cells(&render(&mut app), r) != cells(&last, r), "{w}: a notch up moved nothing");
+        assert_eq!(at(&app), (0, n - 1));
+    }
+}
+
 /// Every Widget's name in a saved Design reads back as that Widget.
 #[test]
 fn every_widget_name_reads_back() {

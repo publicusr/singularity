@@ -293,10 +293,17 @@ fn the_picker_scrolls_with_arrows_and_the_wheel_and_a_click_outside_closes_it() 
     assert_eq!(a.widget_picker().unwrap().sel, 2);
     key(&mut a, KeyCode::Up);
     assert_eq!(a.widget_picker().unwrap().sel, 1);
+    // the wheel moves the view to its end and leaves the highlight (#148)
     for _ in 0..n + 3 {
         mouse(&mut a, MouseEventKind::ScrollDown, 1, 1);
     }
-    assert_eq!(a.widget_picker().unwrap().sel, n - 1, "the wheel stops at the end");
+    render(&mut a);
+    assert_eq!(a.widget_picker().unwrap().sel, 1, "the wheel leaves the highlight");
+    assert!(a.popup_view.scrolls() && a.hit_rect(&Hit::PickWidget(n - 1)).is_some(), "the wheel took the view to its end");
+    for _ in 0..n + 3 {
+        key(&mut a, KeyCode::Down);
+    }
+    assert_eq!(a.widget_picker().unwrap().sel, n - 1, "↓ stops at the end");
     // the highlighted row is drawn, below the line
     render(&mut a);
     assert!(a.hit_rect(&Hit::PickWidget(n - 1)).is_some(), "the list scrolled with its highlight");

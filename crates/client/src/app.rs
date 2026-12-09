@@ -702,6 +702,9 @@ pub struct App {
     pub focus: Option<PaneId>,
     /// the popup open, if any (D83): one at a time
     pub(crate) popup: Option<Popup>,
+    /// the open popup's list under the wheel (#148): its view, which the wheel scrolls and keys bring back to the
+    /// highlight; a popup opening starts it afresh (the library and queue popups keep their Panes' own)
+    pub(crate) popup_view: crate::scroll::WheelView,
     /// how far the wizard is scrolled (when taller than the screen)
     pub wizard_scroll: crate::scroll::TextScroll,
     pub toast: Option<(String, Instant)>,
@@ -864,6 +867,7 @@ impl App {
             home: None,
             focus: Node::singularity().pane_of(Widget::Home),
             popup: None,
+            popup_view: Default::default(),
             wizard_scroll: Default::default(),
             toast: None,
             quit: false,
@@ -1473,7 +1477,12 @@ impl App {
             Some(code) if !self.typing() => KeyEvent::new(code, KeyModifiers::NONE),
             _ => k,
         };
-        // what's on top takes the keys (D83)
+        // what's on top takes the keys (D83); a list's view the wheel took comes back to its highlight first (#148)
+        if let Some(m) = self.modal()
+            && self.modal_back_to_highlight(m, k)
+        {
+            return;
+        }
         match self.modal() {
             Some(Modal::Palette) => return self.palette_key(k),
             Some(Modal::Picker) => return self.picker_key(k),
@@ -3323,7 +3332,8 @@ macro_rules! modals {
         /// Adding a popup? Make it a variant here and in [`Popup`]; the compiler then asks for its arms in
         /// `Popup::modal`, `App::modal_scroll` (what the wheel does in it), the key and click handling and `ui`'s
         /// `layer_rect`/`draw_layer`, and the popup tests in `ui.rs` open it with every wheel there is and over the
-        /// wizard. Lists scroll with `scroll::moved`, tall text with a `scroll::TextScroll`.
+        /// wizard. The wheel scrolls a list's view (`scroll::WheelView`, #148), keys move its highlight with
+        /// `scroll::moved`; tall text scrolls with a `scroll::TextScroll`.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub(crate) enum Modal {
             $($(#[$doc])* $v,)*
@@ -3477,6 +3487,7 @@ impl App {
         // let go where it is (Q103)
         self.gesture_interrupted();
         self.popup = Some(p);
+        self.popup_view = Default::default();
     }
 
     /// Close popup `m`, if it's the one open (an action it ran may have opened another: that one stays).
@@ -3528,49 +3539,42 @@ impl App {
     /// The wheel in `modal`, `rows` rows down (negative: up), wherever the pointer is. Every popup decides here: no
     /// catch-all arm, so a new one can't be added without saying what scrolling does in it.
     pub(crate) fn modal_scroll(&mut self, modal: Modal, rows: i32) {
-        use crate::scroll::moved;
+        // a list's view moves and its highlight stays, as over a Pane (#148, Q146); keys bring the view back to it
+        // (`App::modal_back_to_highlight`)
         match modal {
             Modal::Palette => {
-                let n = self.palette_items().len();
-                if let Some(p) = self.palette_mut() {
-                    p.selected = moved(p.selected, rows, n);
+                if let Some(sel) = self.palette().map(|p| p.selected) {
+                    self.popup_view.by(rows, sel);
                 }
             }
-            // each step previews: only when the selection really moves
+            // (nothing previews: the selection doesn't move)
             Modal::Picker => {
-                if let Some(p) = self.picker() {
-                    let to = moved(p.sel, rows, p.items.len());
-                    if to != p.sel {
-                        self.picker_select(to);
-                    }
+                if let Some(sel) = self.picker().map(|p| p.sel) {
+                    self.popup_view.by(rows, sel);
                 }
             }
             Modal::WidgetPicker => {
-                let n = self.widget_choices().len();
-                if let Some(p) = self.widget_picker_mut() {
-                    p.sel = moved(p.sel, rows, n);
+                let (at, _) = crate::panemenu::sel_line(self);
+                self.popup_view.by(rows, at);
+            }
+            // their Panes' own lists, as over their Panes
+            Modal::Library => self.sidebar.scroll(rows as i64),
+            Modal::Queue => self.queue_view.scroll(rows),
+            Modal::Adding => {
+                if let Some(sel) = self.adding().map(|a| a.sel) {
+                    self.popup_view.by(rows, sel);
                 }
             }
-            // as over their Panes: the highlight moves (and the list's window follows it)
-            Modal::Library => {
-                let n = crate::sidebar::len(self);
-                self.sidebar.move_sel(rows as i64, n);
-            }
-            Modal::Queue => {
-                let n = self.playback.queue.len();
-                self.queue_view.move_sel(rows as i64, n);
-            }
-            Modal::Adding => self.adding_move(rows),
-            // the row after the devices is the Jam's
+            // (on the Jam's row, after the devices, the last devices show)
             Modal::Devices => {
-                let n = self.devices.len() + 1;
-                if let Some(Popup::Devices { sel }) = self.popup.as_mut() {
-                    *sel = moved(*sel, rows, n);
+                let last = self.devices.len().saturating_sub(1);
+                if let Some(sel) = self.devices_sel() {
+                    self.popup_view.by(rows, sel.min(last));
                 }
             }
             Modal::Menu => {
-                if let Some(m) = self.menu_mut() {
-                    m.selected = moved(m.selected, rows, m.items.len());
+                if let Some(sel) = self.menu().map(|m| m.selected) {
+                    self.popup_view.by(rows, sel);
                 }
             }
             Modal::Help | Modal::Health => {
@@ -3590,6 +3594,49 @@ impl App {
             // one line to type in, a short notice, a yes/no: nothing to scroll
             Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign => {}
         }
+    }
+
+    /// A key in popup `modal` (#148, as `back_to_highlight` over a Pane): a list's view the wheel took follows its
+    /// highlight again; a key that acts on the highlight (Enter, Delete; in the library popup →, in the picker
+    /// Backspace, which deletes there) while it isn't on screen only brings it back (true: the key is used up), so
+    /// nothing acts on a row unseen. Every popup decides here: no catch-all arm.
+    fn modal_back_to_highlight(&mut self, modal: Modal, k: KeyEvent) -> bool {
+        use KeyCode::*;
+        let acts = matches!(k.code, Enter | Delete)
+            || (modal == Modal::Library && k.code == Right)
+            || (modal == Modal::Picker && k.code == Backspace);
+        let unseen = match modal {
+            Modal::Palette => self.palette().map(|p| p.selected).is_some_and(|sel| self.popup_view.back(sel)),
+            Modal::Picker => self.picker().map(|p| p.sel).is_some_and(|sel| self.popup_view.back(sel)),
+            Modal::WidgetPicker => {
+                let (at, _) = crate::panemenu::sel_line(self);
+                self.popup_view.back(at)
+            }
+            Modal::Adding => self.adding().map(|a| a.sel).is_some_and(|sel| self.popup_view.back(sel)),
+            // (the Jam's row, after the devices, always shows)
+            Modal::Devices => {
+                let n = self.devices.len();
+                let sel = self.devices_sel().unwrap_or(0);
+                self.popup_view.back(sel.min(n.saturating_sub(1))) && sel < n
+            }
+            Modal::Menu => self.menu().map(|m| m.selected).is_some_and(|sel| self.popup_view.back(sel)),
+            // their Panes' own lists
+            Modal::Library => {
+                let s = &mut self.sidebar;
+                let held = s.wheeled.holds(s.sel);
+                s.wheeled.release();
+                held && !self.hits.iter().any(|(_, h)| *h == Hit::Side(self.sidebar.sel))
+            }
+            Modal::Queue => {
+                let q = &mut self.queue_view;
+                let held = q.wheeled.holds(q.sel);
+                q.wheeled.release();
+                held && !self.hits.iter().any(|(_, h)| *h == Hit::QueueRow(self.queue_view.sel))
+            }
+            // text, forms and the rest: no highlight the wheel leaves
+            Modal::Help | Modal::Health | Modal::Wizard | Modal::Arrange | Modal::Details | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign => false,
+        };
+        acts && unseen
     }
 
     /// A mouse event while `modal` is open. The wheel scrolls the popup wherever the pointer is (so a burst, a

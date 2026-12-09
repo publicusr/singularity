@@ -817,7 +817,8 @@ def demo(t, out, env):
 def popup_wheel(t, out):
     """Wheel events never reach the Panes behind a popup: Devices and Settings are opened over an open list, and a
     notch (three reports, as Ghostty sends) goes inside the popup, on its border and outside it, over the library,
-    the list, the queue and the bars. The highlights behind must not move; the popup's own must."""
+    the list, the queue and the bars. The highlights behind must not move; the popup's view must, its highlight staying
+    where it is (#148: as over a Pane)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -869,18 +870,23 @@ def popup_wheel(t, out):
         usual = max(set(bgs), key=bgs.count)
         return next((t.screen.display[yy][tx:tx + 28].strip(" ›") for yy, c in zip(rows, bgs) if c != usual), None)
 
+    def top_row(title):
+        # the popup's first list row: below its title and the typed line
+        tx, ty = t.find(title)
+        return t.screen.display[ty + 2][tx:tx + 28].strip(" ›")
+
     def wheel_popup(title, shot, spots_down, spots_up):
         px, py = t.find(title)
-        first = chosen(title)
+        first, top = chosen(title), top_row(title)
         bg = look()
         for sx, sy in spots_down(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1))
         t.shot(f"{out}/{shot}-down.png")
-        down = chosen(title)
+        down, top_down = chosen(title), top_row(title)
         for sx, sy in spots_up(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1), down=False)
         t.shot(f"{out}/{shot}-up.png")
-        print(f"{title}: {first!r} → wheel down → {down!r} → up → {chosen(title)!r} | background unchanged:", look() == bg)
+        print(f"{title}: first row {top!r} → wheel down → {top_down!r} → up → {top_row(title)!r} | highlight {first!r} → {down!r} → {chosen(title)!r} | background unchanged:", look() == bg)
 
     # "add a pane": right-click a Pane's title → the Split row (→ lit) → an empty Pane and the Widget picker on it
     at = t.find("┌ ~/library") or t.find("~/library")
