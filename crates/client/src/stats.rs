@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 pub const TOP: usize = 10;
 /// From this inner width the three top lists stand side by side.
 const COLUMNS_FROM: u16 = 108;
-/// Below this many rows the listening clock steps aside for the summary and the lists.
+/// Below this many rows (or 24 columns) the listening clock steps aside for the summary and the lists.
 const CLOCK_FROM: u16 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +187,8 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let streak = if s.streak_days > 0 { format!(" · {}-day streak (longest {} here)", s.streak_days, s.longest_streak_days) } else { String::new() };
         lines.push(Line::Text(format!("{} · {} plays{streak}", fmt_minutes(s.minutes), s.plays), Style::Strong));
         lines.push(Line::Blank);
-        if r.height >= CLOCK_FROM {
+        // (an hour a column: narrower, it would draw over the border)
+        if r.height >= CLOCK_FROM && w >= 24 {
             lines.push(Line::Text("when you listen".into(), Style::Heading));
             lines.extend([Line::Clock(0), Line::Clock(1), Line::Clock(2), Line::ClockLabels]);
             lines.push(Line::Blank);
@@ -868,6 +869,30 @@ mod tests {
             today(&mut buf, r, &app, &th);
             assert!(!rows(&buf, r).iter().any(|l| l.trim_start().starts_with("Tue")), "{w}x{h}");
         }
+    }
+
+    /// #147: the clock is an hour a column, so it needs 24 columns; in a narrower Pane it stepped over the border.
+    #[test]
+    fn the_clock_stays_inside_a_narrow_stats_pane() {
+        let mut app = App::new(None);
+        app.stats.insert(StatsPeriod::Week, week());
+        app.page = crate::app::Page::Stats(crate::stats::StatsView { period: StatsPeriod::Week, ..Default::default() });
+        let th = app.theme.clone();
+        let mut draw = |w: u16| {
+            let r = Rect::new(2, 1, w + 2, 30);
+            let mut buf = Buffer::empty(Rect::new(0, 0, w + 8, 32));
+            draw(&mut buf, r, &mut app, &th);
+            (buf, r)
+        };
+        for w in [16u16, 20, 23] {
+            let (buf, r) = draw(w);
+            let all = rows(&buf, Rect::new(0, 0, w + 8, 32));
+            let past = rows(&buf, Rect::new(r.x + 1 + w, 0, 8 - (r.x + 1), 32));
+            assert!(past.iter().all(|l| l.trim().is_empty()), "{w} columns:\n{}", all.join("\n"));
+            assert!(!all.iter().any(|l| l.contains("when you listen")), "{w} columns: no clock");
+        }
+        let (buf, r) = draw(24);
+        assert!(rows(&buf, r).iter().any(|l| l.contains("when you listen")), "24 columns: the clock fits");
     }
 
     #[test]
