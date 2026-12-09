@@ -633,6 +633,68 @@ fn a_key_brings_a_wheeled_view_back_to_the_highlight_first() {
     assert_eq!((app.sidebar.sel, app.sidebar.top), (0, 0));
 }
 
+/// D86, #148 (review): Backspace (a Mac's delete key) removes the highlighted queued song and → opens the highlighted
+/// library row; on a highlight the wheel scrolled out of view each only brings it back, in the Panes and in their
+/// popups alike. The next press acts.
+#[test]
+fn backspace_and_right_on_an_unseen_highlight_only_bring_it_back() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    for popup in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        let mut app = App::new(Some(tx));
+        app.link = Link::Connected { version: "test".into() };
+        let mut removed = move || std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| matches!(c, singularity_proto::Command::RemoveFromQueue { .. })).count();
+        let where_ = if popup { "popup" } else { "Pane" };
+        // the queue: Backspace
+        (cases(Widget::Queue)[0].set)(&mut app);
+        app.layout = if popup { Node::pane(Widget::Home) } else { layout(Widget::Queue) }.into();
+        render(&mut app);
+        if popup {
+            app.run(Action::ShowQueue);
+            render(&mut app);
+        }
+        let r = if popup { app.overlays[0] } else { pane(&app, Widget::Queue) };
+        app.focus_on(Widget::Queue);
+        wheel(&mut app, MouseEventKind::ScrollDown, r.x + 3, r.y + r.height / 2, 30);
+        render(&mut app);
+        assert!(!app.hits.iter().any(|(_, h)| *h == Hit::QueueRow(0)), "queue {where_}: the wheel took the view away");
+        removed();
+        app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(removed(), 0, "queue {where_}: Backspace removed a song unseen");
+        render(&mut app);
+        assert!(app.hits.iter().any(|(_, h)| *h == Hit::QueueRow(0)), "queue {where_}: Backspace brought the view back");
+        app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(removed(), 1, "queue {where_}: the next Backspace removes it");
+        // the library: →
+        let mut app = app_with_library();
+        app.layout = if popup { Node::pane(Widget::Home) } else { layout(Widget::Library) }.into();
+        render(&mut app);
+        if popup {
+            app.run(Action::ShowLibrary);
+            render(&mut app);
+        }
+        let r = if popup { app.overlays[0] } else { pane(&app, Widget::Library) };
+        app.focus_on(Widget::Library);
+        app.sidebar.sel = crate::sidebar::FIXED + 1;
+        render(&mut app);
+        wheel(&mut app, MouseEventKind::ScrollDown, r.x + 3, r.y + r.height / 2, 40);
+        render(&mut app);
+        assert!(!app.hits.iter().any(|(_, h)| *h == Hit::Side(crate::sidebar::FIXED + 1)), "library {where_}: the wheel took the view away");
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!(matches!(app.page, Page::Home), "library {where_}: → opened a row unseen");
+        render(&mut app);
+        assert!(app.hits.iter().any(|(_, h)| *h == Hit::Side(crate::sidebar::FIXED + 1)), "library {where_}: → brought the view back");
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!(matches!(app.page, Page::List { .. }), "library {where_}: the next → opens it");
+    }
+}
+
+fn app_with_library() -> App {
+    let mut app = app();
+    (cases(Widget::Library)[0].set)(&mut app);
+    app
+}
+
 /// D86, a short Home's search: with the highlight in the Shelves and the wheel back up on the songs, Enter only brings
 /// the Shelves back (nothing opens unseen); the next Enter opens the highlighted Card.
 #[test]

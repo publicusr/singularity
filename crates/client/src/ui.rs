@@ -280,7 +280,7 @@ fn devices(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let shown = device_rows(area, app);
     // the selection stays in view (on the Jam row, the last devices show); the wheel scrolls the view, keys bring it
     // back (#148)
-    let first = app.popup_view.first(app.devices_sel().unwrap_or(0).min(list.len() - 1), shown, list.len());
+    let first = app.popup_view.first(app.devices_row().unwrap_or(0), shown, list.len());
     for (i, d) in list.iter().enumerate().skip(first).take(shown) {
         let y = inner.y + 1 + (i - first) as u16;
         let sel = app.devices_sel() == Some(i);
@@ -4082,6 +4082,26 @@ mod tests {
             assert!(shows(&app), "{m:?}: ↑ brought the view back to the highlight");
             assert!(modal_sel(&app, m).unwrap().abs_diff(sel) <= 1, "{m:?}: ↑ moved from the highlight");
         }
+    }
+
+    /// #148 (review): a paste into a popup's filter is typing too: the view the wheel took comes back to the highlight.
+    #[test]
+    fn a_paste_brings_a_popups_wheeled_view_back() {
+        let (w, h) = (crate::mini::MIN_W + 30, crate::mini::MIN_H);
+        let (mut app, _rx) = popup_app();
+        render(&mut app, w, h);
+        app.run(Action::Palette);
+        render(&mut app, w, h);
+        for _ in 0..10 {
+            app.mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+        }
+        render(&mut app, w, h);
+        assert!(!app.all_hits().iter().any(|(_, x)| *x == Hit::PaletteItem(0)), "the wheel took the view away");
+        app.paste("o");
+        render(&mut app, w, h);
+        assert!(app.palette_items().len() > 6, "a filter that still holds more than fits");
+        assert_eq!(app.palette().map(|p| p.selected), Some(0));
+        assert!(app.all_hits().iter().any(|(_, x)| *x == Hit::PaletteItem(0)), "the paste brought the view back to the highlight");
     }
 
     /// The library app with a queue (the queue menu has a row to open on).

@@ -115,6 +115,13 @@ impl Wheeled {
         self.held = None;
     }
 
+    /// A key: the view follows the highlight `sel` again; whether the wheel had it until now.
+    pub fn take(&mut self, sel: usize) -> bool {
+        let held = self.holds(sel);
+        self.release();
+        held
+    }
+
     /// The list changed under a view the wheel has, and the highlight's row is at `sel` now: the wheel keeps it.
     pub fn keep(&mut self, sel: usize) {
         if self.held.is_some() {
@@ -169,9 +176,12 @@ impl WheelView {
     /// A key: the view follows the highlight `sel` again. True when the wheel had the view and `sel` wasn't in it (a
     /// key that acts on the highlight then only brings it back: nothing acts on a row unseen).
     pub fn back(&mut self, sel: usize) -> bool {
-        let unseen = self.wheeled.holds(sel) && !(self.top..self.top + self.rows).contains(&sel);
+        self.wheeled.take(sel) && !(self.top..self.top + self.rows).contains(&sel)
+    }
+
+    /// The view follows the highlight again (a paste into the popup's filter).
+    pub fn release(&mut self) {
         self.wheeled.release();
-        unseen
     }
 
     /// The first row shown.

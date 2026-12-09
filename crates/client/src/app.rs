@@ -2583,6 +2583,8 @@ impl App {
             return;
         }
         let s = s.trim();
+        // typing too: a popup's view the wheel took follows its highlight again (#148)
+        self.popup_view.release();
         // into what's on top (D83)
         let top = self.modal();
         if top == Some(Modal::Wizard) && crate::setup::step(self) == crate::setup::Step::Key {
@@ -3251,7 +3253,10 @@ impl App {
     fn back_to_highlight(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;
         let moves = matches!(k.code, Up | Down | PageUp | PageDown | Home | End);
-        let acts = matches!(k.code, Enter | Delete);
+        // (→ opens a library row, Backspace, a Mac's delete key, removes a queued song: #148 review)
+        let acts = matches!(k.code, Enter | Delete)
+            || (k.code == Right && self.is_focused(Widget::Library))
+            || (k.code == Backspace && self.is_focused(Widget::Queue));
         if !(moves || acts) || self.settings_typing() {
             return false;
         }
@@ -3510,6 +3515,12 @@ impl App {
         }
     }
 
+    /// The device row the picker's list keeps in view: the highlighted one, or on the Jam's row (after the devices)
+    /// the last device.
+    pub(crate) fn devices_row(&self) -> Option<usize> {
+        self.devices_sel().map(|sel| sel.min(self.devices.len().saturating_sub(1)))
+    }
+
     /// The help's or the health check's scroll, while it's open.
     pub(crate) fn text_scroll(&self, m: Modal) -> Option<&crate::scroll::TextScroll> {
         match (&self.popup, m) {
@@ -3554,7 +3565,7 @@ impl App {
                 }
             }
             Modal::WidgetPicker => {
-                let (at, _) = crate::panemenu::sel_line(self);
+                let at = crate::panemenu::sel_line(self);
                 self.popup_view.by(rows, at);
             }
             // their Panes' own lists, as over their Panes
@@ -3565,11 +3576,9 @@ impl App {
                     self.popup_view.by(rows, sel);
                 }
             }
-            // (on the Jam's row, after the devices, the last devices show)
             Modal::Devices => {
-                let last = self.devices.len().saturating_sub(1);
-                if let Some(sel) = self.devices_sel() {
-                    self.popup_view.by(rows, sel.min(last));
+                if let Some(row) = self.devices_row() {
+                    self.popup_view.by(rows, row);
                 }
             }
             Modal::Menu => {
@@ -3597,42 +3606,31 @@ impl App {
     }
 
     /// A key in popup `modal` (#148, as `back_to_highlight` over a Pane): a list's view the wheel took follows its
-    /// highlight again; a key that acts on the highlight (Enter, Delete; in the library popup →, in the picker
-    /// Backspace, which deletes there) while it isn't on screen only brings it back (true: the key is used up), so
-    /// nothing acts on a row unseen. Every popup decides here: no catch-all arm.
+    /// highlight again; a key that acts on the highlight (Enter, Delete; in the library popup →, in the picker and the
+    /// queue popup Backspace, a Mac's delete key) while it isn't on screen only brings it back (true: the key is used
+    /// up), so nothing acts on a row unseen. Every popup decides here: no catch-all arm.
     fn modal_back_to_highlight(&mut self, modal: Modal, k: KeyEvent) -> bool {
         use KeyCode::*;
         let acts = matches!(k.code, Enter | Delete)
             || (modal == Modal::Library && k.code == Right)
-            || (modal == Modal::Picker && k.code == Backspace);
+            || (matches!(modal, Modal::Picker | Modal::Queue) && k.code == Backspace);
         let unseen = match modal {
             Modal::Palette => self.palette().map(|p| p.selected).is_some_and(|sel| self.popup_view.back(sel)),
             Modal::Picker => self.picker().map(|p| p.sel).is_some_and(|sel| self.popup_view.back(sel)),
             Modal::WidgetPicker => {
-                let (at, _) = crate::panemenu::sel_line(self);
+                let at = crate::panemenu::sel_line(self);
                 self.popup_view.back(at)
             }
             Modal::Adding => self.adding().map(|a| a.sel).is_some_and(|sel| self.popup_view.back(sel)),
             // (the Jam's row, after the devices, always shows)
             Modal::Devices => {
-                let n = self.devices.len();
-                let sel = self.devices_sel().unwrap_or(0);
-                self.popup_view.back(sel.min(n.saturating_sub(1))) && sel < n
+                let on_jam = self.devices_sel().is_some_and(|sel| sel >= self.devices.len());
+                self.devices_row().is_some_and(|row| self.popup_view.back(row)) && !on_jam
             }
             Modal::Menu => self.menu().map(|m| m.selected).is_some_and(|sel| self.popup_view.back(sel)),
             // their Panes' own lists
-            Modal::Library => {
-                let s = &mut self.sidebar;
-                let held = s.wheeled.holds(s.sel);
-                s.wheeled.release();
-                held && !self.hits.iter().any(|(_, h)| *h == Hit::Side(self.sidebar.sel))
-            }
-            Modal::Queue => {
-                let q = &mut self.queue_view;
-                let held = q.wheeled.holds(q.sel);
-                q.wheeled.release();
-                held && !self.hits.iter().any(|(_, h)| *h == Hit::QueueRow(self.queue_view.sel))
-            }
+            Modal::Library => self.sidebar.wheeled.take(self.sidebar.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::Side(self.sidebar.sel)),
+            Modal::Queue => self.queue_view.wheeled.take(self.queue_view.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::QueueRow(self.queue_view.sel)),
             // text, forms and the rest: no highlight the wheel leaves
             Modal::Help | Modal::Health | Modal::Wizard | Modal::Arrange | Modal::Details | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign => false,
         };
