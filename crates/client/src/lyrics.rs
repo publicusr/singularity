@@ -682,6 +682,34 @@ pub(crate) mod tests {
         (rows, String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// Q243 (the owner: now and then a start took 10–15 s): no frame waits for the scan of the system's fonts that big
+    /// text needs (`bigtext::warm`, thousands of faces; seconds when they aren't in memory). Until it's done the
+    /// library's ⌂, the lyrics and Karaoke draw as on the cell tier; the first frame after it has big text.
+    #[test]
+    fn a_frame_never_waits_for_the_font_scan() {
+        use crate::layout::{Axis, Node, Size};
+        use crate::pane::Widget;
+        let mut app = pixel_app(60, 101_000);
+        let top = Node::split(Axis::Horizontal, Size::Cells(40), Node::pane(Widget::Library), Node::pane(Widget::Lyrics));
+        app.layout = Node::split(Axis::Vertical, Size::Cells(50), top, Node::pane(Widget::Karaoke)).into();
+        let screen = |app: &mut App| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 80)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            let buf = t.backend().buffer().clone();
+            let rows: Vec<String> = (0..80).map(|y| (0..240).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+            let mut out = vec![];
+            app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
+            (rows, placements(&String::from_utf8_lossy(&out)).len())
+        };
+        crate::bigtext::pretend_still_finding(true);
+        let (rows, images) = screen(&mut app);
+        crate::bigtext::pretend_still_finding(false);
+        assert!(rows.iter().any(|r| r.contains("Light bends where the music falls")), "the lyrics in the cells meanwhile: {rows:#?}");
+        assert_eq!(images, 0, "no big text yet");
+        let (_, images) = screen(&mut app);
+        assert!(images > 0, "big text once the fonts are found");
+    }
+
     /// Every placement in `out`: (column, row, columns, rows), 0-based.
     pub(crate) fn placements(out: &str) -> Vec<(u16, u16, u16, u16)> {
         out.split("\x1b[")

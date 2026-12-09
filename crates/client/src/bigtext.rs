@@ -36,9 +36,16 @@ struct Fonts {
     line: f32,
 }
 
+/// The fonts big text draws in, once found ([`fonts`]).
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// The system fonts found for the `ANY_FONT` characters ([`any_font`]).
+static FOUND: OnceLock<Vec<(char, Font)>> = OnceLock::new();
+
 fn fonts() -> &'static Fonts {
-    static F: OnceLock<Fonts> = OnceLock::new();
-    F.get_or_init(|| {
+    #[cfg(test)]
+    assert!(!STILL_FINDING.with(|s| s.get()), "asked for the fonts while they are still being found: this waits for the scan");
+    FONTS.get_or_init(|| {
         let load = |b: &[u8], index: u32| Font::from_bytes(b, FontSettings { collection_index: index, ..FontSettings::default() });
         let bundled = |b: &'static [u8]| load(b, 0).expect("bundled font");
         // tests measure with the bundled font only, so they don't depend on the PC's fonts
@@ -61,6 +68,16 @@ pub fn warm() {
     });
 }
 
+/// Whether [`warm`] has found the fonts. Until then nothing draws big text: asking for the fonts would wait for the
+/// scan, a few hundred ms, and seconds when the font files aren't in memory (Q243: a start that took 10–15 s).
+pub fn ready() -> bool {
+    if cfg!(test) {
+        #[cfg(test)]
+        return !STILL_FINDING.with(|s| s.get());
+    }
+    FONTS.get().is_some() && FOUND.get().is_some()
+}
+
 /// Characters big text takes from any font on the system when the terminal's and the bundled ones lack them, as a
 /// terminal falls back for a character its font lacks: Home's ⌂ in the library (#76). Other text keeps to those
 /// fonts (a character they lack is drawn as terminal text).
@@ -76,6 +93,19 @@ thread_local! {
 #[cfg(test)]
 pub fn pretend_system_has(yes: bool) {
     SYSTEM_HAS.with(|s| s.set(yes));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// tests: the fonts are still being found (`warm`'s scan): asking for them then would wait for it
+    static STILL_FINDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: pretend the system's fonts are still being found (`true`): anything that asks for them panics, as it would
+/// wait for the scan.
+#[cfg(test)]
+pub fn pretend_still_finding(yes: bool) {
+    STILL_FINDING.with(|s| s.set(yes));
 }
 
 /// The character whose glyph draws `c`: `c`, except in tests pretending a system font has the `ANY_FONT` characters,
@@ -94,7 +124,6 @@ fn any_font(c: char) -> Option<&'static Font> {
         #[cfg(test)]
         return SYSTEM_HAS.with(|s| s.get()).then(|| &fonts().regular);
     }
-    static FOUND: OnceLock<Vec<(char, Font)>> = OnceLock::new();
     let found = FOUND.get_or_init(|| {
         let family = fonts().family.as_deref();
         ANY_FONT
