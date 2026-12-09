@@ -6,7 +6,7 @@ protocol, Visuals) is shared. Windows is out of scope (D10).
 
 Status: ✅ works (verified as noted) · 🔶 built, not yet verified there · 🔨 ticket open · ❌ missing, with the ticket ·
 ➖ not needed there. **On macOS, a row is 🔶 wherever its code moved or changed since the last run on a Mac
-(2026-10-20)**, with what was verified then in brackets; CI's `macos-latest` job doesn't count as a Mac run. Since a
+(2026-10-20)**, with what was verified then in brackets; CI's `macos` job (on the Mac's self-hosted runner, nothing live) doesn't count as a Mac run. Since a
 Mac's Daemon couldn't make its socket from 2026-10-25 until `b2c8d15` (2026-11-20), which no Mac has run, and every
 area's code has changed since, every macOS mark is 🔶 until the macOS session (#85) runs "Not yet run on macOS" below.
 Last full audit of this page against the code: **2026-11-25** (D89 wave 1, #99: every `cfg(target_os)`,
@@ -32,7 +32,7 @@ it (Linux on x86_64 and arm64, Apple Silicon Macs: Q190), librespot elsewhere (a
 
 | Engine | Linux | macOS | Lossless | Cost (measured on the Mac, an M2) |
 |--------|-------|-------|----------|-----------------------------------|
-| Soloist (ADR-0001) | ✅ default; cache capped by `engine.cache_gb` (D61, 5 GB) | 🔶 default on Apple Silicon (macOS 13+, Q188, Q190): Spotify's `osx_arm64` build as a local process, like Linux; built and CI-tested, **not yet run live** (#85); ➖ an Intel Mac (no build) | ✅ | (Linux: not measured yet, singularity-archive#71) |
+| Soloist (ADR-0001) | ✅ default; cache capped by `engine.cache_gb` (D61, 5 GB) | 🔶 default on Apple Silicon (macOS 13+, Q188, Q190): Spotify's `osx_arm64` build as a local process, like Linux; built and tested by `tools/check.sh` on the Mac, **not yet run live** (#85); ➖ an Intel Mac (no build) | ✅ | (Linux: not measured yet, singularity-archive#71) |
 | Spotify app over Connect (D51, singularity-archive#65) | 🔶 built (`spotify --minimized`), never run | 🔶 (✅ live-checked by 2026-10-20; network-change fixes awaiting the owner's re-check) | ✅ the app's own setting | app ~600 MB, 5–25 % CPU playing |
 | librespot in the Daemon (D52, singularity-archive#70) | 🔶 built, type-checked; needs `alsa-lib` to build; never run | 🔶 default on an Intel Mac; on Connect live (read-only check); playback awaits the owner | ❌ 320 kbps at most, never | Daemon ~26 MB, ~0–1 % CPU idle; playing ~1 % CPU, 28 MB |
 | Soloist in the Soloist VM (D55, singularity-archive#72) | ➖ | ➖ removed (Q189): replaced by Spotify's Mac build | — | (was ~300 MB, ~1.3 GB disk) |
@@ -49,7 +49,7 @@ build replaced it in #85 (Q188, Q189).
 | Setup wizard per Engine (1, 2) | ✅ Soloist; 🔶 app, librespot | 🔶 (✅ by 2026-10-20: app (pty + live), librespot (pty)); 🔶 native Soloist (Q188): built, not yet run live (the same steps as Linux) | — |
 | Stay logged in (3); secrets in the OS store (63) | ✅ Secret Service | 🔶 Keychain (✅ by 2026-10-20: singularity-archive#64, live round trip) | — |
 | Engine updates itself (4) | ✅ Soloist | 🔶 native Soloist (Q188): built, not yet run live (the same updater, the `osx_arm64` build); ➖ the app updates itself; librespot ships with Singularity | — |
-| Health check (5) | ✅ names missing programs (singularity-archive#77): only those the Daemon runs (#98) | 🔶 (✅ by 2026-10-20: the audio-output row names the system output (cpal), missing programs named); since #98 it names only `tar`, and `open` with the app | — |
+| Health check (5) | ✅ names missing programs (singularity-archive#77): only those the Daemon runs (#98) | 🔶 (✅ by 2026-10-20: the audio-output row names the system output (cpal), missing programs named); since #98 it names only `open`, with the app (`tar` went with the Soloist VM, Q189) | — |
 | Lossless notice and fix (6, 26, 27) | ✅ | 🔶 native Soloist (Q188): built, not yet run live (its log, as on Linux); 🔶 the app (✅ by 2026-10-20: quality level from Connect, not the exact bitrate); librespot says "320 kbps, its best" | Stream Pane's exact bitrate: Soloist only (⚠️ the app doesn't report it) |
 | Home, search, library, pages, lyrics, devices, queue, playlists, podcasts, stats, Settings (7–25, 31–35, 68–80, 83) | ✅ | 🔶 shared code, much of it new or rebuilt since (✅ by 2026-10-20: pty scenarios passed on macOS) | — |
 | Audiobooks (84, singularity-archive#62): book pages, chapters, resume, library, search | ✅ Soloist (live: a chapter played, its resume point recorded); 🔶 app (Spotify's own player: expected to play, not tried); ⚠️ librespot: Spotify refuses it chapter keys, so playing one says "Audiobooks need Soloist or the Spotify app" (D57); pages, library and search work | 🔶 native Soloist (Q188): built, not yet run live (the VM's Soloist played one, 2026-10-20); 🔶 app as on Linux; ⚠️ librespot (an Intel Mac's default) as on Linux | inherent (D57): DRM, not ours to get around |
@@ -75,15 +75,15 @@ build replaced it in #85 (Q188, Q189).
 
 Every OS-specific line of code belongs to one row below (audited 2026-11-25). Each seam picks its OS adapter in one
 place, and callers outside these files carry no `cfg`, with **one exception, the AudioTap**: its macOS-only source
-`TapSource::App` is `cfg`-gated in `tap.rs` and in two callers, `lib.rs` (`tap_again`) and `assembly.rs`
-(`Tap::AppProcess`).
+`TapSource::Process` is `cfg`-gated in `tap.rs` and in two callers, `lib.rs` (`tap_again`) and `assembly.rs`
+(`Tap::Process`).
 
 | Seam | Linux | macOS | macOS status |
 |------|-------|-------|--------------|
 | Engine (ADR-0001, D51, D52; chosen by the Engine assembly, `assembly.rs`, D77) | Soloist over its WebSocket; or the app / librespot | the same (Soloist on Apple Silicon, Q188) | see the Engines table |
-| Where Soloist runs: the Soloist runner (`soloist/runner.rs`, D89) | a local process (`Local`, `soloist/runner.rs`) | the same `Local` (the Soloist VM's runner is removed, Q189) | 🔶 CI-tested, not yet run live |
-| Engine `auto` and Soloist CPUs (`EngineKind::resolved_on`, `host::soloist_build`, `update::cdn_for`; D54, D73) | `auto` = Soloist on x86_64 and aarch64 (the build for this CPU), librespot on any other CPU | `auto` = librespot | 🔶 tested on Linux for both OSes (the OS and CPU are values) and by CI on macOS; not run on a Mac since it moved (D77, D89) |
-| Dying with the Daemon | Soloist is started with `PR_SET_PDEATHSIG` (`soloist/runner.rs`): the kernel stops it when the Daemon dies, even by SIGKILL | no such call: Soloist is stopped when the Daemon quits (`kill_on_drop`); one left by a SIGKILLed Daemon (its parent is then launchd) is stopped at the next start (`check_free`, the Host's `parent_of`) | 🔶 the SIGKILL case not tried live |
+| Where Soloist runs: the Soloist runner (`soloist/runner.rs`, D89) | a local process (`Local`, `soloist/runner.rs`) | the same `Local` (the Soloist VM's runner is removed, Q189) | 🔶 tested by `tools/check.sh` on the Mac, not yet run live |
+| Engine `auto` and Soloist CPUs (`EngineKind::resolved_on`, `host::soloist_build`, `update::cdn_for`; D73, Q190) | `auto` = Soloist on x86_64 and aarch64 (the build for this CPU), librespot on any other CPU | `auto` = Soloist on Apple Silicon (`osx_arm64`), librespot on an Intel Mac | 🔶 tested on Linux for both OSes (the OS and CPU are values) and by `tools/check.sh` on the Mac; not yet run live |
+| Dying with the Daemon | Soloist is started with `PR_SET_PDEATHSIG` (`soloist/runner.rs`): the kernel stops it when the Daemon dies, even by SIGKILL | no such call: Soloist is stopped when the Daemon quits (`kill_on_drop`); one left by a SIGKILLed Daemon (its parent is then launchd) is stopped at the next start (`check_free`, the Host's `parent_of`; macOS only, Linux's never outlives it) | 🔶 the SIGKILL case not tried live |
 | AudioTap (D16; `tap.rs`; the one seam whose `cfg` reaches its callers, see above) | `parec` on the Engine's PipeWire stream (Soloist's, or the app's); librespot in-process | librespot in-process; Core Audio process tap on Soloist's process or Spotify.app's (`process_tap.rs`, `Tap::Process`, 48 → 44.1 kHz; dev tool `examples/tap_probe.rs`) | 🔶 singularity-archive#67: live checks pending |
 | Secrets (D24; `secrets.rs`) | `secret-tool` | `/usr/bin/security` | 🔶 (✅ by 2026-10-20: singularity-archive#64) |
 | OS media integration (`os_media.rs`, D89: one module picks the adapter, owns the main-thread handover and the shared policy; `SINGULARITY_NOWPLAYING=off` turns it off on both, `SINGULARITY_DBUS=off` still works, an address in it counts only on Linux, Q99) | MPRIS on D-Bus (`os_media/mpris.rs`; its test `tests/mpris.rs` runs on Linux only) | Now Playing + remote commands (`os_media/now_playing.rs`, MediaPlayer framework, the macOS-only `objc2-*` dependencies in `daemon/Cargo.toml`; the main thread runs the run loop, tokio another thread) | 🔶 singularity-archive#68; the module (#95) not yet run on the Mac |
@@ -103,7 +103,7 @@ place, and callers outside these files carry no `cfg`, with **one exception, the
 ## Not yet run on macOS
 
 The macOS session's checklist (#85). The last run on a Mac was 2026-10-20; everything since (D62–D89) has been built
-and tested on Linux, and CI's `macos-latest` job builds it and runs its tests on every PR, but none of it has run on a
+and tested on Linux, and CI's `macos` job builds it and runs its tests on the owner's pushes once the Mac's runner is registered, but none of it has run on a
 real Mac. Each item is something to try there: tick it, or open an issue for what fails.
 
 **Before anyone uses the Mac download:** the published v0.1.0 (2026-11-02) predates `b2c8d15`, so its Daemon can't
@@ -150,7 +150,7 @@ make its socket on a Mac. A new release is needed first.
 - [ ] The stale-Daemon check: reinstall while a Daemon runs; the next Client stops the old Daemon (and only it) and
   starts the new one (singularity-archive#25).
 - [ ] "Log in to Spotify" opens the browser (`open`).
-- [ ] The health check says "Keychain", names only `tar` when it's missing (`open` only with the app), and its audio
+- [ ] The health check says "Keychain", names no program (`open` only with the app), and its audio
   output row names the Mac's output; a secret round trip in the Keychain (singularity-archive#64).
 - [ ] The LaunchAgent (`packaging/launchd/install.sh`) and the restart hint it prints (`launchctl kickstart`).
 
