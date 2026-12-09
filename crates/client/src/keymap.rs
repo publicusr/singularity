@@ -69,14 +69,21 @@ impl Chord {
             _ => {
                 let mut cs = key.chars();
                 let c = cs.next()?;
-                // (Ctrl+Shift+z would be read as Ctrl+z, a different key: not one that can be bound, #147)
-                if cs.next().is_some() || mods.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) {
+                if cs.next().is_some() {
                     return None;
                 }
                 // Shift+l is L
                 KeyCode::Char(if mods.contains(KeyModifiers::SHIFT) { c.to_ascii_uppercase() } else { c })
             }
         };
+        // a character key keeps Shift only as its capital: with Ctrl, or on a key with none (Space, 1), it would be
+        // read as the key without Shift (Ctrl+Shift+z as Ctrl+z), a different key: not one that can be bound (#147)
+        if let KeyCode::Char(c) = code
+            && mods.contains(KeyModifiers::SHIFT)
+            && (mods.contains(KeyModifiers::CONTROL) || !c.is_ascii_uppercase())
+        {
+            return None;
+        }
         Some(Chord::of(KeyEvent::new(code, mods)))
     }
 
@@ -364,5 +371,16 @@ mod tests {
         assert_eq!(m.action(ev(KeyCode::Char('z'), KeyModifiers::CONTROL)), Some(Action::UndoLayout), "Ctrl+Z still undoes");
         // Shift with Alt, or Ctrl with a key that isn't a character, still reads
         assert!(Chord::parse("Alt+Shift+l").is_some() && Chord::parse("Ctrl+Shift+Right").is_some());
+    }
+
+    /// #147: the same for every character key that would lose its Shift: a named one (Space) and one with no capital.
+    #[test]
+    fn a_shift_the_key_would_lose_is_reported() {
+        for s in ["Ctrl+Shift+Space", "Shift+Space", "Alt+Shift+Space", "Shift+1", "Ctrl+Shift+1"] {
+            assert_eq!(Chord::parse(s), None, "{s}");
+        }
+        // where Shift makes the key, it still reads
+        assert_eq!(Chord::parse("Shift+l"), Chord::parse("L"));
+        assert!(Chord::parse("Shift+Tab").is_some() && Chord::parse("Shift+F5").is_some());
     }
 }
