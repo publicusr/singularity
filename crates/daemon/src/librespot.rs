@@ -33,6 +33,9 @@ pub struct LibrespotEngine {
     pub dirs: Dirs,
     /// the AudioTap's side of the player's output
     pub feed: Arc<Feed>,
+    /// read the saved login as it starts: the Daemon's first librespot does. One started again after its task ended
+    /// waits for the Hub instead, which starts it only while the Catalogue is logged in (#185)
+    pub read_at_start: bool,
 }
 
 /// Where the last volume is kept: Connect doesn't remember it for a receiver, and starting at 50% every time
@@ -75,7 +78,7 @@ impl Engine for LibrespotEngine {
     }
 
     fn respawn(&self) -> Option<Box<dyn Engine>> {
-        Some(Box::new(LibrespotEngine { identity: self.identity.clone(), catalogue: self.catalogue.clone(), dirs: self.dirs.clone(), feed: self.feed.clone() }))
+        Some(Box::new(LibrespotEngine { identity: self.identity.clone(), catalogue: self.catalogue.clone(), dirs: self.dirs.clone(), feed: self.feed.clone(), read_at_start: false }))
     }
 
     fn spawn(self: Box<Self>) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>) {
@@ -91,7 +94,7 @@ async fn status(ev: &mpsc::Sender<EngineEvent>, s: EngineStatus) {
 }
 
 /// How a receiver starts: `start`, or what a test makes Spotify answer.
-type Starter = for<'a> fn(&'a LibrespotEngine, Credentials, Option<librespot_connect::SavedPlaybackState>) -> futures_util::future::BoxFuture<'a, anyhow::Result<Receiver>>;
+pub(crate) type Starter = for<'a> fn(&'a LibrespotEngine, Credentials, Option<librespot_connect::SavedPlaybackState>) -> futures_util::future::BoxFuture<'a, anyhow::Result<Receiver>>;
 
 /// How long a receiver that couldn't start waits before it tries again, unless a command comes first.
 const START_AGAIN: Duration = Duration::from_secs(10);
@@ -100,7 +103,7 @@ async fn run(engine: LibrespotEngine, cmds: mpsc::Receiver<Command>, ev: mpsc::S
     run_with(engine, cmds, ev, |e, creds, saved| Box::pin(start(e, creds, saved)), START_AGAIN).await
 }
 
-async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev: mpsc::Sender<EngineEvent>, start: Starter, again: Duration) {
+pub(crate) async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev: mpsc::Sender<EngineEvent>, start: Starter, again: Duration) {
     let Some(cat) = engine.catalogue.clone() else {
         let reason = "librespot plays as your Spotify login, and this Daemon runs without the Catalogue".to_string();
         status(&ev, EngineStatus::NotConfigured { reason: reason.clone() }).await;
@@ -112,19 +115,19 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
     let mut saved = None;
     // how many times in a row Spotify was out of reach while a saved state waited for it
     let mut unreachable = 0;
-    // logged out (#147): stopped, and the keyring isn't read until the next login, though it may still hold the old one
-    // for a moment
-    let mut logged_out = false;
+    // the keyring isn't read until the Hub starts it (#185): after a logout (#147: the keyring may still hold the old
+    // login for a moment), or started again after its task ended
+    let mut wait_for_login = !engine.read_at_start;
     loop {
         // the Catalogue's login; until there is one, wait for the Catalogue to log in (the Hub sends `RestartEngine`
         // then, #175): never read on its own, so it can't play as a login the Catalogue shows logged out (#185)
-        let creds = if logged_out { None } else { crate::catalogue::saved_credentials(&engine.dirs) };
+        let creds = if wait_for_login { None } else { crate::catalogue::saved_credentials(&engine.dirs) };
         let Some(creds) = creds else {
             status(&ev, EngineStatus::NotConfigured { reason: "log in to Spotify first: librespot plays as your account".into() }).await;
-            if !next_login(&mut cmds).await {
+            if next_login(&mut cmds).await.is_break() {
                 return;
             }
-            logged_out = false;
+            wait_for_login = false;
             continue;
         };
         status(&ev, EngineStatus::Starting).await;
@@ -135,7 +138,7 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
             match tokio::time::timeout(Duration::from_secs(10), cmds.recv()).await {
                 Ok(None) => return,
                 Ok(Some(Command::Logout)) => {
-                    (logged_out, saved) = (true, None);
+                    (wait_for_login, saved) = (true, None);
                     continue;
                 }
                 _ => continue,
@@ -151,7 +154,7 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                 // Catalogue's tries, until a new login (the Hub restarts the Engine when the Catalogue logs in)
                 if e.downcast_ref().is_some_and(crate::catalogue::spotify_refused) {
                     tracing::info!("librespot: Spotify refused the login; not trying again until a new login");
-                    if !next_login(&mut cmds).await {
+                    if next_login(&mut cmds).await.is_break() {
                         return;
                     }
                     continue;
@@ -160,7 +163,7 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                 match tokio::time::timeout(again, cmds.recv()).await {
                     Ok(None) => return,
                     Ok(Some(Command::Logout)) => {
-                        logged_out = true;
+                        wait_for_login = true;
                         continue;
                     }
                     _ => continue,
@@ -184,20 +187,13 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                     }
                     Some(Command::RestartEngine) => {
                         let _ = ev.send(EngineEvent::Notice("Restarting librespot…".into())).await;
-                        let _ = spirc.shutdown();
-                        // a Spirc stuck on a dead connection may never end: the restart is what should unstick it
-                        if tokio::time::timeout(Duration::from_secs(5), &mut task).await.is_err() {
-                            task.abort();
-                        }
+                        stop(&spirc, &mut task).await;
                         break false;
                     }
                     // logged out (#147): it stops playing as the account that left, and waits for the next login
                     Some(Command::Logout) => {
-                        let _ = spirc.shutdown();
-                        if tokio::time::timeout(Duration::from_secs(5), &mut task).await.is_err() {
-                            task.abort();
-                        }
-                        logged_out = true;
+                        stop(&spirc, &mut task).await;
+                        wait_for_login = true;
                         break false;
                     }
                     Some(cmd) => {
@@ -237,11 +233,7 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
                 _ = watchdog.tick() => {
                     if session.is_invalid() {
                         tracing::warn!("librespot: the connection to Spotify closed; reconnecting");
-                        let _ = spirc.shutdown();
-                        saved = tokio::time::timeout(Duration::from_secs(5), &mut task).await.ok().and_then(|r| r.ok()).flatten();
-                        if saved.is_none() {
-                            task.abort();
-                        }
+                        saved = stop(&spirc, &mut task).await;
                         break true;
                     }
                 }
@@ -256,13 +248,26 @@ async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<Command>, ev
     }
 }
 
-/// Wait for the Catalogue's next login: the Hub's `RestartEngine` when it logs in (#175), or "Restart the player";
-/// other commands do nothing meanwhile. False: the Engine is being stopped.
-async fn next_login(cmds: &mut mpsc::Receiver<Command>) -> bool {
+/// Shut the receiver down and wait for it, up to 5 s: a Spirc stuck on a dead connection may never end, so then its
+/// task is aborted. What it was playing, to pick up where it was, if it ended in time.
+async fn stop(spirc: &Spirc, task: &mut tokio::task::JoinHandle<Option<librespot_connect::SavedPlaybackState>>) -> Option<librespot_connect::SavedPlaybackState> {
+    let _ = spirc.shutdown();
+    match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
+        Ok(r) => r.ok().flatten(),
+        Err(_) => {
+            task.abort();
+            None
+        }
+    }
+}
+
+/// Wait for the Catalogue's next login: the Hub's `RestartEngine`, which it sends only while the Catalogue is logged in
+/// (#175, #185); other commands do nothing meanwhile. `Break`: the Engine is being stopped.
+async fn next_login(cmds: &mut mpsc::Receiver<Command>) -> std::ops::ControlFlow<()> {
     loop {
         match cmds.recv().await {
-            None => return false,
-            Some(Command::RestartEngine) => return true,
+            None => return std::ops::ControlFlow::Break(()),
+            Some(Command::RestartEngine) => return std::ops::ControlFlow::Continue(()),
             Some(_) => {}
         }
     }
@@ -274,7 +279,7 @@ async fn reachable(name: &str) -> bool {
     matches!(tokio::time::timeout(Duration::from_secs(10), session.apresolver().try_apresolve()).await, Ok(Ok(_)))
 }
 
-struct Receiver {
+pub(crate) struct Receiver {
     session: Session,
     spirc: Spirc,
     task: tokio::task::JoinHandle<Option<librespot_connect::SavedPlaybackState>>,
@@ -325,7 +330,7 @@ impl Sink for Tee {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -346,21 +351,21 @@ mod tests {
     /// sound), trying again 20 ms after a failure.
     fn librespot(start: Starter) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        save_login(&dir);
-        librespot_in(dir, start)
+        save_login(dir.path());
+        librespot_in(dir, start, true)
     }
 
     /// The stand-in keyring (librespot's cache file in the scratch dir) gets a login.
-    fn save_login(dir: &tempfile::TempDir) {
-        let credentials = dir.path().join("creds");
+    pub(crate) fn save_login(dir: &std::path::Path) {
+        let credentials = dir.join("creds");
         librespot_core::cache::Cache::new(Some(&credentials), None, None, None).unwrap().save_credentials(&Credentials::with_access_token("not a real token"));
     }
 
     /// librespot in `dir`, with whatever login is saved there.
-    fn librespot_in(dir: tempfile::TempDir, start: Starter) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
+    fn librespot_in(dir: tempfile::TempDir, start: Starter, read_at_start: bool) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>, tempfile::TempDir) {
         crate::catalogue::no_real_login();
         let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
-        let engine = LibrespotEngine { identity: Identity::default(), catalogue: Some(mpsc::channel(1).0), dirs, feed: Feed::new() };
+        let engine = LibrespotEngine { identity: Identity::default(), catalogue: Some(mpsc::channel(1).0), dirs, feed: Feed::new(), read_at_start };
         let (cmds, cmd_rx) = mpsc::channel(16);
         let (ev_tx, ev) = mpsc::channel(256);
         tokio::spawn(run_with(engine, cmd_rx, ev_tx, start, Duration::from_millis(20)));
@@ -405,22 +410,36 @@ mod tests {
     }
 
     /// Spotify out of reach: librespot keeps trying, so the test sees each start.
-    const UNREACHABLE: Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::unavailable("couldn't connect: network is unreachable").into()) });
+    pub(crate) const UNREACHABLE: Starter = |_, _, _| Box::pin(async { Err(librespot_core::Error::unavailable("couldn't connect: network is unreachable").into()) });
 
     /// #185: librespot follows the Catalogue's login. With no login at start it waits; a login that turns up in the
     /// keyring later (the Catalogue shows logged out, `NoSavedLogin`) isn't read by librespot on its own, at a command
     /// or on a timer. It starts when the Catalogue logs in (the Hub's `RestartEngine`, #175).
     #[tokio::test]
     async fn librespot_waits_for_the_catalogue_s_login_not_the_keyring() {
-        let (cmds, mut ev, dir) = librespot_in(tempfile::tempdir().unwrap(), UNREACHABLE);
+        let (cmds, mut ev, dir) = librespot_in(tempfile::tempdir().unwrap(), UNREACHABLE, true);
         let (n, last) = starts_within(&mut ev, Duration::from_millis(200)).await;
         assert_eq!(n, 0);
         assert!(matches!(last, Some(EngineStatus::NotConfigured { .. })), "{last:?}");
-        save_login(&dir);
+        save_login(dir.path());
         cmds.send(Command::Pause).await.unwrap();
         assert_eq!(starts_within(&mut ev, Duration::from_millis(300)).await.0, 0, "librespot read the keyring on its own");
         cmds.send(Command::RestartEngine).await.unwrap();
         assert!(starts_within(&mut ev, Duration::from_millis(300)).await.0 >= 1, "the Catalogue's login didn't start it");
+    }
+
+    /// #185: a librespot started again after its task ended (`respawn`) doesn't read the keyring as it starts, though a
+    /// login is there: it waits for the Hub, which starts it only while the Catalogue is logged in.
+    #[tokio::test]
+    async fn a_librespot_started_again_waits_for_the_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        save_login(dir.path());
+        let (cmds, mut ev, _dir) = librespot_in(dir, UNREACHABLE, false);
+        let (n, last) = starts_within(&mut ev, Duration::from_millis(200)).await;
+        assert_eq!(n, 0, "it read the keyring as it started");
+        assert!(matches!(last, Some(EngineStatus::NotConfigured { .. })), "{last:?}");
+        cmds.send(Command::RestartEngine).await.unwrap();
+        assert!(starts_within(&mut ev, Duration::from_millis(300)).await.0 >= 1, "the Hub's restart didn't start it");
     }
 
     /// #147: a logout stops librespot, and it goes back to waiting for a login, though the keyring may still hold the
