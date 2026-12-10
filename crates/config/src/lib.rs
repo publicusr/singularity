@@ -468,8 +468,8 @@ pub fn load_config(path: &Path) -> Read<Config> {
 
 /// Read a file the same way (`keys.toml` too).
 pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, name: &str, default: &str, migrations: &[Migration], target: i64) -> Read<T> {
-    if !path.exists() {
-        let _ = write_atomic(path, default);
+    if !appears(path) {
+        let _ = write_new(path, default);
     }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -480,6 +480,34 @@ pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, nam
         let _ = write_atomic(path, m);
     }
     r
+}
+
+/// How many times, and how far apart, a missing file is looked for before the defaults are written (200 ms in all).
+const APPEAR_LOOKS: u32 = 5;
+const APPEAR_STEP: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Whether `path` is there, or turns up within a moment: an editor that saves by removing the file and writing it anew
+/// leaves a gap, and the defaults must never land in it (#147).
+fn appears(path: &Path) -> bool {
+    for _ in 0..APPEAR_LOOKS {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(APPEAR_STEP);
+    }
+    path.exists()
+}
+
+/// Write `text` to `path` as `write_atomic` does, but only if there's still no file there (a save that came in the
+/// meantime is kept).
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = write_tmp(path, text)?;
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => std::fs::remove_file(&tmp),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::remove_file(&tmp),
+        // (a file system without hard links: a plain rename, as before)
+        Err(_) => std::fs::rename(&tmp, path),
+    }
 }
 
 /// Write via a temporary file and a rename, so readers never see half a file.
@@ -1057,6 +1085,30 @@ minutes = 3
         write_atomic(&p, &DEFAULT_CONFIG.replace("unfocused_fps = 30", "unfocused_fps = 20")).unwrap();
         assert!(w.changed() && !w.changed());
         assert_eq!(load_config(&p).value.visuals.unfocused_fps, 20);
+    }
+
+    /// #147: an editor that saves by removing the file and writing it anew leaves a moment with no file; a read then
+    /// must not put the defaults over the user's save.
+    #[test]
+    fn a_file_missing_for_a_moment_is_waited_for_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let mine = DEFAULT_CONFIG.replace("unfocused_fps = 30", "unfocused_fps = 20");
+        let saver = {
+            let (p, mine) = (p.clone(), mine.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                write_atomic(&p, &mine).unwrap();
+            })
+        };
+        let r = load_config(&p);
+        saver.join().unwrap();
+        assert_eq!(r.value.visuals.unfocused_fps, 20, "the save was read");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), mine, "and kept");
+        // a save that lands after the wait, just before the defaults are put in place, is kept too
+        write_new(&p, DEFAULT_CONFIG).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), mine);
+        assert!(!p.with_extension("toml.tmp").exists(), "no temporary file left");
     }
 
     #[test]

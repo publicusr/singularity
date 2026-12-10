@@ -7,6 +7,7 @@ use crate::app::{App, MenuAct};
 use crate::tracks::LIKED;
 use singularity_proto::{Command, SavedFlag, TrackRow};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Saved {
@@ -16,8 +17,9 @@ pub struct Saved {
     pending: HashMap<String, u32>,
     /// rows taken out of Liked Songs, kept to put back on a rollback
     stash: HashMap<String, (usize, TrackRow)>,
-    /// URIs asked about (so a menu's target is checked once)
-    asked: std::collections::HashSet<String>,
+    /// URIs asked about (so a menu's target is checked once), with when and how many times: a failed check sends no
+    /// answer, so one still unanswered after `ANSWER_WAIT` may be asked again, up to `ASK_TRIES` times (#147)
+    asked: HashMap<String, (Instant, u32)>,
     /// the playing track the ♥ was last checked for
     pub checked_now: Option<String>,
 }
@@ -26,7 +28,34 @@ impl Saved {
     pub fn get(&self, uri: &str) -> Option<bool> {
         self.known.get(uri).copied()
     }
+
+    /// Whether `uri` should be asked about: never asked, or asked and still unanswered after a while (a few times).
+    fn due(&self, uri: &str) -> bool {
+        match self.asked.get(uri) {
+            None => true,
+            Some((at, tries)) => !self.known.contains_key(uri) && *tries < ASK_TRIES && at.elapsed() >= ANSWER_WAIT,
+        }
+    }
+
+    /// Note that `uri` was just asked about (a try).
+    fn asked_now(&mut self, uri: &str) {
+        let tries = self.asked.get(uri).map_or(0, |(_, n)| *n);
+        self.asked.insert(uri.into(), (Instant::now(), tries + 1));
+    }
+
+    /// Every question was asked `ANSWER_WAIT` ago (tests).
+    #[cfg(test)]
+    pub fn age_asked(&mut self) {
+        for (at, _) in self.asked.values_mut() {
+            *at = at.checked_sub(ANSWER_WAIT).unwrap_or(*at);
+        }
+    }
 }
+
+/// How long an answer to "which of these are saved?" may take before the question counts as failed.
+const ANSWER_WAIT: Duration = Duration::from_secs(15);
+/// How many times a URI is asked about before it's left blank (until a page opens or it plays: `recheck_saved`).
+const ASK_TRIES: u32 = 3;
 
 /// What kind of thing a URI is, for wording.
 fn kind(uri: &str) -> &str {
@@ -85,11 +114,18 @@ impl App {
         self.saved.get(uri)
     }
 
-    /// Ask Spotify about these, once each (the current track, an open page, a menu's target).
+    /// Ask Spotify about these, once each unless no answer comes (the current track, an open page, a menu's target).
     pub fn check_saved(&mut self, uris: Vec<String>) {
-        let uris: Vec<String> = uris.into_iter().filter(|u| savable(u) && self.saved.asked.insert(u.clone())).collect();
-        if !uris.is_empty() && matches!(self.link, crate::app::Link::Connected { .. }) {
-            self.send(Command::CheckSaved { uris });
+        if !matches!(self.link, crate::app::Link::Connected { .. }) {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let uris: Vec<String> = uris.into_iter().filter(|u| savable(u) && self.saved.due(u) && seen.insert(u.clone())).collect();
+        // (only a question that went out is a try)
+        if !uris.is_empty() && self.send_ok(Command::CheckSaved { uris: uris.clone() }) {
+            for u in &uris {
+                self.saved.asked_now(u);
+            }
         }
     }
 
@@ -98,8 +134,8 @@ impl App {
     /// than one per row (#49).
     pub fn want_saved<'a>(&mut self, rows: impl Iterator<Item = &'a str>, visible: usize) {
         let rows: Vec<&str> = rows.take(50).collect();
-        if rows.iter().take(visible).any(|u| savable(u) && !self.saved.asked.contains(*u)) {
-            let batch: Vec<String> = rows.into_iter().filter(|u| savable(u) && !self.saved.asked.contains(*u)).map(String::from).collect();
+        if rows.iter().take(visible).any(|u| savable(u) && self.saved.due(u)) {
+            let batch: Vec<String> = rows.into_iter().filter(|u| savable(u) && self.saved.due(u)).map(String::from).collect();
             self.check_saved(batch);
         }
     }
@@ -279,5 +315,58 @@ mod tests {
         assert_eq!(label("spotify:playlist:x", true), "Remove from Your Library");
         assert!(!savable(LIKED) && savable("spotify:show:x") && !savable("spotify:episode:x"));
         assert_eq!(label("spotify:show:x", true), "Unfollow");
+    }
+
+    fn checks(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Vec<String>> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::CheckSaved { uris } => Some(uris),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A failed check sends no answer (#147): rows still unanswered after a while are asked about again, a few times.
+    #[test]
+    fn unanswered_rows_are_asked_again_a_few_times() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut app = App::new(Some(tx));
+        app.link = crate::app::Link::Connected { version: "test".into() };
+        let rows = ["spotify:track:a", "spotify:track:b"];
+        app.want_saved(rows.into_iter(), 2);
+        assert_eq!(checks(&mut rx), vec![vec!["spotify:track:a".to_string(), "spotify:track:b".into()]]);
+        app.want_saved(rows.into_iter(), 2);
+        assert!(checks(&mut rx).is_empty(), "the answer may still be coming");
+        // b was answered, a wasn't
+        app.saved_event(vec![SavedFlag { uri: "spotify:track:b".into(), saved: true }]);
+        let mut asked = 1;
+        loop {
+            app.saved.age_asked();
+            app.want_saved(rows.into_iter(), 2);
+            match checks(&mut rx).as_slice() {
+                [] => break,
+                [again] => assert_eq!(again, &vec!["spotify:track:a".to_string()]),
+                more => panic!("one batch at a time: {more:?}"),
+            }
+            asked += 1;
+            assert!(asked <= 10, "bounded");
+        }
+        assert_eq!(asked, ASK_TRIES, "asked again until the tries run out");
+        // a page opened asks afresh
+        app.recheck_saved("spotify:track:a");
+        assert_eq!(checks(&mut rx), vec![vec!["spotify:track:a".to_string()]]);
+    }
+
+    /// A question that couldn't go out (no Daemon yet) isn't a try: it goes as soon as the Daemon is there.
+    #[test]
+    fn rows_asked_about_before_the_daemon_is_there_are_asked_once_it_is() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut app = App::new(Some(tx));
+        let rows = ["spotify:track:a"];
+        app.want_saved(rows.into_iter(), 1);
+        assert!(checks(&mut rx).is_empty());
+        app.link = crate::app::Link::Connected { version: "test".into() };
+        app.want_saved(rows.into_iter(), 1);
+        assert_eq!(checks(&mut rx), vec![vec!["spotify:track:a".to_string()]]);
     }
 }
