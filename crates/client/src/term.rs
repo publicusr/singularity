@@ -113,6 +113,30 @@ impl MouseUnits {
     }
 }
 
+/// A writer that counts what goes through it (whether a frame's pictures sent anything).
+pub struct Counted<W> {
+    inner: W,
+    pub bytes: usize,
+}
+
+impl<W: Write> Counted<W> {
+    pub fn new(inner: W) -> Counted<W> {
+        Counted { inner, bytes: 0 }
+    }
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Wheel reports into steps (D86, #32). A terminal reports a mouse wheel and a touchpad alike, as up or down with no
 /// distance:
 ///
