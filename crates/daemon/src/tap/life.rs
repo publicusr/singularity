@@ -136,6 +136,12 @@ impl Retaps {
     }
 }
 
+/// Could the open tap hear the Engine this second? It plays out, isn't muted (the tap hears after the volume), and a
+/// tap is open. Only such seconds count towards the permission popup.
+pub fn hearable(seen: &Seen, open: bool) -> bool {
+    seen.sounding && !seen.muted && open
+}
+
 /// When to say the audio permission is missing (Q197): once per Daemon start, after the Engine has played out for
 /// [`WARN_AFTER`] in a row with only silence heard, and never once anything was heard.
 #[derive(Default)]
@@ -284,5 +290,10 @@ mod tests {
         assert!(!(0..10).any(|_| w.second(true, false)));
         assert!(!w.second(false, false));
         assert!(!(0..10).any(|_| w.second(true, false)));
+        // #197 review: playing at volume 0 for a long while is silence by design, never a popup
+        let mut w = Warning::default();
+        let muted = Seen { muted: true, ..seen() };
+        assert!(!(0..60).any(|_| w.second(hearable(&muted, true), false)));
+        assert!(!hearable(&Seen { sounding: false, ..seen() }, true) && !hearable(&seen(), false) && hearable(&seen(), true));
     }
 }

@@ -267,7 +267,7 @@ fn engine_name(of: StreamOf) -> &'static str {
 /// closed a few seconds after the Engine stops (#187), made again if the Engine restarts or the tap goes dead or deaf
 /// (Q243). If macOS hands over only silence while it plays, say once where the permission is.
 pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Feed>) {
-    use crate::tap::life::{Retaps, Seen, Step, Tapped, Warning, Why, step};
+    use crate::tap::life::{Retaps, Seen, Step, Tapped, Warning, Why, hearable, step};
     let mut open: Option<(ProcessTap, Vec<AudioObjectID>)> = None;
     let mut quiet_since = None;
     let mut warning = Warning::default();
@@ -305,9 +305,10 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
                 open = None;
             }
             Step::Open | Step::Reopen(_) => {
+                // (a quiet Engine's silence re-taps in a row are only worth debug lines)
+                let repeat = matches!(what, Step::Reopen(Why::Silence)) && retaps.silence();
                 if let Step::Reopen(why) = what {
-                    // (a quiet Engine's silence re-taps in a row are only worth a debug line)
-                    if why == Why::Silence && retaps.silence() {
+                    if repeat {
                         tracing::debug!("audio tap on {}: made again, {}", engine_name(of), why.text());
                     } else {
                         tracing::info!("audio tap on {}: made again, {}", engine_name(of), why.text());
@@ -328,7 +329,11 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
                 });
                 match ProcessTap::start(&seen.objects, sink) {
                     Ok(t) => {
-                        tracing::info!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        if repeat {
+                            tracing::debug!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        } else {
+                            tracing::info!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        }
                         failing = false;
                         open = Some((t, seen.objects.clone()));
                     }
@@ -341,7 +346,7 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
             }
         }
         let heard = open.as_ref().is_some_and(|(t, _)| t.heard());
-        if warning.second(seen.sounding && open.is_some(), heard) {
+        if warning.second(hearable(&seen, open.is_some()), heard) {
             // once per Daemon start: the Clients open a popup that opens System Settings (Q197)
             tracing::warn!("{}", no_permission(of));
             let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: engine_name(of).into() });
