@@ -1418,3 +1418,11 @@ flowchart LR
   neighbour; the right column's edge stays: pass) and Q283 (a transfer to "Singularity on … (lossless)" plays from the
   Mac's speakers: pass; an earlier 26 s of silence didn't recur, #210). Owner answered Q284 yes (seamless device
   switching, overlapping the handover and warming up the target, is a ticket for after v1.0: #212).
+  2026-12-10, evening (PC, after the v1.0.0 release): Q285-Q287 (the final re-check: the wheel, Delete design, the
+  Mac's fds across Wi-Fi and sleep) passed; Q288 closed #1 and #121 as not planned and #3 as won't-fix; Q289 moved
+  Q281 up (the Mac is the self-hosted runner, so the release built its macOS download). Q290: Windows is parked (#216,
+  no Windows machine for live checks or CI); a roadmap of Sources beyond Spotify was researched
+  (docs/research/2026-12-music-sources.md, docs/research/2026-12-local-source-soulseek.md). Q291 yes: filed as the
+  roadmap #234 and tickets #217-#233 (needs-triage), to be grilled first (#217). Q292 yes: Soulseek grabs happen only
+  when the user presses Get, never automatically. The owner's idea: a want list from the Spotify account (#233), so
+  Singularity is a transition tool and a clean Soulseek frontend.
