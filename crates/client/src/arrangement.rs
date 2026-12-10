@@ -277,7 +277,7 @@ impl Arrangement {
         let to = |p: u16| {
             let mut plan = self.plan.clone();
             plan.drag(d, p);
-            plan.hold_lines(&before, &d.path, area);
+            plan.hold_lines(&before, d, None, area);
             Arrangement { plan, tray: self.tray.clone() }
         };
         let t = to(pos);
