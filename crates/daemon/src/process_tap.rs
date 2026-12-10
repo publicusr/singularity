@@ -14,17 +14,25 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::tap::StreamOf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Interleaved stereo float samples and their sample rate, from the real-time thread.
 pub type Sink = Box<dyn FnMut(&[f32], f64) + Send>;
 
+/// When the IO callback last ran, and last brought sound: nanoseconds after the tap was made, plus one (0: never).
+#[derive(Default)]
+struct Stamps {
+    call: AtomicU64,
+    sound: AtomicU64,
+}
+
 struct Ctx {
     sink: Sink,
     rate: f64,
-    heard: Arc<AtomicBool>,
+    made: Instant,
+    stamps: Arc<Stamps>,
 }
 
 /// A running tap; stopped and torn down when dropped.
@@ -33,7 +41,9 @@ pub struct ProcessTap {
     aggregate: AudioObjectID,
     proc_id: AudioDeviceIOProcID,
     _ctx: Box<Ctx>,
-    heard: Arc<AtomicBool>,
+    made: Instant,
+    rate: f64,
+    stamps: Arc<Stamps>,
 }
 
 // (the ids are plain numbers; the context is only touched by Core Audio's thread until drop)
@@ -42,7 +52,34 @@ unsafe impl Send for ProcessTap {}
 impl ProcessTap {
     /// Has anything but silence come through? (Silence for long while the app plays: no permission.)
     pub fn heard(&self) -> bool {
-        self.heard.load(Ordering::Relaxed)
+        self.last_sound().is_some()
+    }
+
+    /// When the IO callback last ran.
+    pub fn last_call(&self) -> Option<Instant> {
+        self.at(&self.stamps.call)
+    }
+
+    /// When the IO callback last brought anything but silence.
+    pub fn last_sound(&self) -> Option<Instant> {
+        self.at(&self.stamps.sound)
+    }
+
+    fn at(&self, stamp: &AtomicU64) -> Option<Instant> {
+        match stamp.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(self.made + Duration::from_nanos(n - 1)),
+        }
+    }
+
+    /// The sample rate the tap delivers at now (None: the tap is gone); it was [`Self::rate`] when made.
+    pub fn rate_now(&self) -> Option<f64> {
+        get::<AudioStreamBasicDescription>(self.tap, kAudioTapPropertyFormat).map(|f| f.mSampleRate)
+    }
+
+    /// The sample rate when it was made.
+    pub fn rate(&self) -> f64 {
+        self.rate
     }
 
     /// Tap the processes with these process objects (see [`objects_of`]).
@@ -85,8 +122,9 @@ impl ProcessTap {
                 AudioHardwareDestroyProcessTap(tap);
                 return Err(e);
             }
-            let heard = Arc::new(AtomicBool::new(false));
-            let mut ctx = Box::new(Ctx { sink, rate: format.mSampleRate, heard: heard.clone() });
+            let stamps = Arc::new(Stamps::default());
+            let made = Instant::now();
+            let mut ctx = Box::new(Ctx { sink, rate: format.mSampleRate, made, stamps: stamps.clone() });
             let mut proc_id: AudioDeviceIOProcID = None;
             let started = check(AudioDeviceCreateIOProcID(aggregate, Some(io_proc), (&mut *ctx as *mut Ctx).cast(), NonNull::from(&mut proc_id)), "add the IO callback")
                 .and_then(|_| check(AudioDeviceStart(aggregate, proc_id), "start the aggregate device"));
@@ -98,7 +136,7 @@ impl ProcessTap {
                 AudioHardwareDestroyProcessTap(tap);
                 return Err(e);
             }
-            Ok(ProcessTap { tap, aggregate, proc_id, _ctx: ctx, heard })
+            Ok(ProcessTap { tap, aggregate, proc_id, _ctx: ctx, made, rate: format.mSampleRate, stamps })
         }
     }
 }
@@ -119,6 +157,8 @@ unsafe extern "C-unwind" fn io_proc(_: AudioObjectID, _: NonNull<AudioTimeStamp>
     // SAFETY: `data` is the boxed Ctx registered with this callback; Core Audio's buffers are valid for the call
     unsafe {
         let ctx = &mut *(data as *mut Ctx);
+        let now = ctx.made.elapsed().as_nanos() as u64 + 1;
+        ctx.stamps.call.store(now, Ordering::Relaxed);
         let list = input.as_ref();
         if list.mNumberBuffers == 0 {
             return 0;
@@ -128,8 +168,8 @@ unsafe extern "C-unwind" fn io_proc(_: AudioObjectID, _: NonNull<AudioTimeStamp>
             return 0;
         }
         let samples = std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4);
-        if !ctx.heard.load(Ordering::Relaxed) && samples.iter().any(|s| s.abs() > 1e-4) {
-            ctx.heard.store(true, Ordering::Relaxed);
+        if samples.iter().any(|s| s.abs() > 1e-4) {
+            ctx.stamps.sound.store(now, Ordering::Relaxed);
         }
         // a panic must not unwind into Core Audio's thread: drop this buffer instead
         let rate = ctx.rate;
@@ -166,7 +206,7 @@ fn get<T: Copy>(object: AudioObjectID, selector: AudioObjectPropertySelector) ->
     (st == 0 && size as usize == std::mem::size_of::<T>()).then(|| unsafe { value.assume_init() })
 }
 
-/// The audio process objects of the processes with these pids that are known to Core Audio.
+/// The audio process objects of the processes with these pids that are known to Core Audio, sorted.
 pub fn objects_of(pids: &[i32]) -> Vec<AudioObjectID> {
     let addr = AudioObjectPropertyAddress { mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain };
     let mut size = 0u32;
@@ -180,8 +220,16 @@ pub fn objects_of(pids: &[i32]) -> Vec<AudioObjectID> {
             return vec![];
         }
         all.truncate(size as usize / 4);
-        all.into_iter().filter(|o| get::<i32>(*o, kAudioProcessPropertyPID).is_some_and(|p| pids.contains(&p))).collect()
+        let mut mine: Vec<AudioObjectID> = all.into_iter().filter(|o| get::<i32>(*o, kAudioProcessPropertyPID).is_some_and(|p| pids.contains(&p))).collect();
+        mine.sort_unstable();
+        mine
     }
+}
+
+/// Is one of these audio process objects playing out now? (Core Audio's own view: true while the Engine's audio
+/// runs, whatever the Daemon was told about playback.)
+pub fn sounding(objects: &[AudioObjectID]) -> bool {
+    objects.iter().any(|o| get::<u32>(*o, kAudioProcessPropertyIsRunningOutput).is_some_and(|r| r != 0))
 }
 
 /// Is a process of this name one of the Engine's? The Spotify app's ("Spotify", "Spotify Helper (…)": which of them
@@ -215,69 +263,96 @@ fn engine_name(of: StreamOf) -> &'static str {
     }
 }
 
-/// While the AudioTap wants samples and the Engine's process runs, keep a tap on it feeding `feed` (resampled to
-/// 44.1 kHz); follow the process if it restarts. If macOS hands over only silence while it plays, say once where the
-/// permission is.
+/// While the AudioTap wants samples and the Engine plays out, keep a tap on it feeding `feed` (resampled to 44.1 kHz):
+/// closed a few seconds after the Engine stops (#187), made again if the Engine restarts or the tap goes dead or deaf
+/// (Q243). If macOS hands over only silence while it plays, say once where the permission is.
 pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Feed>) {
-    use std::time::Instant;
-    let mut tap: Option<(ProcessTap, Vec<i32>, Instant)> = None;
-    let mut warned = false;
+    use crate::tap::life::{Retaps, Seen, Step, Tapped, Warning, Why, hearable, step};
+    let mut open: Option<(ProcessTap, Vec<AudioObjectID>)> = None;
+    let mut quiet_since = None;
+    let mut warning = Warning::default();
+    let mut retaps = Retaps::default();
+    // a tap that can't be made is said once, then quietly until one is
+    let mut failing = false;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if !feed.wanted() {
-            tap = None;
-            continue;
+        let now = Instant::now();
+        let wanted = feed.wanted();
+        let pids = if wanted { pids_of(of) } else { vec![] };
+        let objects = if pids.is_empty() { vec![] } else { objects_of(&pids) };
+        let seen = Seen { wanted, sounding: sounding(&objects), muted: hub.playback().volume == 0, pids, objects };
+        if seen.sounding {
+            quiet_since = None;
+        } else {
+            quiet_since.get_or_insert(now);
         }
-        let pids = pids_of(of);
-        if pids.is_empty() {
-            tap = None;
-            continue;
+        if open.as_ref().is_some_and(|(t, _)| t.heard()) {
+            retaps.heard();
         }
-        if tap.as_ref().map(|t| &t.1) != Some(&pids) {
-            let objects = objects_of(&pids);
-            if objects.is_empty() {
-                // it runs but hasn't opened audio yet
-                tap = None;
-                continue;
+        let tapped = open.as_ref().map(|(t, objects)| Tapped {
+            objects: objects.clone(),
+            rate: t.rate(),
+            rate_now: t.rate_now(),
+            opened: t.made,
+            last_call: t.last_call(),
+            last_sound: t.last_sound(),
+        });
+        let what = step(now, &seen, tapped.as_ref(), quiet_since, retaps.after());
+        match what {
+            Step::Keep => {}
+            Step::Close(why) => {
+                tracing::info!("audio tap on {} closed: {why}", engine_name(of));
+                open = None;
             }
-            let f = feed.clone();
-            let mut resampler = crate::tap::Resampler::default();
-            let mut out = Vec::with_capacity(4096);
-            let sink: Sink = Box::new(move |samples, rate| {
-                out.clear();
-                resampler.push(samples, rate, &mut out);
-                if f.wanted() {
-                    f.push(out.clone());
+            Step::Open | Step::Reopen(_) => {
+                // (a quiet Engine's silence re-taps in a row are only worth debug lines)
+                let repeat = matches!(what, Step::Reopen(Why::Silence)) && retaps.silence();
+                if let Step::Reopen(why) = what {
+                    if repeat {
+                        tracing::debug!("audio tap on {}: made again, {}", engine_name(of), why.text());
+                    } else {
+                        tracing::info!("audio tap on {}: made again, {}", engine_name(of), why.text());
+                    }
                 }
-            });
-            tap = match ProcessTap::start(&objects, sink) {
-                Ok(t) => {
-                    tracing::info!("audio tap on {} ({} processes)", engine_name(of), pids.len());
-                    Some((t, pids, Instant::now()))
+                // the old one first: its private aggregate device has the same name, and a second can't be made
+                // while it exists (Core Audio's 'nope')
+                open = None;
+                let f = feed.clone();
+                let mut resampler = crate::tap::Resampler::default();
+                let mut out = Vec::with_capacity(4096);
+                let sink: Sink = Box::new(move |samples, rate| {
+                    out.clear();
+                    resampler.push(samples, rate, &mut out);
+                    if f.wanted() {
+                        f.push(out.clone());
+                    }
+                });
+                match ProcessTap::start(&seen.objects, sink) {
+                    Ok(t) => {
+                        if repeat {
+                            tracing::debug!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        } else {
+                            tracing::info!("audio tap on {} ({} processes)", engine_name(of), seen.pids.len());
+                        }
+                        failing = false;
+                        open = Some((t, seen.objects.clone()));
+                    }
+                    Err(e) if failing => tracing::debug!("audio tap on {}: {e}", engine_name(of)),
+                    Err(e) => {
+                        tracing::warn!("audio tap on {}: {e} (trying again each second)", engine_name(of));
+                        failing = true;
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!("audio tap on {}: {e}", engine_name(of));
-                    None
-                }
-            };
+            }
         }
-        let playing = hub.playback().status == singularity_proto::PlayStatus::Playing;
-        let silent_for = tap.as_ref().filter(|(t, ..)| playing && !t.heard()).map(|(.., since)| since.elapsed());
-        if silent_for.is_some_and(|d| d > Duration::from_secs(6)) && !warned {
+        let heard = open.as_ref().is_some_and(|(t, _)| t.heard());
+        if warning.second(hearable(&seen, open.is_some()), heard) {
             // once per Daemon start: the Clients open a popup that opens System Settings (Q197)
-            warned = true;
             tracing::warn!("{}", no_permission(of));
             let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: engine_name(of).into() });
         }
-        // still nothing: make the tap again now and then, so the permission, once given, takes without a restart
-        if silent_for.is_some_and(|d| d > RETAP) {
-            tap = None;
-        }
     }
 }
-
-/// How long a tap that hears nothing while the Engine plays is kept before it's made again.
-const RETAP: Duration = Duration::from_secs(10);
 
 /// What to do when the tap gets only silence: macOS gives the permission to the app Singularity runs in.
 pub fn no_permission(of: StreamOf) -> String {
