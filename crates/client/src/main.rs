@@ -95,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
     if demo {
         demo::turn_on();
     }
-    let (cmd_tx, mut conn_rx) = conn::spawn();
+    let (cmd_tx, daemon) = conn::spawn();
     let mut app = App::new(Some(cmd_tx));
     app.search = search::Search::with_recent(search::load_recent());
     app.covers = covers::Covers::spawn(folders.cache.join("covers"));
@@ -114,10 +114,14 @@ async fn main() -> anyhow::Result<()> {
         bigtext::warm();
     }
     let mut tui = ratatui::init();
+    // ratatui's hook gives the terminal back on any panic; the font look's is caught and the Client goes on, so it
+    // keeps the terminal (its reason is said at the end, `bigtext::failed`)
+    std::panic::set_hook(bigtext::sparing_the_look(std::panic::take_hook()));
     execute!(stdout(), EnableMouseCapture, EnableFocusChange, EnableBracketedPaste)?;
     // the terminal's own pointer, whatever an earlier run (or another app) left
     stdout().write_all(arrange::pointer_shape_seq("").as_bytes())?;
-    // frames: 30 a second, `visuals.unfocused_fps` unfocused, `visuals.motion_fps` while something moves (pace.rs)
+    // frames: 30 a second, `visuals.unfocused_fps` unfocused, `visuals.motion_fps` while something moves, 10 once the
+    // screen has stood still for a second (pace.rs)
     let mut focused = true;
     // pixel-precise pointer where the terminal supports it (#24)
     let mut units = term::MouseUnits::detect();
@@ -125,17 +129,25 @@ async fn main() -> anyhow::Result<()> {
     // input is read on its own thread so every event carries when it arrived: one wheel notch can come as a burst
     // of reports (Ghostty), told apart from separate notches by their timing; a dragged Pane's dwell needs it too
     let (input_tx, input) = mpsc::channel();
+    let daemon_tx = input_tx.clone();
     std::thread::spawn(move || {
         loop {
             let ev = event::read();
             let failed = ev.is_err();
-            if input_tx.send((Instant::now(), ev)).is_err() || failed {
+            if input_tx.send(Wake::Term(Instant::now(), ev)).is_err() || failed {
                 break;
             }
         }
     });
+    // the Daemon's messages wait for the frame, but one ends a slow wait (#187): the next frame comes at the full rate
+    let mut conn_rx = wake_on(daemon, daemon_tx);
     let mut wheel = term::WheelSteps::default();
     let mut pacer = pace::Pacer::new(Instant::now());
+    // a screen that has stood still is drawn at `pace::QUIET_FPS` until something changes (#187)
+    let mut still = pace::Still::default();
+    // the last frame's cells, while `known` (frames that are sure to change aren't copied)
+    let mut shown = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::ZERO);
+    let mut known = false;
     // `SINGULARITY_FRAME_LOG=<file>`: a line per frame (when it started, its rate, how long its parts took)
     let mut log = std::env::var_os("SINGULARITY_FRAME_LOG").and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new);
     let t0 = Instant::now();
@@ -145,19 +157,25 @@ async fn main() -> anyhow::Result<()> {
         while !app.quit {
             // until the frame is due, input is handled as it comes
             let (due, fps) = loop {
-                let fps = app.frame_rate(focused);
-                let due = pacer.due(fps);
                 let now = Instant::now();
+                let fps = still.fps(app.frame_rate(focused), now, app.playback.status == singularity_proto::PlayStatus::Playing);
+                let due = pacer.due(fps);
                 let Some(wait) = due.checked_duration_since(now).filter(|w| !w.is_zero()) else { break (due, fps) };
                 // a group of wheel reports under way ends when no report has come in its time (judged by when the
                 // reports came, not by when they're handled: a slow frame mustn't split a notch's three)
                 let group = wheel.deadline().map(|d| d.saturating_duration_since(now));
                 let (at, ev) = match input.recv_timeout(group.map_or(wait, |g| g.min(wait))) {
-                    Ok(x) => x,
+                    Ok(Wake::Term(at, ev)) => (at, ev),
+                    Ok(Wake::Daemon) => {
+                        // drawn within a full-rate period; if it changes the screen, the full rate stays
+                        pacer.input(app.frame_rate(focused));
+                        continue;
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) if group.is_some_and(|g| g < wait) => {
                         // the steps it held back (a touchpad's), now
                         let now = Instant::now();
                         steps(&mut app, wheel.settle(now), now, &units);
+                        still.wake();
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => break (due, fps),
@@ -167,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
                 // input brings the frame forward: to the motion rate, or for a bare hover at most 60 a second
                 let hover = matches!(&ev, TermEvent::Mouse(m) if m.kind == MouseEventKind::Moved) && !app.moving_now();
                 pacer.input(if hover { 60.min(app.motion_fps()) } else { app.motion_fps() });
+                still.wake();
                 for (at, ev) in moves.push(at, ev).into_iter().flatten() {
                     handle(&mut app, ev, at, &mut focused, &mut units, &mut wheel)?;
                 }
@@ -185,18 +204,32 @@ async fn main() -> anyhow::Result<()> {
             out.write_all(b"\x1b[?2026h")?; // synchronized output: the frame and its images appear together
             drop(out);
             let mut framed = Duration::ZERO;
-            tui.draw(|f| {
+            let done = tui.draw(|f| {
                 let t = Instant::now();
                 ui::frame(f, &mut app);
                 framed = t.elapsed();
             })?;
             let drawn = start.elapsed();
             let mut out = stdout().lock();
+            // what this frame changed: a picture, a cell, the pointer's shape. Only looked at while it can matter (nothing
+            // playing, nothing moving), so frames in motion don't pay for it
+            let mut changed = app.playback.status == singularity_proto::PlayStatus::Playing || app.moving_now();
             if let Some(k) = app.kitty.as_mut() {
-                k.flush(&mut out)?;
+                let mut sent = term::Counted::new(&mut out);
+                k.flush(&mut sent)?;
+                changed |= sent.bytes > 0;
+            }
+            // (the comparison stops at the first cell that differs; the copy is made only when something did)
+            if changed {
+                known = false;
+            } else if !known || *done.buffer != shown {
+                changed = true;
+                shown.clone_from(done.buffer);
+                known = true;
             }
             let shape = app.pointer_shape();
             if shape != app.pointer_shape_sent {
+                changed = true;
                 out.write_all(arrange::pointer_shape_seq(shape).as_bytes())?;
                 app.pointer_shape_sent = shape;
             }
@@ -209,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
             out.write_all(b"\x1b[?2026l")?;
             out.flush()?;
             drop(out);
+            still.frame(start, changed);
             if let Some(l) = log.as_mut() {
                 let us = |d: Duration| d.as_micros();
                 // start, rate, then µs: tick, the frame (App::frame_begins and ui::draw), diff and write, images and flush
@@ -228,6 +262,10 @@ async fn main() -> anyhow::Result<()> {
     let _ = stdout().write_all(arrange::pointer_shape_seq("").as_bytes());
     let _ = execute!(stdout(), DisableMouseCapture, DisableFocusChange, DisableBracketedPaste);
     ratatui::restore();
+    // (said once the screen is the shell's again: the Client has no log of its own)
+    if let Some(why) = bigtext::failed() {
+        eprintln!("singularity: finding the fonts for big text failed, so it kept to the cells ({why})");
+    }
     res
 }
 
@@ -276,4 +314,31 @@ fn steps(app: &mut App, events: Vec<ratatui::crossterm::event::MouseEvent>, at: 
 /// system location, never a `PATH` lookup (audit S3), and without the Daemon's secret (S10).
 fn open_in_browser(url: &str) {
     singularity_config::host::Host::this().open(url);
+}
+
+/// What ends the wait for the next frame.
+enum Wake {
+    /// terminal input, and when it arrived
+    Term(Instant, std::io::Result<TermEvent>),
+    /// a message from the Daemon is waiting
+    Daemon,
+}
+
+/// The Daemon's messages, passed on to the frame loop, each but a Spectrum frame also waking it (#187: music started
+/// from a phone shows at the full rate, not after a slow frame; Spectrum frames come 30 a second and change the meters
+/// anyway).
+fn wake_on(mut daemon: tokio::sync::mpsc::Receiver<conn::ConnEvent>, wake: mpsc::Sender<Wake>) -> tokio::sync::mpsc::Receiver<conn::ConnEvent> {
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move {
+        while let Some(ev) = daemon.recv().await {
+            let spectrum = matches!(&ev, conn::ConnEvent::Msg(singularity_proto::DaemonMsg::Event(singularity_proto::Event::Spectrum(_))));
+            if tx.send(ev).await.is_err() {
+                break;
+            }
+            if !spectrum {
+                let _ = wake.send(Wake::Daemon);
+            }
+        }
+    });
+    rx
 }

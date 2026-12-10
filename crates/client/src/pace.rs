@@ -43,6 +43,45 @@ impl Pacer {
     }
 }
 
+/// How long frames must change nothing before the Client slows down.
+pub const STILL_AFTER: Duration = Duration::from_secs(1);
+/// The rate while nothing plays and nothing on screen changes. Input and Daemon events bring the full rate back at
+/// once, and so does a frame that changes something.
+pub const QUIET_FPS: u64 = 10;
+
+/// Whether the screen has stood still (#187: a Client with nothing playing drew 30 frames a second that changed
+/// nothing). Only while nothing plays: a playing song moves its clock and its lyrics glide, which mustn't wait for a
+/// slow frame. A Visual that moves changes nearly every frame, so it never slows down (D62).
+#[derive(Default)]
+pub struct Still {
+    /// the first of the frames in a row that changed nothing
+    since: Option<Instant>,
+}
+
+impl Still {
+    /// A frame was drawn at `now`; `changed`: it changed a cell, a picture or the pointer's shape.
+    pub fn frame(&mut self, now: Instant, changed: bool) {
+        if changed {
+            self.since = None;
+        } else {
+            self.since.get_or_insert(now);
+        }
+    }
+
+    /// Input arrived: full rate again.
+    pub fn wake(&mut self) {
+        self.since = None;
+    }
+
+    /// The rate to draw at, from the rate the App asks for; `playing`: a song plays.
+    pub fn fps(&self, fps: u64, now: Instant, playing: bool) -> u64 {
+        match self.since {
+            Some(s) if !playing && now.saturating_duration_since(s) >= STILL_AFTER => fps.min(QUIET_FPS),
+            _ => fps,
+        }
+    }
+}
+
 /// Pointer moves wait for the frame: of a run of moves of the same kind (hovering, or dragging with the same button
 /// and keys) only the last counts (a mouse sends hundreds a second). Any other event lets the waiting move through
 /// first, so a release is never handled before the move that came ahead of it.
@@ -155,5 +194,56 @@ mod tests {
         // idle at 30, a drag starts: the next frame is a 240 fps period after the last, not a 30 fps one
         assert_eq!(p.due(240), t0 + period(240));
         assert!(period(240) < Duration::from_micros(4200) && period(30) > Duration::from_millis(33));
+    }
+
+    /// Frames at `fps` for `secs`, each changing the screen or not by `changed(i)`: the rate asked for after each.
+    fn still_rates(fps: u64, secs: f64, changed: impl Fn(usize) -> bool) -> Vec<u64> {
+        let t0 = Instant::now();
+        let mut s = Still::default();
+        (0..(secs * fps as f64) as usize)
+            .map(|i| {
+                let now = t0 + period(fps) * i as u32;
+                s.frame(now, changed(i));
+                s.fps(fps, now, false)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_screen_that_keeps_changing_keeps_its_rate() {
+        // a Visual that moves every frame, and one (the gravity well) that leaves every third frame as it was
+        assert!(still_rates(30, 5.0, |_| true).iter().all(|&f| f == 30));
+        assert!(still_rates(30, 5.0, |i| i % 3 != 0).iter().all(|&f| f == 30));
+        assert!(still_rates(240, 5.0, |i| i % 3 != 0).iter().all(|&f| f == 240));
+    }
+
+    #[test]
+    fn a_screen_that_stays_the_same_slows_down_after_a_while() {
+        let r = still_rates(30, 3.0, |_| false);
+        let before = (STILL_AFTER.as_secs_f64() * 30.0) as usize;
+        assert!(r[..before].iter().all(|&f| f == 30), "{r:?}");
+        assert!(r[before + 1..].iter().all(|&f| f == QUIET_FPS), "{r:?}");
+        // a rate already below the quiet one stays where it is (`visuals.unfocused_fps = 5`)
+        assert!(still_rates(5, 3.0, |_| false).iter().all(|&f| f == 5));
+    }
+
+    #[test]
+    fn a_change_or_input_brings_the_rate_back_at_once() {
+        let t0 = Instant::now();
+        let mut s = Still::default();
+        let late = t0 + 2 * STILL_AFTER;
+        s.frame(t0, false);
+        assert_eq!(s.fps(30, late, false), QUIET_FPS);
+        // a frame that changed something (a Daemon event, the song's clock)
+        s.frame(late, true);
+        assert_eq!(s.fps(30, late, false), 30);
+        s.frame(late, false);
+        assert_eq!(s.fps(30, late + STILL_AFTER / 2, false), 30, "not quiet again before a whole while");
+        assert_eq!(s.fps(30, late + STILL_AFTER, false), QUIET_FPS);
+        // a song playing: its clock and lyrics move, never at the quiet rate
+        assert_eq!(s.fps(30, late + STILL_AFTER, true), 30);
+        // input, or a Daemon event
+        s.wake();
+        assert_eq!(s.fps(30, late + 2 * STILL_AFTER, false), 30);
     }
 }
