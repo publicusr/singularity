@@ -259,8 +259,9 @@ try:
     staged = r.stage()
     r.term.pump(1.0)
     check("a new build is staged", staged, True)
-    # no update restart in the Daemon's first minute (#205)
-    r.term.pump(max(0.0, r.daemon_up + 61 - time.time()))
+    # no update restart in the first minute from the Soloist Engine's start (#205; 6 s margin: the Engine starts
+    # after the Daemon process, and hidden runs are slow)
+    r.term.pump(max(0.0, r.daemon_up + 66 - time.time()))
     check("no restart in the start-up window", r.starts(), ["v1"])
     # our own next: the quiet moment the update takes
     r.command(cmd="next")
