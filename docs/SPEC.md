@@ -147,8 +147,9 @@ audio, and looks spectacular.
   queue; emits playback, queue, device and position events (position is an anchor plus speed, interpolated by the Client).
   - *SoloistEngine* (Linux, Apple Silicon macOS 13+: Q188): downloads Soloist from Spotify's CDN, starts it with the keyring-held key, connects to its
     local WebSocket, parses the build lifetime and auto-updates between tracks, reads codec/bitrate from its verbose log.
-    The update restart waits out the first minute after the Daemon starts and a play of ours not yet confirmed, and
-    picks up playing if that's what the user last asked for (#205).
+    The update restart waits out the first minute from the SoloistEngine's start, and 10 s after a play, play/pause
+    toggle, skip or seek of ours that its own track change hasn't confirmed; it picks up playing or paused as the user
+    last asked, if that's under 10 s old and Soloist hasn't reported a status since (#205).
   - *AppEngine* (macOS, D25, D51): the hidden official Spotify app, controlled over Connect through ConnectRemote; its
     playback, queue and stream quality come from the Connect cluster. `[engine] kind` picks the Engine (default per OS).
   - *LibrespotEngine* (both OSes, D52; the default where Soloist has no build, an Intel Mac: Q190): librespot's Connect receiver and player inside the Daemon, driven over Connect

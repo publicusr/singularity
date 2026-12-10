@@ -286,7 +286,7 @@ struct Updates {
     days: watch::Sender<Option<u32>>,
     /// what the last run left for the next (where playback was, the last restart for a stuck stream)
     handover: Handover,
-    /// when the Daemon started this Engine (no update restart in the start-up window after it)
+    /// when the Soloist Engine started (no update restart in the start-up window after it)
     started: tokio::time::Instant,
 }
 
