@@ -247,21 +247,22 @@ async fn trickling_cdn(body: Vec<u8>, piece: usize, gap: std::time::Duration, st
     url
 }
 
-/// #142: a download has no deadline as a whole, only a pace (the real one: 1 KB/s over 30 s; here 20 bytes a second
-/// over 0.5 s). A build that trickles in at that pace for many windows finishes; one that stops arriving, or arrives
+/// #142: a download has no deadline as a whole, only a pace (the real one: 1 KB/s over 30 s; here 8 bytes a second
+/// over 1 s). A build that trickles in at that pace for many windows finishes; one that stops arriving, or arrives
 /// slower than the pace (a byte now and then, never long enough apart to look stalled), is given up after about one
-/// window, and leaves nothing staged.
+/// window, and leaves nothing staged. The pieces come well inside a window (150 ms apart, a window holds about six,
+/// two meet the pace), so a test thread held up for most of a second on a busy machine still sees a healthy download.
 #[tokio::test]
 async fn a_slow_download_finishes_and_a_stalled_or_too_slow_one_is_given_up() {
     use std::time::{Duration, Instant};
-    let pace = update::Pace { window: Duration::from_millis(500), min_rate: 20 };
+    let pace = update::Pace { window: Duration::from_secs(1), min_rate: 8 };
     let body = tarball("soloist slow", false);
-    let piece = body.len().div_ceil(16);
-    assert!(piece * 3 > 10, "a window holds more than the pace asks for");
+    let piece = body.len().div_ceil(40);
+    assert!(piece * 2 >= 8, "two pieces in a window meet the pace");
     let root = tempfile::tempdir().unwrap();
     let builds = Builds { root: root.path().into() };
 
-    // 16 pieces 150 ms apart: about 2.4 s in all, almost five windows
+    // 40 pieces 150 ms apart: about 6 s in all, six windows
     let url = trickling_cdn(body.clone(), piece, Duration::from_millis(150), None).await;
     let start = Instant::now();
     let build = update::download_with(&builds, &url, 1 << 20, pace).await.unwrap();
@@ -271,7 +272,7 @@ async fn a_slow_download_finishes_and_a_stalled_or_too_slow_one_is_given_up() {
 
     // nothing more after half of it; one byte every 300 ms (2 or 3 bytes a second)
     for (name, url) in [
-        ("stalled", trickling_cdn(body.clone(), piece, Duration::from_millis(50), Some(piece * 8)).await),
+        ("stalled", trickling_cdn(body.clone(), piece, Duration::from_millis(50), Some(piece * 20)).await),
         ("too slow", trickling_cdn(body.clone(), 1, Duration::from_millis(300), None).await),
     ] {
         let start = Instant::now();
