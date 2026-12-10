@@ -327,8 +327,8 @@ fn quick_edits_are_kept_as_one_unnamed_edit_per_design_that_later_edits_overwrit
 }
 
 /// #80: Ctrl+K → Delete design… on an "(edited)" copy asks yes/no first and goes back to its built-in Design (as
-/// Reset design did, the Theme on screen kept); on a Design of your own it deletes at once (Q151), to the default one
-/// with its own Theme, and Ctrl+Z brings it back.
+/// Reset design did, the Theme on screen kept); on a Design of your own it deletes at once (Q151), to the one picked
+/// before it (here the "(edited)" copy it was saved from), and Ctrl+Z brings it back.
 #[test]
 fn delete_design_asks_first_then_deletes_the_design_on_screen() {
     let (mut a, dir) = with_dirs();
@@ -360,17 +360,17 @@ fn delete_design_asks_first_then_deletes_the_design_on_screen() {
     ctrl(&mut a, 'z');
     assert_eq!(a.shown.file(), Some("cockpit-edited"));
     assert_eq!(files().len(), 1);
-    // a Design of your own: gone at once, no ask box, and the default Design is on screen with its own Theme
+    // a Design of your own: gone at once, no ask box, and the one before it is on screen, as it was
+    let edited = (Some("cockpit-edited"), cockpit, a.theme.id.clone(), a.layout.clone());
     a.save_layout("Mine");
     let text = || std::fs::read_to_string(dir.path().join("layouts/mine.toml")).ok();
     let (was, screen) = (text(), (a.layout.clone(), a.shown.design(), a.theme.id.clone()));
     a.run(Action::DeleteDesign);
     assert!(a.modal().is_none());
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Deleted \"Mine\" · ^Z to undo"), "{:?}", a.toast);
-    assert_eq!((a.shown.file(), a.shown.design(), a.theme.id.as_str()), (None, 0, DESIGNS[0].themes[0]));
-    assert_eq!(a.layout, Node::singularity());
+    assert_eq!((a.shown.file(), a.shown.design(), a.theme.id.clone(), a.layout.clone()), edited);
     assert_eq!(text(), None, "its file goes at once");
-    assert!(config().contains("design = \"singularity\""));
+    assert!(config().contains("layout = \"cockpit-edited\""));
     // Ctrl+Z: back exactly as it was, file, screen and config.toml
     ctrl(&mut a, 'z');
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Brought back \"Mine\""), "{:?}", a.toast);
@@ -379,10 +379,11 @@ fn delete_design_asks_first_then_deletes_the_design_on_screen() {
     assert!(config().contains("layout = \"mine\""));
     // another Design on screen: Ctrl+Z leaves it, and keeps the delete for when the screen is back as the delete left it
     a.run(Action::DeleteDesign);
-    a.set_design(cockpit);
-    ctrl(&mut a, 'z');
-    assert_eq!((text(), a.shown.design()), (None, cockpit));
     a.set_design(0);
+    ctrl(&mut a, 'z');
+    assert_eq!((text(), a.shown.file(), a.shown.design()), (None, None, 0));
+    let copy = a.shown.find("cockpit-edited").cloned().unwrap();
+    a.use_layout(&copy);
     ctrl(&mut a, 'z');
     assert_eq!(a.shown.file(), Some("mine"));
     // the Design picker opened since: final
@@ -391,8 +392,9 @@ fn delete_design_asks_first_then_deletes_the_design_on_screen() {
     key(&mut a, KeyCode::Esc);
     ctrl(&mut a, 'z');
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Nothing to undo"), "{:?}", a.toast);
-    assert_eq!((text(), a.shown.file()), (None, None));
+    assert_eq!((text(), a.shown.file()), (None, Some("cockpit-edited")));
     // a built-in Design has no Delete: not in the palette, and its key says why
+    a.set_design(0);
     a.run(Action::Palette);
     a.palette_mut().unwrap().query = "delete design".into();
     assert!(!a.palette_items().contains(&Action::DeleteDesign));
@@ -420,7 +422,7 @@ fn the_design_pickers_delete_key_deletes_at_once_and_u_brings_it_back() {
     key(&mut a, KeyCode::Home);
     key(&mut a, KeyCode::Delete);
     assert!(a.modal() == Some(Modal::Picker) && a.picker().unwrap().undo.is_none());
-    // on "Mine": gone from the folder and the list, the default Design on screen and highlighted
+    // on "Mine": gone from the folder and the list, the Design the picker opened on ("Other") on screen and highlighted
     let items = a.picker().unwrap().items.clone();
     let mine = items.iter().position(|i| i.1 == "Mine").unwrap();
     a.picker_select(mine);
@@ -429,8 +431,8 @@ fn the_design_pickers_delete_key_deletes_at_once_and_u_brings_it_back() {
     assert_eq!(a.modal(), Some(Modal::Picker), "no ask box");
     let p = a.picker().unwrap();
     assert!(p.items.iter().all(|i| i.1 != "Mine") && p.undo.is_some());
-    assert_eq!(p.items[p.sel].0, DESIGNS[0].id);
-    assert_eq!((a.shown.file(), text("mine")), (None, None));
+    assert_eq!(p.items[p.sel].0, "layout:other");
+    assert_eq!((a.shown.file(), text("mine")), (Some("other"), None));
     // u: back in its place, highlighted, on screen as it was, the same file
     key(&mut a, KeyCode::Char('u'));
     let p = a.picker().unwrap();
@@ -603,6 +605,59 @@ fn a_delete_from_the_picker_keeps_the_history_of_the_design_it_opened_on() {
     assert_eq!(a.shown.file(), None);
     ctrl(&mut a, 'z');
     assert_eq!(a.shown.file(), Some("singularity-edited"));
+}
+
+/// v1 live check: deleting the Design on screen shows the one picked before it (as it was, its Theme too), not the
+/// default; from the Design picker's delete key and from Ctrl+K. Undo (`u`, Ctrl+Z) shows the deleted one again. With
+/// the one before gone too, the default as before.
+#[test]
+fn deleting_the_design_on_screen_shows_the_one_picked_before_it() {
+    let (mut a, _dir) = with_dirs();
+    let pick = |a: &mut App, id: &str| {
+        a.run(Action::PickDesign);
+        let i = a.picker().unwrap().items.iter().position(|i| i.0 == id).unwrap();
+        a.picker_select(i);
+        key(a, KeyCode::Enter);
+    };
+    a.layout = swapped(Node::singularity(), Widget::Stream, Widget::Queue);
+    a.save_layout("Mine");
+    let mine = a.layout.clone();
+    // A: Cockpit, in its next palette; then B: Mine
+    let cockpit = crate::design::by_id("cockpit").unwrap();
+    pick(&mut a, "cockpit");
+    key(&mut a, KeyCode::Char('t'));
+    let a_screen = (None, cockpit, a.theme.id.clone(), Arrangement::from(Node::cockpit()));
+    assert_ne!(a_screen.2, DESIGNS[cockpit].themes[0]);
+    pick(&mut a, "layout:mine");
+    let b_screen = (Some("mine"), 0, a.theme.id.clone(), mine.clone());
+    let screen = |a: &App| (a.shown.file().map(str::to_string), a.shown.design(), a.theme.id.clone(), a.layout.clone());
+    let as_owned = |s: &(Option<&str>, usize, String, Arrangement)| (s.0.map(str::to_string), s.1, s.2.clone(), s.3.clone());
+    // the picker's delete key: A, highlighted; u: B again
+    a.run(Action::PickDesign);
+    key(&mut a, KeyCode::Delete);
+    assert_eq!(screen(&a), as_owned(&a_screen));
+    assert_eq!(a.picker().map(|p| p.items[p.sel].0.clone()).as_deref(), Some("cockpit"));
+    assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Deleted \"Mine\" · back to Cockpit"), "{:?}", a.toast);
+    key(&mut a, KeyCode::Char('u'));
+    assert_eq!(screen(&a), as_owned(&b_screen));
+    key(&mut a, KeyCode::Enter);
+    // Ctrl+K: A; Ctrl+Z: B again
+    a.run(Action::DeleteDesign);
+    assert_eq!(screen(&a), as_owned(&a_screen));
+    ctrl(&mut a, 'z');
+    assert_eq!(screen(&a), as_owned(&b_screen));
+    // B picked after another Design of yours, Other, that has gone since: the default, as before
+    a.save_layout("Other");
+    pick(&mut a, "layout:other");
+    pick(&mut a, "layout:mine");
+    a.run(Action::PickDesign);
+    let other = a.picker().unwrap().items.iter().position(|i| i.0 == "layout:other").unwrap();
+    a.picker_select(other);
+    key(&mut a, KeyCode::Delete);
+    assert_eq!(screen(&a), as_owned(&b_screen), "Other deleted from the picker: back to Mine, the one picked");
+    key(&mut a, KeyCode::Enter);
+    a.run(Action::DeleteDesign);
+    assert_eq!((a.shown.file(), a.shown.design(), a.theme.id.as_str(), a.layout.clone()), (None, 0, DESIGNS[0].themes[0], Node::singularity().into()));
 }
 
 /// #80 review: a layouts folder the file can't be removed from: the bar says so and nothing changes.

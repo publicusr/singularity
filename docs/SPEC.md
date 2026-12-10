@@ -328,12 +328,13 @@ audio, and looks spectacular.
     2026-11-24; Q151, Q161, 2026-11-28)**, the way back to a built-in Design: Ctrl+K → Delete design… or Delete/Backspace
     in Pick a design deletes the Design on screen. On "<Design> (edited)" it asks yes/no first (`y`/Enter deletes,
     `n`/Esc keeps) and goes back to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back); a
-    Design of your own is deleted at once and the default "Singularity" comes up with its own Theme (Undo, below).
+    Design of your own is deleted at once and the Design picked before it comes up as it was, its Theme too (if that
+    one is gone too, or there is none, the default "Singularity" with its own Theme; v1 live check) (Undo, below).
     Built-in Designs have no Delete (the palette leaves it out). keys.toml's older `reset_layout` still binds, as
     `delete_design`. **Undo (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
     `Deleted "<name>" · u Undo` (Q159) and `u` or a click brings it back as it was (layout, Tray, name, place in the list) until
     the picker closes; from Ctrl+K the bar says `Deleted "<name>" · ^Z to undo` (the undo key from keys.toml), and
-    Ctrl+Z brings it back whenever the screen shows what the delete left (the same built-in Design, layout and Theme,
+    Ctrl+Z brings it back whenever the screen shows what the delete left (the same Design, layout and Theme,
     in Arrange mode too); an edit made since is undone first, then the Design comes back, and its redo steps go. The
     Design picker opening makes it final. Its file goes at once and it is kept in memory only: quitting or a crash
     makes the delete final; a failed restore (a file of that name there again, a disk error) keeps it to try again. The picker's hint names the key "Del" (on a Mac "⌫", Q132, Q160). **Polished (owner round, 2026-11-01):** a held Pane is

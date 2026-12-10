@@ -31,6 +31,11 @@ fn said(o: &Outcome) -> Option<&str> {
     o.said()
 }
 
+/// What config.toml says with nothing picked yet: the default Design.
+fn nothing_before() -> Remembered {
+    Remembered { design: "singularity".into(), theme: String::new(), layout: String::new() }
+}
+
 #[test]
 fn an_edit_of_a_built_in_design_is_kept_at_once_as_its_edited_copy() {
     let (mut s, mem) = shown();
@@ -156,13 +161,13 @@ fn a_name_already_taken_is_refused_and_suggestions_count_up() {
 fn delete_removes_the_design_on_screen_and_leaves_a_built_in_one() {
     let (mut s, mem) = shown();
     // a built-in one: nothing to delete
-    assert_eq!(s.delete(None), None);
+    assert_eq!(s.delete(None, nothing_before()), None);
     // its edited copy: the copy goes, its built-in Design stays on screen
     let cockpit = crate::design::by_id("cockpit").unwrap();
     s.show_built_in(cockpit);
     let a = edit(Node::cockpit(), Widget::Fft, Widget::Loudness);
     let _ = s.edited(&a, THEME, false);
-    let (o, kept) = s.delete(Some("Ctrl+Z")).unwrap().expect("deleted");
+    let (o, kept) = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect("deleted");
     assert_eq!((said(&o), o.saves_ui()), (Some("Deleted \"Cockpit (edited)\" · back to Cockpit"), true));
     assert_eq!(kept, None, "an \"(edited)\" copy has the layout undo instead");
     assert_eq!((s.file(), s.design()), (None, cockpit));
@@ -170,7 +175,7 @@ fn delete_removes_the_design_on_screen_and_leaves_a_built_in_one() {
     // a Design of your own (made from Cockpit): gone, and the default Design is on screen
     let _ = s.save_as("Mine", &a, THEME);
     let _ = s.save_as("Other", &a, THEME);
-    let (o, kept) = s.delete(None).unwrap().expect("deleted");
+    let (o, kept) = s.delete(None, nothing_before()).unwrap().expect("deleted");
     assert_eq!(said(&o), Some("Deleted \"Other\" · back to Singularity"));
     assert_eq!(kept.map(|k| k.saved.name), Some("Other".to_string()));
     assert_eq!((s.file(), s.design()), (None, 0));
@@ -186,7 +191,7 @@ fn a_delete_that_cant_remove_the_file_says_so_and_changes_nothing() {
     let a = edit(Node::cockpit(), Widget::Fft, Widget::Loudness);
     let _ = s.save_as("Mine", &a, THEME);
     mem.fail_next.set(true);
-    let o = s.delete(Some("Ctrl+Z")).unwrap().expect_err("not deleted");
+    let o = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect_err("not deleted");
     assert_eq!(o.steps(), [Step::Say("Couldn't delete \"Mine\": read-only folder".into())]);
     assert_eq!((s.file(), s.design()), (Some("mine"), cockpit), "still on screen");
     assert_eq!(files(&mem).len(), 1);
@@ -206,7 +211,7 @@ fn an_undone_delete_puts_the_same_design_back_in_its_place() {
     }
     let _ = s.save_as("Mine", &edit(Node::cockpit(), Widget::Home, Widget::Fft), "ember");
     let (was, items) = (mem.files.borrow().get("mine").cloned().unwrap(), s.picker_items());
-    let (o, kept) = s.delete(Some("Ctrl+Z")).unwrap().expect("deleted");
+    let (o, kept) = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect("deleted");
     assert_eq!(said(&o), Some("Deleted \"Mine\" · Ctrl+Z to undo"));
     assert!(!mem.files.borrow().contains_key("mine"), "its file goes at once");
     let kept = kept.expect("kept for its undo");
@@ -216,7 +221,7 @@ fn an_undone_delete_puts_the_same_design_back_in_its_place() {
     assert_eq!(s.picker_items(), items, "in its place");
     // taken meanwhile (another Client saved one by that name): left alone
     s.open(&was);
-    let (_, kept) = s.delete(None).unwrap().unwrap();
+    let (_, kept) = s.delete(None, nothing_before()).unwrap().unwrap();
     let other = Saved { name: "Mine".into(), ..was.clone() };
     mem.files.borrow_mut().insert("mine".into(), Saved { design: "singularity".into(), ..other });
     let o = s.undelete(&kept.unwrap()).expect_err("not over it");
@@ -236,7 +241,7 @@ fn an_undone_delete_puts_the_file_back_byte_for_byte() {
     let text = std::fs::read_to_string(&file).unwrap() + "# a note of my own\n";
     std::fs::write(&file, &text).unwrap();
     let _ = s.reload();
-    let (_, kept) = s.delete(None).unwrap().expect("deleted");
+    let (_, kept) = s.delete(None, nothing_before()).unwrap().expect("deleted");
     assert!(!file.exists(), "removed at once: a crash now leaves it deleted, not half there");
     let kept = kept.unwrap();
     // a file of its name there again, even one that doesn't read as a Design: never written over
@@ -265,7 +270,7 @@ fn an_unreadable_file_is_brought_back_written_anew_and_the_bar_says_so() {
     if std::fs::read_to_string(&file).is_ok() {
         return; // (root reads it anyway)
     }
-    let (_, kept) = s.delete(None).unwrap().expect("deleted");
+    let (_, kept) = s.delete(None, nothing_before()).unwrap().expect("deleted");
     let o = s.undelete(&kept.unwrap()).expect("back");
     assert!(said(&o).is_some_and(|t| t.starts_with("Brought back \"Mine\" · its file couldn't be read (") && t.ends_with("so it was written anew")), "{:?}", said(&o));
     assert_eq!(s.find("mine").map(|m| m.arrangement()), Some(a));
