@@ -167,6 +167,7 @@ impl Node {
             let out = if grow == (path[k] == 0) { boundary as i32 + step } else { boundary as i32 - step };
             let mut n = self.clone();
             n.drag(d, out.max(0) as u16);
+            n.hold_lines(&now, &d.path, area);
             if n.compute(area) != now {
                 return Some(n);
             }

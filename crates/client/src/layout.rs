@@ -372,6 +372,22 @@ impl Node {
         Some(start + first.cells(total))
     }
 
+    /// Every line but the one at `moved` back on the cell it had in `before` (this tree's floor plan before that line
+    /// moved), as far as the Pane minimums let it: a split sized by a ratio of what its parent leaves it would
+    /// otherwise shift with the moved line (Q272: growing a left Pane moved the right column's edge).
+    pub(crate) fn hold_lines(&mut self, before: &Computed, moved: &[u8], area: Rect) {
+        for old in before.dividers.iter().filter(|d| d.path != moved) {
+            let Some(now) = self.compute(area).dividers.into_iter().find(|d| d.path == old.path) else { continue };
+            if now.grip != old.grip {
+                let at = match old.axis {
+                    Axis::Horizontal => old.grip.x + 1,
+                    Axis::Vertical => old.grip.y + 1,
+                };
+                self.drag(&now, at);
+            }
+        }
+    }
+
     /// Move a divider so the boundary sits at mouse column/row `pos`. Keeps the size's kind
     /// (fixed cells stay fixed, ratios stay ratios) so window resizes behave as the preset intended.
     pub fn drag(&mut self, d: &Divider, pos: u16) {

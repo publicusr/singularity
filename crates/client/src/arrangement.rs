@@ -273,9 +273,11 @@ impl Arrangement {
     /// so a fast drag past the limit stops at the limit, not short of it (#21). Never refused: at worst the line stays.
     pub fn move_line(&self, d: &Divider, pos: u16, area: Rect) -> Arrangement {
         let ok = |a: &Arrangement| a.fits(area);
+        let before = self.plan.compute(area);
         let to = |p: u16| {
             let mut plan = self.plan.clone();
             plan.drag(d, p);
+            plan.hold_lines(&before, &d.path, area);
             Arrangement { plan, tray: self.tray.clone() }
         };
         let t = to(pos);

@@ -94,6 +94,43 @@ fn a_line_moved_past_its_limit_stops_at_the_furthest_fit() {
     assert_eq!(b.compute(AREA).rect_of(W::Well).unwrap().height, MIN_H);
 }
 
+/// Where the Singularity design's right column (the gravity well's) starts, at `area`.
+fn right_column(a: &Arrangement, area: Rect) -> u16 {
+    a.compute(area).rect_of(W::Well).unwrap().x
+}
+
+#[test]
+fn growing_a_left_pane_leaves_the_right_column_where_it_is() {
+    // Q272: `+ +` on a Pane in the left column moved the right column's edge by a cell (pty tiling, #188)
+    for width in 100..=220 {
+        let area = Rect { width, ..AREA };
+        let a = Arrangement::from(Node::singularity());
+        let lib = id(&a, W::Library);
+        let edge = right_column(&a, area);
+        let (mut grown, mut shrunk) = (a.clone(), a.clone());
+        for step in 1..=2 {
+            grown = grown.step_line(lib, true, area, Axis::Horizontal).unwrap();
+            shrunk = shrunk.step_line(lib, false, area, Axis::Horizontal).unwrap();
+            assert_eq!(grown.compute(area).rect_of(W::Library).unwrap().width, a.compute(area).rect_of(W::Library).unwrap().width + 2 * step);
+            assert_eq!(right_column(&grown, area), edge, "{width} wide, after {step} × +");
+            assert_eq!(right_column(&shrunk, area), edge, "{width} wide, after {step} × -");
+        }
+    }
+}
+
+#[test]
+fn dragging_the_left_line_leaves_the_right_column_where_it_is() {
+    for width in 100..=220 {
+        let area = Rect { width, ..AREA };
+        let a = Arrangement::from(Node::singularity());
+        let edge = right_column(&a, area);
+        let d = a.compute(area).dividers[0].clone();
+        for pos in [20, 33, 34, 41] {
+            assert_eq!(right_column(&a.move_line(&d, pos, area), area), edge, "{width} wide, the line dragged to {pos}");
+        }
+    }
+}
+
 #[test]
 fn split_close_and_steps_keep_the_floor_plan_valid_or_say_why() {
     let a = Arrangement::from(Node::classic());
