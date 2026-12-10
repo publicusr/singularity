@@ -407,7 +407,8 @@ def audio_permission(t, out):
 
 
 def wheel(t, out):
-    """#26, D86: the wheel scrolls a track list (also over artist/album names) and the library; the highlight stays."""
+    """#26, Q279: the wheel moves a track list's highlight (also over artist/album names) and the library's, and the
+    list follows it."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -444,14 +445,26 @@ def pane_rows(t, title):
 
 def search_wheel(t, out):
     """#176: the wheel over the search results with a song lit by the pointer, at the owner's sizes (PTY_COLS/PTY_ROWS:
-    264×68, 180×54, 90×50). Under All the five songs fit: the wheel over them moves the Shelves below. Then under Songs,
-    where the fake 8 songs don't all fit (a short screen, 120×30): the wheel moves them, and the pointer moving onto the
-    row now under it lights it and the view stays. Only the Search Pane's rows are compared; prints each check."""
+    264×68, 180×54, 90×50). Under All the five songs fit: the wheel over them moves the highlight down them (Q279), then
+    the Shelves below. Then under Songs, where the fake 8 songs don't all fit (a short screen, 120×30): six notches move
+    the highlight and the songs follow it, and the pointer moving onto the row now under it lights it and the view
+    stays. Only the Search Pane's rows are compared; prints each check and the lit song."""
     def song(name):
         at = t.find(name)
         if not at:
             sys.exit(f"search-wheel: “{name}” isn't on screen (no results?)")
         return at
+
+    def lit():
+        # the song row whose background isn't the Pane's (the highlight); the Pane's is the one most of its column has
+        rows = [(yy, line) for yy, line in enumerate(t.screen.display) if "mix song " in line]
+        if not rows:
+            return None
+        col = rows[0][1].find("mix song ")
+        column = [t.screen.buffer[yy][col].bg for yy in range(rows[0][0] - 3, min(rows[-1][0] + 4, ROWS))]
+        usual = max(set(column), key=column.count)
+        return next((line[col:col + 11].strip() for yy, line in rows if t.screen.buffer[yy][col].bg != usual), None)
+
     t.pump(1.0)
     t.send(b"\x0c", 0.3)  # Ctrl+L
     t.send(b"mix", 1.2)
@@ -464,7 +477,7 @@ def search_wheel(t, out):
     t.pump(0.4)
     t.shot(f"{out}/1-wheeled.png")
     wheeled = pane_rows(t, "search")
-    print("All: three notches over a song moved the results:", wheeled != before)
+    print("All: three notches over a song moved the results:", wheeled != before, "| lit:", lit())
     mouse(t, 35, x + 3, y, wait=0.4)  # the pointer a cell on
     t.shot(f"{out}/2-pointer-moved.png")
     print("All: the pointer moving a cell left the view where the wheel put it:", pane_rows(t, "search") == wheeled)
@@ -477,13 +490,13 @@ def search_wheel(t, out):
         t.shot(f"{out}/3-songs.png")
         before = pane_rows(t, "search")
         first = lambda: next((l.split("mix song ")[1].split()[0] for l in pane_rows(t, "search") if "mix song " in l), None)
-        shown = first()
-        for _ in range(2):
+        shown, was = first(), lit()
+        for _ in range(6):
             mouse(t, 65, x + 2, y, wait=0.1)
         t.pump(0.4)
         t.shot(f"{out}/4-songs-wheeled.png")
         wheeled = pane_rows(t, "search")
-        print(f"Songs: two notches moved the songs: {wheeled != before} (first song shown {shown} → {first()})")
+        print(f"Songs: six notches moved the songs: {wheeled != before} (first song shown {shown} → {first()}, lit {was} → {lit()})")
         mouse(t, 35, x + 3, y, wait=0.4)
         t.shot(f"{out}/5-songs-pointer-moved.png")
         print(f"Songs: the pointer moving a cell left the view where the wheel put it: {pane_rows(t, 'search') == wheeled} (first song shown {first()})")
@@ -492,8 +505,8 @@ def search_wheel(t, out):
 
 
 def wheel_burst(t, out):
-    """Ghostty sends three wheel reports per notch in one write: each burst moves the list one row (D86: the
-    highlight stays, so Enter plays the first song)."""
+    """Ghostty sends three wheel reports per notch in one write: each burst moves the highlight one row (Q279), so after
+    two notches Enter plays the third song."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -503,19 +516,20 @@ def wheel_burst(t, out):
         t.send(f"\x1b[<65;{rx + 3};{ry + 1}M".encode() * 3, 0.1)  # one notch
     t.pump(0.4)
     t.shot(f"{out}/0-two-notches.png")
-    t.send(b"\r", 0.6)  # Enter on a highlight the wheel scrolled out of view only brings it back (#148)
-    t.send(b"\r", 1.0)  # then plays it: the first song (the wheel left the highlight there)
+    t.send(b"\r", 1.0)  # Enter plays the row the wheel went to
     t.shot(f"{out}/1-playing.png")
+    print("playing (♪ in the list):", next((l[l.find("Fake Track"):][:14] for l in t.screen.display if "♪" in l and "Fake Track" in l), None))
     t.send(b" ", 0.3)
     t.send(b"q", 0.5)
 
 
 def touchpad(t, out):
-    """D86 (#32): touchpad-like bursts of wheel reports against single mouse-wheel notches over Liked Songs. The
-    reports go as Ghostty sends them (the owner's recording, `crates/client/tests/fixtures/wheel-touchpad-ghostty.txt`):
-    five wheel notches (three reports in one write each), a fast flick (eleven reports in 44 ms, some in one write), a
-    slow drag back up (ten reports 30 to 400 ms apart); then the pointer over a row highlights it and a click picks it.
-    Prints the first song shown and the highlighted one after each; `<n>-<what>.png`."""
+    """D86 (#32), Q279: touchpad-like bursts of wheel reports against single mouse-wheel notches over Liked Songs, each
+    step moving the highlight a row. The reports go as Ghostty sends them (the owner's recording,
+    `crates/client/tests/fixtures/wheel-touchpad-ghostty.txt`): five wheel notches (three reports in one write each:
+    five rows), a fast flick (eleven reports in 44 ms, some in one write: eleven rows), a slow drag back up (ten
+    reports 30 to 400 ms apart: ten rows); then the pointer over a row highlights it and a click picks it. Prints the
+    first song shown and the highlighted one after each; `<n>-<what>.png`."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -576,13 +590,12 @@ def wheel_all(t, out):
     """The wheel over everything that holds more than fits, on a short screen (120×26 by default): Home's Shelves, the
     library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All's songs
     and Shelves, Songs, Albums, Playlists and Podcasts' episodes), a Show page, Stats, Settings, synced lyrics (held, then following again), the
-    queue, Karaoke (nothing: the line being sung) and top this week; then the popups, paused (#148: the wheel scrolls
-    their view and leaves the highlight): the palette, the Design picker (with more saved Designs than fit), a song's
-    menu, Add to playlist, and the library and queue popups (their Panes closed, more songs queued than fit). Each
-    place: a shot before and after a few notches, each notch three reports as Ghostty sends them;
-    `<n>-<place>-0.png` / `-1.png`. At 120×26 the Songs chip, the episodes, a song's menu, Add to playlist and the
-    library popup all fit, so they print "nothing moved"; the recent searches are seeded past the Client's own 12 so
-    that they don't."""
+    queue, Karaoke (nothing: the line being sung) and top this week; then the popups, paused (Q279: the wheel moves a
+    list's highlight, which the list follows, over a Pane and in a popup alike): the palette, the Design picker (with
+    more saved Designs than fit; each step previews the Design, as ↓ does), a song's menu, Add to playlist, and the
+    library and queue popups (their Panes closed, more songs queued than fit). Each place: a shot before and after a
+    few notches, each notch three reports as Ghostty sends them; `<n>-<place>-0.png` / `-1.png`. A list moves under
+    the wheel even where it all fits (its highlight does); the recent searches are seeded past the Client's own 12."""
     # where the Panes are (WHEEL_LAYOUT): the body runs from row 1 to five rows above the bottom
     top, bottom = 1, ROWS - 5
     lib, home, right = (2, 26), (30, 81), (85, COLS - 2)
@@ -676,7 +689,7 @@ def wheel_all(t, out):
     click(x + 1, y)  # its tracks: more of them than fit
     place("top-this-week", *lyr, 4, settle=0.5)
     t.send(b" ", 0.3)
-    # the popups (#148): the wheel scrolls each one's view and leaves its highlight; paused, so only the popup moves
+    # the popups (Q279): the wheel moves each one's highlight and the list follows; paused, so only the popup moves
     t.pump(0.5)
 
     def screen():
@@ -727,9 +740,9 @@ def wheel_all(t, out):
     palette("your library")
     popup("library-popup", 6)
     palette("queue")
-    # (down to its end, then back up)
-    popup("queue-popup", 12, close=False)
-    popup("queue-popup-up", 4, down=False)
+    # (its highlight is where the wheel over the queue Pane left it, at the end: up, then back down)
+    popup("queue-popup", 12, down=False, close=False)
+    popup("queue-popup-down", 4)
     t.send(b"q", 0.5)
 
 
@@ -894,8 +907,8 @@ def demo(t, out, env):
 def popup_wheel(t, out):
     """Wheel events never reach the Panes behind a popup: Devices and Settings are opened over an open list, and a
     notch (three reports, as Ghostty sends) goes inside the popup, on its border and outside it, over the library,
-    the list, the queue and the bars. The highlights behind must not move; the popup's view must, its highlight staying
-    where it is (#148: as over a Pane)."""
+    the list, the queue and the bars. The highlights behind must not move; the popup's highlight must, a row a notch,
+    its list following it (Q279: as over a Pane)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -935,7 +948,7 @@ def popup_wheel(t, out):
             notch(sx, sy, down)
     t.shot(f"{out}/4-settings-wheeled.png")
     lib1 = [r[:3] for r in look()]
-    print("settings: library unchanged:", lib0 == lib1, "| page scrolled:", page0 != list(t.screen.display[3:ROWS - 4]))
+    print("settings: library unchanged:", lib0 == lib1, "| page moved:", page0 != list(t.screen.display[3:ROWS - 4]))
     t.send(b"\x1b", 0.6)
 
     def chosen(title):
@@ -1319,7 +1332,8 @@ def book(t, out):
 
 
 def queue_wheel(t, out):
-    """The wheel over the queue scrolls it one line a notch and leaves its highlight (D86; as in the lists, #26)."""
+    """The wheel over the queue moves its highlight one song a notch and the list follows it (Q279; as in the lists,
+    #26)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y); mouse(t, 0, x + 2, y, release=True, wait=0.8)
@@ -1456,9 +1470,9 @@ def playlist_add(t, out):
     px, py = t.find("New playlist")
     lit = lambda: [l.split("›")[-1].strip()[:20] for l in t.screen.display if "› " in l and ("Mixtape" in l or "New playlist" in l)][:1]
     before = lit()
-    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker: its view scrolls, its highlight stays (#148)
+    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker: its highlight moves a row (Q279)
     t.shot(f"{out}/0b-wheeled.png")
-    print("wheel leaves the highlight:", lit() == before, lit(), "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
+    print("wheel moves the highlight:", lit() != before, before, "→", lit(), "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
     mouse(t, 64, px, py, wait=0.3)  # and back up
     t.send(b"mix", 0.3)
     t.shot(f"{out}/1-filtered.png")
@@ -3028,7 +3042,7 @@ def pane_menu(t, out):
         t.send(f"\x1b[<65;{px + 6};{py + 4}M".encode(), 0.03)
     t.pump(0.4)
     t.shot(f"{out}/08-picker-on-screen.png")
-    # the wheel scrolls the picker's view, not its highlight (#148): typing picks an on-screen Widget
+    # the wheel moves the picker's highlight down into the on-screen part (Q279); typing picks an on-screen Widget
     t.send(b"loudness", 0.4)
     t.shot(f"{out}/09-picker-on-screen-typed.png")
     t.send(b"\r", 0.6)
@@ -3370,7 +3384,7 @@ def main():
     if scenario == "wheel-all":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity/layouts", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel.toml", "w").write(WHEEL_LAYOUT)
-        # more saved Designs than the Design picker shows (#148)
+        # more saved Designs than the Design picker shows
         for i in range(2, 40):
             open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel-{i}.toml", "w").write(WHEEL_LAYOUT.replace('name = "Wheel"', f'name = "Wheel {i}"'))
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "wheel"\n')

@@ -243,8 +243,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let list = lines(&rows);
     let shown = (inner.height.saturating_sub(2) as usize).max(1);
     let at = sel_line(app);
-    // the wheel scrolls the view, keys bring it back to the highlight (#148)
-    let first = app.popup_view.first(at, shown, list.len());
+    let first = crate::scroll::window(at, shown, list.len());
     for (k, line) in list.iter().enumerate().skip(first).take(shown) {
         let y = inner.y + 1 + (k - first) as u16;
         let Some(i) = *line else {

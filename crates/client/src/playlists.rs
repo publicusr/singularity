@@ -614,8 +614,8 @@ pub fn draw_adding(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     text(buf, inner.x + 1, inner.y, w.saturating_sub(2), &format!("› {shown}▏"), th.s(if a.filter.is_empty() { th.dim } else { th.fg }).add_modifier(Modifier::BOLD));
     // the filter above, the hint below
     let room = inner.height.saturating_sub(2) as usize;
-    // keep the selection in view (the wheel scrolls the view, keys bring it back: #148)
-    let top = app.popup_view.first(a.sel, room, rows.len());
+    // keep the selection in view
+    let top = crate::scroll::window(a.sel, room, rows.len());
     for (n, (i, (uri, name))) in rows.iter().enumerate().skip(top).take(room).enumerate() {
         let y = inner.y + 1 + n as u16;
         let on = i == a.sel;
@@ -1010,22 +1010,22 @@ mod tests {
             t.draw(|f| crate::ui::frame(f, app)).unwrap();
         };
         draw(&mut app);
-        // the view moves (#148), the highlight stays
+        // the highlight moves a row a notch (Q279), and the list follows it
         let wheel = |app: &mut App, kind, modifiers| app.pointer(MouseEvent { kind, column: 60, row: 10, modifiers }, 60.0, false);
         for _ in 0..3 {
             wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::NONE);
         }
-        assert_eq!((app.adding().unwrap().sel, app.popup_view.top()), (0, 3));
+        assert_eq!(app.adding().unwrap().sel, 3);
         wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::SHIFT);
-        assert_eq!(app.popup_view.top(), 13, "Shift: ten rows");
+        assert_eq!(app.adding().unwrap().sel, 13, "Shift: ten rows");
         wheel(&mut app, MouseEventKind::ScrollUp, KeyModifiers::NONE);
-        assert_eq!(app.popup_view.top(), 12);
+        assert_eq!(app.adding().unwrap().sel, 12);
         for _ in 0..50 {
             wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::NONE);
         }
         draw(&mut app);
-        let (top, room) = (app.popup_view.top(), app.adding_rows().len());
-        assert!(top > 12 && app.hits.iter().any(|(_, h)| *h == crate::app::Hit::AddPick(room - 1)), "stops at the end, which shows");
-        assert_eq!(app.adding().unwrap().sel, 0);
+        let room = app.adding_rows().len();
+        assert_eq!(app.adding().unwrap().sel, room - 1, "stops at the end");
+        assert!(app.hits.iter().any(|(_, h)| *h == crate::app::Hit::AddPick(room - 1)), "the highlight shows");
     }
 }

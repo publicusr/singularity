@@ -205,23 +205,30 @@ fn a_big_library_pane_shows_columns_that_keys_the_wheel_and_clicks_cross() {
     render(&mut app);
     assert_eq!((app.sidebar.sel, app.sidebar.top), (rows - 1, 0));
 
-    // the wheel moves the view a column a notch and leaves the highlight where it is (D86)
+    // the wheel moves the highlight an entry a notch, as ↓ does (Q279): to the top of the next column, then past the
+    // last column on screen, the window a column on
     let at = entry(&app, 1).unwrap();
-    app.pointer(MouseEvent { kind: MouseEventKind::ScrollDown, column: at.x + 1, row: at.y, modifiers: KeyModifiers::NONE }, at.x as f64 + 1.5, false);
+    let wheel = |app: &mut App, kind: MouseEventKind, notches: usize| {
+        for _ in 0..notches {
+            app.pointer(MouseEvent { kind, column: at.x + 1, row: at.y, modifiers: KeyModifiers::NONE }, at.x as f64 + 1.5, false);
+        }
+    };
+    wheel(&mut app, MouseEventKind::ScrollDown, 1);
     render(&mut app);
-    assert_eq!((app.sidebar.sel, app.sidebar.top), (rows - 1, rows));
-    assert!(entry(&app, rows - 1).is_none() && entry(&app, rows).is_some());
-    // on to the end, which shows
-    for _ in 0..50 {
-        app.pointer(MouseEvent { kind: MouseEventKind::ScrollDown, column: at.x + 1, row: at.y, modifiers: KeyModifiers::NONE }, at.x as f64 + 1.5, false);
-    }
+    assert_eq!((app.sidebar.sel, app.sidebar.top), (rows, 0));
+    wheel(&mut app, MouseEventKind::ScrollDown, 2 * rows);
     render(&mut app);
-    assert_eq!(app.sidebar.sel, rows - 1);
-    assert!(entry(&app, 100).is_some(), "the end shows");
-    // a key moves the highlight on from where it was, and the view goes back to it
-    key(&mut app, KeyCode::Down);
+    assert_eq!((app.sidebar.sel, app.sidebar.top), (3 * rows, rows));
+    assert!(entry(&app, 3 * rows).is_some() && entry(&app, 0).is_none());
+    // on to the end, which shows with the highlight on it
+    wheel(&mut app, MouseEventKind::ScrollDown, 200);
     render(&mut app);
-    assert_eq!((app.sidebar.sel, app.sidebar.top), (rows, rows));
+    assert_eq!(app.sidebar.sel, crate::sidebar::len(&app) - 1);
+    assert!(entry(&app, app.sidebar.sel).is_some(), "the highlight shows");
+    // and back to the top
+    wheel(&mut app, MouseEventKind::ScrollUp, 200);
+    render(&mut app);
+    assert_eq!((app.sidebar.sel, app.sidebar.top), (0, 0));
 
     // a click on an entry in the third column opens that one
     let row = app.sidebar.top + 2 * rows + 1;
