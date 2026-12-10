@@ -14,8 +14,7 @@ The Jam picker: the invite link, its QR code and a guest (from the test harness,
 
 ![The device picker with a Jam running: its invite link, QR code and a guest](docs/media/jam.png)
 
-**Status:** `v0.1.0`. **Linux** is the supported platform; **macOS is a beta**: everything is there, but some of it
-hasn't been checked by hand on a Mac yet (see the issues). Spec in `docs/SPEC.md`.
+**Status:** `v1.0.0`, the first stable release, on **Linux** and **macOS**. Spec in `docs/SPEC.md`.
 
 Linux and macOS have the same features (the rule is D49); `docs/PLATFORMS.md` lists every feature's exact status on
 each, and the few real differences. **Linux on ARM** (aarch64, e.g. a Raspberry Pi 5 or an ARM laptop) builds the
@@ -65,9 +64,9 @@ with `ps`. Mounting `/proc` with `hidepid=invisible` hides other users' processe
 Start at login (optional): `cp packaging/systemd/singularityd.service ~/.config/systemd/user/ && systemctl --user
 enable --now singularityd`.
 
-### macOS (beta)
+### macOS
 
-Needs macOS 14.2 or later (15 tested, on an M2 Air), Apple's Command Line Tools (`xcode-select --install`), and Rust:
+Needs macOS 14.2 or later (27 tested, on Apple Silicon), Apple's Command Line Tools (`xcode-select --install`), and Rust:
 `brew install rustup && rustup default stable` (Homebrew's rustup is keg-only: put
 `/opt/homebrew/opt/rustup/bin` and `~/.cargo/bin` on your PATH, e.g. in `~/.zshrc`).
 
