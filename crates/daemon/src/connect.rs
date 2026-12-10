@@ -39,6 +39,12 @@ impl ConnectRemote {
         Ok((remote, cluster, updates, conn))
     }
 
+    /// A remote on `session` that started nothing (a test's stand-in for Spotify's dealer).
+    #[cfg(test)]
+    pub(crate) fn idle(session: Session) -> ConnectRemote {
+        ConnectRemote { session, ids: Default::default() }
+    }
+
     /// Announce the hidden controller; the answer is the account's Connect cluster.
     async fn devices(&self) -> anyhow::Result<Cluster> {
         register(&self.session).await

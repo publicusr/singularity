@@ -148,6 +148,7 @@ pub(crate) async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<C
         let receiver = match start(&engine, creds, saved.take()).await {
             Ok(r) => r,
             Err(e) => {
+                crate::fds::warn_if_ran_out("librespot", e.as_ref());
                 tracing::warn!("librespot: couldn't start: {e}");
                 status(&ev, EngineStatus::Failed { message: format!("librespot couldn't start: {e}") }).await;
                 // Spotify refused the login (bad or revoked credentials, #182, Q217): not tried again, like the
@@ -240,6 +241,9 @@ pub(crate) async fn run_with(engine: LibrespotEngine, mut cmds: mpsc::Receiver<C
             }
         };
         drop(player);
+        // the Spirc closes its dealer only when it ends in time; one aborted by `stop` (stuck on a dead connection)
+        // left it, and its session with every socket, retrying for ever (#203)
+        crate::catalogue::retire(session);
         if restart {
             tracing::info!("librespot: the session ended; starting again");
             status(&ev, EngineStatus::Starting).await;

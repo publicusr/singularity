@@ -40,6 +40,8 @@ async fn run() -> anyhow::Result<i32> {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
+    // room for the sockets a long network outage takes (#203): macOS starts a process at 256
+    singularityd::fds::raise_limit();
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("singularityd {}", singularityd::VERSION);
         return Ok(0);

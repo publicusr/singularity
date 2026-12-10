@@ -3918,9 +3918,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2",
+ "bytes",
  "cpal",
  "flate2",
  "futures-util",
+ "http",
  "image",
  "libc",
  "objc2",

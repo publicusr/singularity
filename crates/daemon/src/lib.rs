@@ -9,6 +9,7 @@ pub mod catalogue;
 pub mod connect;
 pub mod daemon_log;
 pub mod engine;
+pub mod fds;
 pub mod health;
 pub mod jam;
 pub mod last_seen;
