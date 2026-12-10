@@ -10,6 +10,8 @@
 //!   the real output level instead, on a fixed scale, so they follow the volume.
 //! - The tap runs only while at least one Client listens; frames stop once the audio has been silent for a second.
 
+pub mod life;
+
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use singularity_proto::SpectrumFrame;
 use std::sync::Arc;
