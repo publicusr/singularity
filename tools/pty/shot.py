@@ -2475,10 +2475,16 @@ def layouts(t, out, env):
 
 def delete_design(t, out, env):
     """#80, Q151: two Designs of your own saved; in the Design picker, Delete on the one on screen deletes it at once
-    (the picker stays, without it, on Singularity, saying `Deleted "Other" · u Undo`), `u` brings it back, Delete again
-    and a click on Undo too; Esc. Ctrl+K → Delete design… deletes "Other" at once (the bar offers Ctrl+Z), Ctrl+Z brings
-    it back. Then the picker on a built-in row (its hint without Del). Prints the layouts folder after each step."""
-    files = lambda: sorted(os.listdir(f"{env['XDG_CONFIG_HOME']}/singularity/layouts"))
+    (the picker stays, without it, on "Mine", the Design shown before it, saying `Deleted "Other" · u Undo`), `u` brings
+    it back, Delete again and a click on Undo too; Esc. Ctrl+K → Delete design… deletes "Other" at once, back to "Mine"
+    (the bar offers Ctrl+Z), Ctrl+Z brings it back. Then the picker on a built-in row (its hint without Del). Prints the
+    layouts folder after each step, and the Design on screen (config.toml's ui.layout)."""
+    layouts = lambda: sorted(os.listdir(f"{env['XDG_CONFIG_HOME']}/singularity/layouts"))
+
+    def files():
+        conf = open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml").read()
+        shown = next((l.split("=", 1)[1].strip() for l in conf.splitlines() if l.startswith("layout")), '""')
+        return f"{layouts()} · on screen: {shown}"
     t.pump(1.0)
     for name in (b"Mine", b"Other"):
         t.send(b"\x0b", 0.3); t.send(b"save design", 0.3); t.send(b"\r", 0.4)

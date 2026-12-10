@@ -81,6 +81,8 @@ pub struct Deleted {
 pub struct Outcome {
     steps: Vec<Step>,
     pub kept_as: Option<String>,
+    /// (Delete design of a Design of the user's) the Design the App puts on screen now, as config.toml would say it
+    pub show: Option<Remembered>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,7 +138,7 @@ impl Mark {
 }
 
 /// What config.toml remembers: `ui.design`, `ui.theme` ("" for the Design's own) and `ui.layout` ("" for none).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Remembered {
     pub design: String,
     pub theme: String,
@@ -154,6 +156,9 @@ pub struct ShownDesign {
     saved: Vec<Saved>,
     /// None: nowhere to save (no config folder)
     store: Option<Box<dyn Store>>,
+    /// the Designs config.toml said before what it says now, the last one last (each once; one whose file has gone
+    /// isn't added): Delete design goes back to them
+    before: Vec<Remembered>,
 }
 
 impl ShownDesign {
@@ -210,6 +215,19 @@ impl ShownDesign {
             design: d.id.to_string(),
             theme: if d.themes[0] == theme { String::new() } else { theme.to_string() },
             layout: self.file().or(building_from).unwrap_or_default().to_string(),
+        }
+    }
+
+    /// config.toml now says `now` in place of `was`: if that's another Design (or file), `was` is the one shown before
+    /// (unless its file has gone: a Design just deleted leaves what was before it), and `now` is no longer before.
+    pub fn remember_shown(&mut self, was: Remembered, now: &Remembered) {
+        let same = |a: &Remembered, b: &Remembered| (&a.design, &a.layout) == (&b.design, &b.layout);
+        if same(&was, now) {
+            return;
+        }
+        self.before.retain(|r| !same(r, now) && !same(r, &was));
+        if was.layout.is_empty() || self.find(&was.layout).is_some() {
+            self.before.push(was);
         }
     }
 
@@ -378,34 +396,48 @@ impl ShownDesign {
         }
     }
 
-    /// "Delete design" (#80, replacing Reset design): the Design on screen goes from the folder and the picker, and a
-    /// built-in one is shown (the App puts its layout on screen): the "(edited)" copy's own, or the default
-    /// (Singularity) for a Design of the user's. None: a built-in Design is on screen (nothing to delete). Err: its
+    /// "Delete design" (#80, replacing Reset design): the Design on screen goes from the folder and the picker, and
+    /// another is shown (the App puts it on screen): an "(edited)" copy's built-in Design; for a Design of the user's,
+    /// the one picked before it (`Outcome::show`): `now`, what config.toml says now (the Design picker opened on it),
+    /// unless that's the one deleted, then the ones it said before, the last first (one whose file has gone since: its
+    /// built-in Design); none, the default (Singularity). None: a built-in Design is on screen (nothing to delete). Err: its
     /// file couldn't be removed; nothing changed (it stays on screen), the bar says why.
     ///
     /// A Design of the user's comes back as `Deleted`, for its undo (Q151); `undo_key`, the key the bar offers for it
     /// (Ctrl+K's delete: the Design picker offers its own Undo).
-    pub fn delete(&mut self, undo_key: Option<&str>) -> Option<Result<(Outcome, Option<Deleted>), Outcome>> {
+    pub fn delete(&mut self, undo_key: Option<&str>, now: Remembered) -> Option<Result<(Outcome, Option<Deleted>), Outcome>> {
         let id = self.file.clone()?;
         let (name, edited) = self.find(&id).map_or((id.clone(), false), |s| (s.name.clone(), s.edited));
         let text = self.store.as_ref().map_or(Ok(None), |st| st.text(&id));
-        let kept = self.find(&id).filter(|s| !s.edited).cloned().map(|saved| Deleted { text: text.clone().ok().flatten(), unread: text.err(), saved });
+        let deleted = self.find(&id).filter(|s| !s.edited).cloned().map(|saved| Deleted { text: text.clone().ok().flatten(), unread: text.err(), saved });
         let mut out = Outcome::default();
         if let Some(Err(e)) = self.store.as_mut().map(|st| st.remove(&id)) {
             out.say(format!("Couldn't delete \"{name}\": {e}"));
             return Some(Err(out));
         }
         self.file = None;
-        if !edited {
-            self.design = 0;
-        }
         self.reread(&mut out);
-        out.save_ui();
-        match undo_key.filter(|_| kept.is_some()) {
-            Some(k) => out.say(format!("Deleted \"{name}\" · {k} to undo")),
-            None => out.say(format!("Deleted \"{name}\" · back to {}", self.built_in().name)),
+        let mut back = self.built_in().name.to_string();
+        if !edited {
+            let earlier = std::iter::once(now).chain(self.before.iter().rev().cloned()).filter(|r| r.layout != id);
+            // (a file gone since, such as an "(edited)" copy named into a Design of the user's: its built-in Design)
+            let mut earlier = earlier.map(|r| match self.find(&r.layout) {
+                None => Remembered { layout: String::new(), ..r },
+                Some(_) => r,
+            });
+            let to = earlier.find(|r| crate::design::by_id(&r.design).is_some() && (r.layout.is_empty() || self.find(&r.layout).is_some()));
+            let to = to.unwrap_or(Remembered { design: DESIGNS[0].id.to_string(), theme: String::new(), layout: String::new() });
+            self.design = crate::design::by_id(&to.design).unwrap_or(0);
+            back = self.find(&to.layout).map_or(self.built_in().name.to_string(), |s| s.name.clone());
+            self.file = Some(to.layout.clone()).filter(|l| !l.is_empty());
+            out.show = Some(to);
         }
-        Some(Ok((out, kept)))
+        out.save_ui();
+        match undo_key.filter(|_| deleted.is_some()) {
+            Some(k) => out.say(format!("Deleted \"{name}\" · {k} to undo")),
+            None => out.say(format!("Deleted \"{name}\" · back to {back}")),
+        }
+        Some(Ok((out, deleted)))
     }
 
     /// Undo a Delete design of a Design of the user's (Q151): its file is put back as it was (the App puts it on

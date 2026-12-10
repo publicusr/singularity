@@ -40,9 +40,18 @@ pub struct Undelete {
     pub(crate) theme: String,
     pub(crate) layout: crate::arrangement::Arrangement,
     /// what the delete left on screen: Ctrl+K's undo (Ctrl+Z) brings it back only while that is still there
-    pub(crate) left: (usize, String, crate::arrangement::Arrangement),
+    pub(crate) left: Left,
     /// (the Design picker's) what Esc went back to before the delete, if it was the Design deleted
     pub(crate) before: Option<Before>,
+}
+
+/// The screen a delete left: its built-in Design, the Design of the user's on it (if any), Theme and layout.
+#[derive(PartialEq)]
+pub struct Left {
+    pub(crate) design: usize,
+    pub(crate) file: Option<String>,
+    pub(crate) theme: String,
+    pub(crate) layout: crate::arrangement::Arrangement,
 }
 
 /// Delete design's yes/no (#80): the Design on screen it asks about (its file and name), and the Design picker it was
@@ -129,10 +138,29 @@ impl App {
         }
     }
 
+    /// What config.toml says is on screen: the Design picked last.
+    pub(crate) fn kept_ui(&self) -> crate::shown::Remembered {
+        let ui = &self.config.ui;
+        crate::shown::Remembered { design: ui.design.clone(), theme: ui.theme.clone(), layout: ui.layout.clone() }
+    }
+
+    /// Put on screen the Design `r` says, as config.toml would (a file that has gone: its built-in Design; no Theme:
+    /// the Design's own, not the one in its file).
+    pub(crate) fn show_kept(&mut self, r: &crate::shown::Remembered) {
+        self.set_design(crate::design::by_id(&r.design).unwrap_or(0));
+        if let Some(s) = self.shown.find(&r.layout).cloned() {
+            self.use_layout(&s);
+        }
+        let theme = if r.theme.is_empty() { self.shown.built_in().themes[0].to_string() } else { r.theme.clone() };
+        self.set_theme(&theme);
+    }
+
     /// Remember the design, theme and layout in config.toml (so they survive a restart).
     pub fn save_ui(&mut self) {
         // (while a New design… is built, the Design it began from: it is still the one you have)
-        let crate::shown::Remembered { design, theme, layout } = self.shown.remembered(&self.theme.id, self.building_from().as_deref());
+        let now = self.shown.remembered(&self.theme.id, self.building_from().as_deref());
+        self.shown.remember_shown(self.kept_ui(), &now);
+        let crate::shown::Remembered { design, theme, layout } = now;
         self.config.ui.design = design.clone();
         self.config.ui.theme = theme.clone();
         self.config.ui.layout = layout.clone();

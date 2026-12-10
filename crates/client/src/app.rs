@@ -1020,12 +1020,16 @@ impl App {
             self.told_backend = false;
         }
         let ui = r.value.ui.clone();
+        let was = self.kept_ui();
         self.config = r.value;
         // demo mode: a device name of the owner's own choosing, before the Engine reports it
         if let Some(d) = self.demo.as_mut() {
             d.redactor.learn_device(&self.config.engine.device, crate::demo::ENGINE);
         }
         self.apply_ui(&ui);
+        // (another Design named in the file by hand: the one before it is remembered, as for a pick)
+        let now = self.kept_ui();
+        self.shown.remember_shown(was, &now);
         self.config_problems = r.problems.clone();
         if !r.problems.is_empty() {
             self.say(r.problems.join(" · "));
