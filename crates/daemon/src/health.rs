@@ -100,6 +100,7 @@ pub fn report(kind: singularity_proto::EngineKind) -> Health {
         missing_tools: missing_tools(kind),
         // filled in by the Daemon, which knows which of its tasks are running
         stopped_tasks: vec![],
+        open_files: crate::fds::in_use(),
     }
 }
 

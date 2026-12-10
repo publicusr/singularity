@@ -813,6 +813,9 @@ pub struct Health {
     /// (A1; the Daemon starts them again, and a name disappears once one has run for a while)
     #[serde(default)]
     pub stopped_tasks: Vec<String>,
+    /// the Daemon's open file descriptors and its soft limit (#203: sockets it leaked used them all up)
+    #[serde(default)]
+    pub open_files: Option<(u64, u64)>,
 }
 
 /// What the AudioTap heard in the last ~33 ms. `bands`, `level` and `vu` are relative to the track's own recent

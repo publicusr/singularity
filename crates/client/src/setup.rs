@@ -734,6 +734,10 @@ fn health_rows(app: &App) -> Vec<(char, &'static str, String)> {
         if !h.missing_tools.is_empty() {
             rows.push(('!', "Tools", format!("missing: {}", h.missing_tools.join(", "))));
         }
+        // the Daemon's file descriptors (#203): near the limit, logins and lookups start failing
+        if let Some((open, limit)) = h.open_files {
+            rows.push((if open.saturating_mul(5) >= limit.saturating_mul(4) { '!' } else { '✓' }, "Open files", format!("{open} of {limit} in the Daemon")));
+        }
     }
     rows.push(match &app.stream {
         Some(s) if s.lossless() => ('✓', "Stream", describe(s)),
@@ -902,6 +906,20 @@ mod tests {
         // nothing missing: no row at all
         app.hear(singularity_proto::Event::Health(singularity_proto::Health { soloist_key: "keyring".into(), spotify_login: "keyring".into(), ..Default::default() }));
         assert!(health_rows(&app).iter().all(|r| r.1 != "Tools"));
+    }
+
+    #[test]
+    fn the_health_check_shows_the_daemons_open_files() {
+        // #203: a Daemon that leaked sockets ran out of file descriptors, and then couldn't log in
+        let open_files = |open_files| {
+            let mut app = App::new(None);
+            app.hear(singularity_proto::Event::Health(singularity_proto::Health { open_files, ..Default::default() }));
+            health_rows(&app).into_iter().find(|r| r.1 == "Open files").map(|r| (r.0, r.2))
+        };
+        assert_eq!(open_files(Some((57, 8192))), Some(('✓', "57 of 8192 in the Daemon".into())));
+        assert_eq!(open_files(Some((250, 256))), Some(('!', "250 of 256 in the Daemon".into())), "near the limit");
+        // an older Daemon doesn't say: no row
+        assert_eq!(open_files(None), None);
     }
 
     #[test]
