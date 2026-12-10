@@ -1149,10 +1149,17 @@ flowchart LR
   scale? the font I have worked really well for the smaller lyrics widgets"). Big text now draws with the terminal's
   own font (`termfont.rs`): `SINGULARITY_BIG_FONT`, else Ghostty's first `font-family` / kitty's `font_family` (kitty
   first when it is the terminal), else `fc-match monospace`, else JetBrains Mono (Ghostty's built-in), Menlo, DejaVu
-  Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from the system font folders (`fontdb`), the static file
-  before a variable one, bold the family's bold (≥ 600) or its regular. The bundled Noto Sans stays for characters the
+  Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from fontconfig's cache where it is installed (`fc-match`,
+  a few ms, #194), else from a scan of the system font folders (`fontdb`); upright, bold the family's bold (≥ 600, not
+  one fontconfig would thicken) or its regular; the static file before a variable one (with fontconfig, its order
+  decides that tie). The bundled Noto Sans stays for characters the
   terminal's font lacks and when none is found. Line metrics come from the font (`bigtext::ascent()`/`line()`). The
-  scan runs on a thread at startup (pixel tier only). Lyrics and Karaoke both use it. Tests keep the bundled font so
+  scan runs on a thread at startup (pixel tier only), and no frame waits for it (2026-12-09, Q243: on a PC with
+  thousands of font files it takes seconds when they aren't in memory, and a first frame that drew big text froze the
+  start that long): until the terminal's font is found, the lyrics and Karaoke draw as on the cell tier, and Home's ⌂
+  in its dots until the system font with ⌂ is found too; the frame after has big text, a held view on the same line
+  (`bigtext::ready`). Cells first is as built; whether a short wait before falling back is wanted is the owner's
+  question (f), pending. Lyrics and Karaoke both use it. Tests keep the bundled font so
   they don't depend on the PC. **Listening**: the big Pane pinned its numbers to the bottom, leaving the rows between
   the grid (or the breakdown) and them empty ("a ton of dead space"); the parts now stack a row apart and the block is
   centred in the Pane's height (`the_big_listening_pane_keeps_its_numbers_close_under_the_grid`, ten sizes).
@@ -1381,3 +1388,12 @@ flowchart LR
   and the PC build is reinstalled; main and the v1.0 tag wait for the owner), Q243 (owner's two rare bugs: a 10-15 s
   start after quitting with q and starting again, on Linux; audio Widgets still while sound played, probably on
   macOS), Q244 (the idle redraw fix #187 mentions is probably only on the Air; a Mac session coordinates overnight).
+  2026-12-10 (PC, after the overnight session): owner answered Q270 yes (commits made with the Mac's default git
+  identity are rewritten to the no-reply identity on every branch; done, trees unchanged), Q271 (#189, #193 and #195
+  go into v1.0 once brought up to v1 and reviewed again; this replaces the plan to land them after the tag), Q272 fix
+  it (Arrange's `+ +` on a left Pane moves the right column's edge by one cell), Q273 no (the Daemon never deletes the
+  old Soloist VM folder; the README says to delete it by hand), Q274 yes (fold the one-implementation Runner trait
+  after v1.0), Q275 fine for now (Singularity Design's gravity well at ~10% CPU idle, D62), Q276 keep as built for now,
+  maybe fix later (big text shows as terminal text for ~0.3 s at start; Karaoke's 3x5 font then jumps to big text),
+  Q277 yes (hover highlights popup rows as it does Panes, D86; after v1.0), Q278 yes (when the Catalogue logs itself
+  out, a playing librespot stops too: the Engine follows the Catalogue's login, #185).
