@@ -1388,3 +1388,12 @@ flowchart LR
   and the PC build is reinstalled; main and the v1.0 tag wait for the owner), Q243 (owner's two rare bugs: a 10-15 s
   start after quitting with q and starting again, on Linux; audio Widgets still while sound played, probably on
   macOS), Q244 (the idle redraw fix #187 mentions is probably only on the Air; a Mac session coordinates overnight).
+  2026-12-10 (PC, after the overnight session): owner answered Q270 yes (commits made with the Mac's default git
+  identity are rewritten to the no-reply identity on every branch; done, trees unchanged), Q271 (#189, #193 and #195
+  go into v1.0 once brought up to v1 and reviewed again; this replaces the plan to land them after the tag), Q272 fix
+  it (Arrange's `+ +` on a left Pane moves the right column's edge by one cell), Q273 no (the Daemon never deletes the
+  old Soloist VM folder; the README says to delete it by hand), Q274 yes (fold the one-implementation Runner trait
+  after v1.0), Q275 fine for now (Singularity Design's gravity well at ~10% CPU idle, D62), Q276 keep as built for now,
+  maybe fix later (big text shows as terminal text for ~0.3 s at start; Karaoke's 3x5 font then jumps to big text),
+  Q277 yes (hover highlights popup rows as it does Panes, D86; after v1.0), Q278 yes (when the Catalogue logs itself
+  out, a playing librespot stops too: the Engine follows the Catalogue's login, #185).
