@@ -1578,7 +1578,20 @@ impl App {
     /// doesn't use.
     fn page_key(&mut self, k: KeyEvent, shift: bool) -> bool {
         match self.page {
-            Page::Home | Page::Artist(_) => !shift && self.home_key(k),
+            Page::Home => !shift && self.home_key(k),
+            // Enter plays the popular track the wheel or the pointer lit last (D93); other keys go to the Shelves
+            Page::Artist(ref a) if !shift && a.top_lit && k.code == KeyCode::Enter => {
+                let i = a.top_sel;
+                self.play_top(i);
+                true
+            }
+            Page::Artist(_) => {
+                let used = !shift && self.home_key(k);
+                if let Some(a) = self.page.artist_mut().filter(|_| used) {
+                    a.top_lit = false;
+                }
+                used
+            }
             Page::List { .. } => !shift && self.tracks_key(k),
             Page::Search => self.search_key(k),
             Page::Stats(_) => !shift && self.stats_key(k),
@@ -3195,9 +3208,9 @@ impl App {
     }
 
     /// The pointer over a list's row in the focused Pane highlights it (D86: the row to pick is the one under the
-    /// pointer; a click picks it). It moves the highlight and
-    /// nothing else: the queue's highlight isn't placed (it keeps following as it did), the Settings tabs and a number
-    /// being typed keep the keys, and a highlight in search's Shelves stays there.
+    /// pointer; a click picks it). It moves the highlight and nothing else: the queue's highlight isn't placed (it
+    /// keeps following as it did), the Settings tabs and a number being typed keep the keys, and a highlight in
+    /// search's Shelves stays there. Over an artist's popular tracks it gives them Enter (D93).
     fn hover(&mut self, x: u16, y: u16) {
         let Some(hit) = self.hit_at(x, y) else { return };
         let home = self.is_focused(Widget::Home);
@@ -3217,6 +3230,7 @@ impl App {
             Hit::TopTrack(i) if home => {
                 if let Some(a) = self.page.artist_mut() {
                     a.top_sel = i;
+                    a.top_lit = true;
                 }
             }
             Hit::SearchTrack(i) if home => {
@@ -3472,7 +3486,7 @@ impl App {
     /// catch-all arm, so a new one can't be added without saying what scrolling does in it.
     pub(crate) fn modal_scroll(&mut self, modal: Modal, rows: i32) {
         use crate::scroll::moved;
-        // a list's highlight moves a row a step and its window follows it, as over a Pane (Q279)
+        // a list's highlight moves a row a step and the list follows it, keeping it on show, as over a Pane (Q279)
         match modal {
             Modal::Palette => {
                 let n = self.palette_items().len();

@@ -301,10 +301,14 @@ impl App {
     }
 
     /// The wheel over the page moves the highlight (Shift: a page), and the page follows it (Q279); not while a number
-    /// is being typed for the highlighted setting, as ↑ and ↓ don't.
+    /// is being typed for the highlighted setting, as ↑ and ↓ don't. On the tab row it does what ↓ and ↑ do there: a
+    /// step down goes to the row under the tabs, a step up stays.
     pub fn settings_wheel(&mut self, d: i64, coarse: bool) {
         let Some(v) = self.page.settings_mut().filter(|v| v.typing.is_none()) else { return };
-        v.on_tabs = false;
+        if v.on_tabs {
+            v.on_tabs = d <= 0;
+            return;
+        }
         let step = if coarse { v.visible.max(1) as i64 } else { 1 };
         let (sel, n) = match v.tab {
             Tab::Config => (&mut v.sel, singularity_config::SETTINGS.len()),

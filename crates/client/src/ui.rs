@@ -1583,6 +1583,33 @@ mod tests {
         assert_eq!(app.display_position(singularity_proto::now_ms()), 5000);
     }
 
+    /// D93 (review of #213): keys never act on a Card that can't be seen. The wheel scrolls the Shelves by lines; a lit
+    /// Card the view leaves goes to the nearest Card on show, and Enter opens that one.
+    #[test]
+    fn a_card_the_wheel_scrolls_away_hands_its_highlight_to_one_on_show() {
+        let (mut app, mut rx) = home_app();
+        app.focus_on(Widget::Home);
+        render(&mut app, 200, 64);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let first = app.home_view.sel.expect("the first Card lit");
+        let home = app.layout.compute(Rect::new(0, 1, 200, 64 - 5)).rect_of(Widget::Home).unwrap();
+        let mut moved = false;
+        for notch in 0..40 {
+            mouse(&mut app, MouseEventKind::ScrollDown, home.x as f64 + 3.5, home.y + 2, false);
+            render(&mut app, 200, 64);
+            let lit = app.home_view.sel.expect("a Card stays lit");
+            let r = try_card_rect(&app, lit.shelf, lit.card).unwrap_or_else(|| panic!("notch {notch}: the lit Card {lit:?} isn't drawn"));
+            assert!(r.y > home.y && r.bottom() < home.bottom(), "notch {notch}: the lit Card at {r:?} is cut off by {home:?}");
+            moved |= lit != first;
+        }
+        assert!(app.home_view.offset > 0 && moved, "the Shelves scrolled and the highlight came along");
+        let lit = app.home_view.sel.unwrap();
+        let uri = app.home.as_ref().unwrap().shelves[lit.shelf].cards[lit.card].uri.clone();
+        sent(&mut rx);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(format!("{:?}", sent(&mut rx)).contains(&uri), "Enter opens the Card on show, {uri}");
+    }
+
     #[test]
     fn right_click_menu_offers_play_go_to_and_copy_link() {
         let (mut app, mut rx) = home_app();
@@ -3047,6 +3074,41 @@ mod tests {
         wheel(&mut app, home.right() - 3, home.bottom() - 3);
         render(&mut app, 200, 48);
         assert!(app.page.artist().unwrap().shelves.offset > 0, "the Shelves scrolled");
+    }
+
+    /// D93 (review of #213): on an artist's page Enter plays the popular track the wheel or the pointer lit last; once
+    /// the Shelves move (the wheel or the keys), it goes back to them.
+    #[test]
+    fn enter_plays_the_popular_track_the_wheel_or_the_pointer_lit() {
+        use singularity_proto::Command;
+        let (mut app, mut rx) = playing_app(200_000);
+        app.open("spotify:artist:nova", "Nova Drift", "", "artist");
+        app.artist_page(fake_artist());
+        render(&mut app, 200, 48);
+        sent(&mut rx);
+        let enter = |app: &mut App, rx: &mut tokio::sync::mpsc::Receiver<Command>| {
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            sent(rx)
+        };
+        let row = |app: &App, i: usize| app.all_hits().iter().find_map(|(r, h)| (*h == Hit::TopTrack(i)).then_some(*r)).unwrap();
+        let plays = |i: u32| vec![Command::PlayFrom { context_uri: "spotify:artist:nova".into(), index: i, track_uri: Some(format!("spotify:track:hit{i}")) }];
+        // the wheel over the tracks
+        let r = row(&app, 2);
+        mouse(&mut app, MouseEventKind::ScrollDown, r.x as f64 + 2.5, r.y, false);
+        assert_eq!(enter(&mut app, &mut rx), plays(1));
+        // the keys go to the Shelves, and Enter with them
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(!enter(&mut app, &mut rx).iter().any(|c| matches!(c, Command::PlayFrom { .. })), "Enter opens the lit Card");
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        render(&mut app, 200, 48);
+        // the pointer over a track
+        let r = row(&app, 4);
+        app.mouse(MouseEvent { kind: MouseEventKind::Moved, column: r.x + 2, row: r.y, modifiers: KeyModifiers::NONE });
+        assert_eq!(enter(&mut app, &mut rx), plays(4));
+        // the wheel over the Shelves: Enter is theirs again
+        let home = app.layout.compute(Rect::new(0, 1, 200, 48 - 5)).rect_of(Widget::Home).unwrap();
+        mouse(&mut app, MouseEventKind::ScrollDown, home.right() as f64 - 2.5, home.bottom() - 3, false);
+        assert!(app.page.artist().is_some_and(|a| !a.top_lit));
     }
 
     // ── Ambient Widgets (#44) ──

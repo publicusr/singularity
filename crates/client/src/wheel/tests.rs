@@ -937,6 +937,92 @@ fn an_artists_popular_tracks_scroll_under_the_pointer_at_the_owners_sizes() {
 
 /// Q279: the wheel moves the Settings page's highlight as ↑ and ↓ do, so not while a number is being typed for the
 /// highlighted setting (the number would land on another one).
+/// Review of #213: the wheel leaves the Settings tab row as ↓ does, to the row under it and no further; a notch up on
+/// the tabs stays there, as ↑ does.
+#[test]
+fn the_wheel_leaves_the_settings_tabs_as_the_arrows_do() {
+    let mut app = app();
+    app.layout = layout(Widget::Home).into();
+    app.run(Action::Settings);
+    render(&mut app);
+    app.page.settings_mut().unwrap().on_tabs = true;
+    let r = pane(&app, Widget::Home);
+    let (x, y) = (r.x + r.width / 3, r.y + r.height / 2);
+    let at = |app: &App| app.page.settings().map(|v| (v.on_tabs, v.sel)).unwrap();
+    wheel(&mut app, MouseEventKind::ScrollUp, x, y, 1);
+    assert_eq!(at(&app), (true, 0));
+    wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+    assert_eq!(at(&app), (false, 0));
+    wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+    assert_eq!(at(&app), (false, 1));
+}
+
+/// A search with no song lit yet: the first step lights the first song, even with the pointer over a later one.
+#[test]
+fn in_a_search_with_no_song_lit_the_first_step_lights_song_0() {
+    let mut app = app();
+    app.layout = layout(Widget::Home).into();
+    search(&mut app, 0);
+    render(&mut app);
+    assert_eq!(app.searching().unwrap().track_sel, None);
+    let r = app.all_hits().iter().find_map(|(r, h)| matches!(h, Hit::SearchTrack(i) if *i > 0).then_some(*r)).expect("a song under the first on show");
+    wheel(&mut app, MouseEventKind::ScrollDown, r.x + 2, r.y, 1);
+    assert_eq!(app.searching().unwrap().track_sel, Some(0));
+}
+
+/// Review of #213: in a short search Pane the wheel goes on from the last song into the Shelves at their top (a view
+/// the Shelves were left scrolled to doesn't count), and back up to the songs only from their top row, as ↓ and ↑ do.
+#[test]
+fn a_short_search_enters_the_shelves_at_their_top_and_leaves_them_from_the_top_row() {
+    let (sw, sh) = crate::needs::smallest(Widget::Home);
+    let mut app = app();
+    app.layout = Node::split(Axis::Vertical, Size::Cells(sh), Node::split(Axis::Horizontal, Size::Cells(sw), Node::pane(Widget::Home), Node::pane(Widget::Library)), Node::pane(Widget::Queue)).into();
+    search(&mut app, 0);
+    let s = app.searching_mut().unwrap();
+    let tracks = (0..4).map(|i| TrackRow { name: format!("S{i}"), ..row(i, "track") }).collect();
+    let cards = |kind: &str| (0..30).map(|i| card(i, kind)).collect::<Vec<_>>();
+    s.receive(SearchResults { query: "orbit".into(), top: cards("album"), tracks, artists: cards("artist"), albums: cards("album"), playlists: cards("playlist"), ..Default::default() });
+    render(&mut app);
+    assert!(app.searching().unwrap().short);
+    // the Shelves were shown and left scrolled down; the last song is lit
+    let s = app.searching_mut().unwrap();
+    s.track_sel = None;
+    s.shelves.enter_from_above();
+    render(&mut app);
+    let s = app.searching_mut().unwrap();
+    s.shelves.sel = None;
+    s.track_sel = Some(3);
+    s.shelves.offset = 6;
+    render(&mut app);
+    let last = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::SearchTrack(3)).then_some(*r)).expect("the last song on show");
+    wheel(&mut app, MouseEventKind::ScrollDown, last.x + 2, last.y, 1);
+    render(&mut app);
+    let s = app.searching().unwrap();
+    assert_eq!((s.track_sel, s.shelves.offset, s.shelves.on_top_row()), (None, 0, true), "into the Shelves at their top");
+    // down through the Shelves, then back up: the songs come back only from the top row
+    let (x, y) = (last.x + 2, last.y);
+    let mut left_top = false;
+    for _ in 0..12 {
+        wheel(&mut app, MouseEventKind::ScrollDown, x, y, 1);
+        render(&mut app);
+        left_top |= !app.searching().unwrap().shelves.on_top_row();
+    }
+    assert!(left_top, "the highlight went below the top row");
+    for notch in 0..60 {
+        let top = app.searching().unwrap().shelves.on_top_row();
+        wheel(&mut app, MouseEventKind::ScrollUp, x, y, 1);
+        render(&mut app);
+        let s = app.searching().unwrap();
+        assert!(s.track_sel.is_none() || s.shelves.sel.is_none(), "notch {notch} up: two highlights");
+        if s.track_sel.is_some() {
+            assert!(top, "notch {notch} up: back to the songs from a row under the top");
+            assert_eq!(s.track_sel, Some(3));
+            return;
+        }
+    }
+    panic!("the wheel never got back up to the songs");
+}
+
 #[test]
 fn the_wheel_leaves_a_setting_being_typed() {
     let mut app = app();

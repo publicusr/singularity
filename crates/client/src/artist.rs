@@ -18,13 +18,15 @@ pub struct ArtistView {
     pub feed: HomeFeed,
     pub shelves: HomeView,
     pub top_sel: usize,
+    /// the wheel or the pointer moved the popular tracks' highlight last, after the Shelves': Enter plays it (D93)
+    pub top_lit: bool,
     /// the first popular track shown
     pub top_first: usize,
 }
 
 impl ArtistView {
     pub fn new(uri: &str, name: &str) -> ArtistView {
-        ArtistView { uri: uri.into(), name: name.into(), page: None, feed: HomeFeed::default(), shelves: HomeView::default(), top_sel: 0, top_first: 0 }
+        ArtistView { uri: uri.into(), name: name.into(), page: None, feed: HomeFeed::default(), shelves: HomeView::default(), top_sel: 0, top_lit: false, top_first: 0 }
     }
 
     pub fn set_page(&mut self, p: ArtistPage) {

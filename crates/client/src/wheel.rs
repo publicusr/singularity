@@ -86,6 +86,7 @@ impl App {
                 let step = rows * if coarse { 5 } else { 1 };
                 if n > 0 && (on_song || a.feed.shelves.is_empty()) && (a.feed.shelves.is_empty() || !a.top_stop(step)) {
                     a.top_sel = moved(a.top_sel, step, n);
+                    a.top_lit = true;
                 } else {
                     // (over the tracks with the highlight on the last one, or on the first going up, the Shelves below
                     // move, as under Search's songs: #181)
@@ -103,14 +104,17 @@ impl App {
                 }
                 let n = s.songs();
                 // a short Pane shows the songs or the Shelves: the wheel goes on from the last song into the Shelves,
-                // and back up from their top to the last song
+                // and back up from their top row to the last song, as ↓ and ↑ do
                 let shelves = !s.feed.shelves.is_empty();
                 if s.short && shelves && step > 0 && on_song && s.track_sel.is_some_and(|i| i + 1 >= n) {
                     s.track_sel = None;
-                    s.shelves.move_sel(0, 0);
-                } else if s.short && n > 0 && step < 0 && s.shelves.sel.is_some() && s.shelves.offset == 0 {
+                    s.shelves.enter_from_above();
+                } else if s.short && n > 0 && step < 0 && s.shelves.on_top_row() {
                     s.shelves.sel = None;
                     s.track_sel = Some(n - 1);
+                } else if s.short && n > 0 && step < 0 && s.shelves.sel.is_some() && s.shelves.offset == 0 {
+                    // the Shelves at their top, the highlight lower down: it climbs a row a step to the top row
+                    s.shelves.move_sel(0, -1);
                 } else if n > 0 && (on_song || s.feed.shelves.is_empty()) && (s.short || !shelves || !s.songs_stop(step)) {
                     s.track_sel = Some(s.track_sel.map_or(0, |i| moved(i, step, n)));
                     s.shelves.sel = None;
@@ -130,11 +134,18 @@ impl App {
     }
 
     /// The Shelves of the page on show (Home, an artist's, the search results'): by lines, or with Shift over a Shelf
-    /// sideways.
+    /// sideways. A highlighted Card the view leaves behind goes to the nearest one on show (D93); on an artist's page
+    /// the Shelves then hold the keys again.
     fn shelves_wheel(&mut self, x: u16, y: u16, rows: i32, coarse: bool) {
-        match self.home_row_at(x, y) {
-            Some(row) if coarse => self.feed_view().scroll_shelf(row, rows),
-            _ => self.feed_view().scroll_lines(rows * 2),
+        let at = self.home_row_at(x, y);
+        let v = self.feed_view();
+        match at {
+            Some(row) if coarse => v.scroll_shelf(row, rows),
+            _ => v.scroll_lines(rows * 2),
+        }
+        v.keep_in_view();
+        if let Some(a) = self.page.artist_mut() {
+            a.top_lit = false;
         }
     }
 }
