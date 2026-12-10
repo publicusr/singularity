@@ -286,13 +286,15 @@ struct Updates {
     days: watch::Sender<Option<u32>>,
     /// what the last run left for the next (where playback was, the last restart for a stuck stream)
     handover: Handover,
+    /// when the Soloist Engine started (no update restart in the start-up window after it)
+    started: tokio::time::Instant,
 }
 
 /// Keep Soloist running: start, connect, pump; on exit wait (with backoff) and start again.
 async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiver<Command>, ev_tx: mpsc::Sender<EngineEvent>) {
     let mut backoff = Duration::from_secs(2);
     let runner = &engine.runner;
-    let mut upd = Updates { staged: Arc::new(Notify::new()), days: watch::channel(None).0, handover: Handover::default() };
+    let mut upd = Updates { staged: Arc::new(Notify::new()), days: watch::channel(None).0, handover: Handover::default(), started: tokio::time::Instant::now() };
     let mut updater = None;
     // progress while Soloist is made ready, for the status bar (only the Soloist VM's setup reported any; none since
     // Q189)
@@ -498,7 +500,7 @@ async fn start<R: Runner>(engine: &SoloistEngine<R>, key: &str) -> anyhow::Resul
 /// through a [`Session`]. What the run leaves for the next one goes back into `upd`.
 async fn run_once<R: Runner>(engine: &SoloistEngine<R>, key: &str, cmd_rx: &mut mpsc::Receiver<Command>, ev_tx: &mpsc::Sender<EngineEvent>, upd: &mut Updates) -> anyhow::Result<Exit> {
     let mut run = start(engine, key).await?;
-    let mut s = Session::new(engine.device_name.clone(), run.version.clone(), engine.saved_volume(), std::mem::take(&mut upd.handover));
+    let mut s = Session::new(engine.device_name.clone(), run.version.clone(), engine.saved_volume(), std::mem::take(&mut upd.handover), upd.started);
     let exit = pump(engine, &mut run, &mut s, cmd_rx, ev_tx, upd).await;
     upd.handover = s.into_handover();
     exit

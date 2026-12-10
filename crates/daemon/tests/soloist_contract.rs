@@ -8,8 +8,14 @@ use singularityd::engine::{EngineEvent, Resume};
 use singularityd::soloist::{Action, Handover, Input, LogNews, Now, Session, Stop};
 use std::time::Duration;
 
+/// A run in a Soloist Engine that started long ago (past the start-up window).
 fn session(handover: Handover) -> Session {
-    Session::new("Singularity".into(), "1.0".into(), Some(55), handover)
+    Session::new("Singularity".into(), "1.0".into(), Some(55), handover, t0().at - secs(600))
+}
+
+/// A run in a Soloist Engine that starts at `now`.
+fn fresh(now: Now) -> Session {
+    Session::new("Singularity".into(), "1.0".into(), Some(55), Handover::default(), now.at)
 }
 
 fn t0() -> Now {
@@ -297,6 +303,182 @@ fn an_update_staged_while_paused_or_idle_restarts_at_once() {
     let mut s = session(Handover::default());
     assert_eq!(stop(&s.step(Input::Staged, now)), Some(Stop::Update));
     assert!(s.into_handover().resume.is_none(), "idle: nothing to pick up");
+}
+
+/// #205: a play pressed and sent, but not yet reported playing, isn't a quiet moment: restarting then swallowed it
+/// (the restarted player sat paused).
+#[test]
+fn a_play_in_flight_holds_off_the_update() {
+    let now = t0();
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: None }), now + secs(1));
+    assert_eq!(stop(&s.step(Input::Staged, now + secs(2))), None, "the play hasn't been reported yet");
+    // and idle, with a track asked for
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    s.step(Input::Command(Command::Play { uri: Some("spotify:track:b".into()) }), now + secs(1));
+    assert_eq!(stop(&s.step(Input::Staged, now + secs(2))), None, "the play hasn't been reported yet");
+}
+
+/// #205, the Mac timeline: a build staged 2.5 s after the Soloist Engine started, idle, restarted at once and lost the play
+/// pressed a moment later. No update restart in the start-up window.
+#[test]
+fn no_update_restart_in_the_start_up_window() {
+    let now = t0();
+    let mut s = fresh(now);
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now + Duration::from_millis(700));
+    assert_eq!(stop(&s.step(Input::Staged, now + Duration::from_millis(2500))), None, "idle, but the user is about to press play");
+    assert_eq!(stop(&ws(&mut s, json!({"type": "volume_changed", "volume": 55}), now + secs(30))), None, "still starting up");
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(59))), None);
+}
+
+/// A held-off build isn't postponed for ever: once the window is over it restarts at the next quiet moment, even if
+/// Soloist says nothing then (idle sends no events).
+#[test]
+fn a_held_update_restarts_at_the_first_quiet_moment_after_the_window() {
+    let now = t0();
+    let mut s = fresh(now);
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    s.step(Input::Staged, now + secs(2));
+    let at = s.deadline().expect("woken when the window is over");
+    assert_eq!(at, (now + secs(60)).at);
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(60))), Some(Stop::Update), "idle after the window: at once");
+
+    // playing when the window ends: the next quiet moment (here a pause)
+    let mut s = fresh(now);
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    s.step(Input::Staged, now + secs(2));
+    ws(&mut s, state("playing", "spotify:track:a", 0, now + secs(5)), now + secs(5));
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(60))), None, "never in the middle of a playing track");
+    assert_eq!(s.deadline(), None, "nothing more to wait for: the next event decides");
+    assert_eq!(stop(&ws(&mut s, json!({"type": "playback_changed", "status": "paused"}), now + secs(90))), Some(Stop::Update));
+}
+
+/// The restart picks up what the user last asked for, not Soloist's last report: our play, confirmed by its track,
+/// before Soloist said "playing" (it still said "paused") resumes playing.
+#[test]
+fn a_restart_after_a_confirmed_play_resumes_playing() {
+    let now = t0();
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: Some("spotify:track:b".into()) }), now + secs(1));
+    s.step(Input::Staged, now + secs(2));
+    assert_eq!(stop(&ws(&mut s, track("spotify:track:b"), now + secs(3))), Some(Stop::Update), "between tracks, after our own play");
+    let r = s.into_handover().resume.expect("a place to pick up");
+    assert_eq!((r.track_uri.as_str(), r.position_ms, r.paused), ("spotify:track:b", 0, false), "playing, as asked");
+}
+
+/// What the user asked for outranks Soloist's report only until Soloist reports any status (D63: a phone's pause
+/// after our unreported play stands) and for 10 s at most.
+#[test]
+fn a_reported_status_or_10_s_ends_what_the_user_asked_for() {
+    let now = t0();
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: None }), now + secs(1));
+    s.step(Input::Staged, now + secs(2));
+    // our play is never reported; a phone's pause is
+    ws(&mut s, json!({"type": "playback_changed", "status": "paused"}), now + secs(3));
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(11))), Some(Stop::Update));
+    assert!(s.into_handover().resume.expect("a place to pick up").paused, "the phone's pause stands");
+
+    // nothing reported at all: after 10 s Soloist's last word counts again
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: None }), now + secs(1));
+    s.step(Input::Staged, now + secs(2));
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(11))), Some(Stop::Update));
+    assert!(s.into_handover().resume.expect("a place to pick up").paused, "our play is 10 s old");
+}
+
+/// #205: after a restart Connect hands the same track back, paused. That's our own state restored, not someone else's
+/// track: the resume still happens. Another device putting its own track there does cancel it.
+#[test]
+fn connects_restored_paused_track_keeps_the_resume_but_a_takeover_drops_it() {
+    let now = t0();
+    let resume = Resume { context_uri: None, track_uri: "spotify:track:a".into(), position_ms: 9_000, paused: false };
+    let mut s = session(Handover { resume: Some(resume.clone()), unstuck_at: None });
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 0, now), now + Duration::from_millis(500));
+    assert_eq!(resumed(&s.step(Input::Tick, now + secs(2))), Some(resume.clone()), "picked up playing, as before the restart");
+
+    let mut s = session(Handover { resume: Some(resume), unstuck_at: None });
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 0, now), now + Duration::from_millis(500));
+    ws(&mut s, state("playing", "spotify:track:phone", 0, now), now + Duration::from_millis(800));
+    assert_eq!(resumed(&s.step(Input::Tick, now + secs(2))), None, "another device took over");
+}
+
+/// After a restart while paused, Connect handing the same track back paused is already as it was: no Resume (its
+/// fallback, if ConnectRemote fails, plays the track aloud for a moment).
+#[test]
+fn a_paused_restart_restored_paused_by_connect_sends_no_resume() {
+    let now = t0();
+    let resume = Resume { context_uri: Some("spotify:album:x".into()), track_uri: "spotify:track:a".into(), position_ms: 9_000, paused: true };
+    let mut s = session(Handover { resume: Some(resume), unstuck_at: None });
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 9_000, now), now + Duration::from_millis(500));
+    assert_eq!(s.deadline(), None);
+    assert_eq!(resumed(&s.step(Input::Tick, now + secs(2))), None);
+}
+
+/// Connect handing the same track back already playing: nothing to put back.
+#[test]
+fn connect_restoring_the_same_track_playing_cancels_the_resume() {
+    let now = t0();
+    let resume = Resume { context_uri: None, track_uri: "spotify:track:a".into(), position_ms: 9_000, paused: false };
+    let mut s = session(Handover { resume: Some(resume), unstuck_at: None });
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true}), now);
+    ws(&mut s, state("playing", "spotify:track:a", 9_000, now), now + Duration::from_millis(500));
+    assert_eq!(resumed(&s.step(Input::Tick, now + secs(2))), None);
+}
+
+/// Only the new Soloist's first report is Connect's restore: the same track paused again from somewhere else (a
+/// phone, another context) within the grace is someone else's, and the resume is dropped.
+#[test]
+fn only_the_first_report_after_login_counts_as_connects_restore() {
+    let now = t0();
+    let resume = Resume { context_uri: Some("spotify:album:x".into()), track_uri: "spotify:track:a".into(), position_ms: 9_000, paused: false };
+    let mut s = session(Handover { resume: Some(resume), unstuck_at: None });
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 9_000, now), now + Duration::from_millis(300));
+    ws(&mut s, json!({"type": "position_sync", "position": {"position_ms": 9_000, "timestamp_ms": now.ms, "speed": 0.0}}), now + Duration::from_millis(400));
+    assert!(s.deadline().is_some(), "the restore and its echoes keep it");
+    let mut phone = state("paused", "spotify:track:a", 0, now);
+    phone["context"]["uri"] = json!("spotify:playlist:phone");
+    ws(&mut s, phone, now + Duration::from_millis(900));
+    assert_eq!(resumed(&s.step(Input::Tick, now + secs(2))), None, "a phone's pause of the same track from its own context");
+}
+
+/// Our Next, then a quick Pause before the new track: the restart at that track change resumes paused, as asked.
+#[test]
+fn next_then_a_quick_pause_resumes_paused() {
+    let now = t0();
+    let mut s = playing("spotify:track:a", now);
+    s.step(Input::Staged, now + secs(1));
+    s.step(Input::Command(Command::Next), now + secs(2));
+    s.step(Input::Command(Command::Pause), now + Duration::from_millis(2300));
+    assert_eq!(stop(&ws(&mut s, track("spotify:track:b"), now + secs(3))), Some(Stop::Update));
+    let r = s.into_handover().resume.expect("a place to pick up");
+    assert_eq!((r.track_uri.as_str(), r.paused), ("spotify:track:b", true));
+}
+
+/// Our Next's own track change confirms it: a paused player restarts right then, not 10 s later.
+#[test]
+fn our_next_s_track_change_ends_the_hold() {
+    let now = t0();
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Next), now + secs(1));
+    assert_eq!(stop(&s.step(Input::Staged, now + secs(2))), None, "in flight");
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(3))), None, "still in flight");
+    assert_eq!(stop(&ws(&mut s, track("spotify:track:b"), now + secs(4))), Some(Stop::Update), "confirmed by its track change");
 }
 
 /// The new Soloist came back playing something (a phone put it there, or Spotify restored it): putting our remembered

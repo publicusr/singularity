@@ -105,6 +105,7 @@ class Run:
 
     def start(self):
         self.daemon = subprocess.Popen([f"{shot.BIN}/singularityd", "--fake-catalogue", f"{shot.ROOT}/crates/client/tests/fixtures/home.json"], env=self.env, stderr=open(f"{self.out}/daemon.log", "w"))
+        self.daemon_up = time.time()
         time.sleep(1.5)
         self.term = shot.Term(self.env)
         self.term.pump(2.0)
@@ -258,6 +259,10 @@ try:
     staged = r.stage()
     r.term.pump(1.0)
     check("a new build is staged", staged, True)
+    # no update restart in the first minute from the Soloist Engine's start (#205; 6 s margin: the Engine starts
+    # after the Daemon process, and hidden runs are slow)
+    r.term.pump(max(0.0, r.daemon_up + 66 - time.time()))
+    check("no restart in the start-up window", r.starts(), ["v1"])
     # our own next: the quiet moment the update takes
     r.command(cmd="next")
     time.sleep(1.0)
