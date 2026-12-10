@@ -161,7 +161,7 @@ impl Assembly {
             Plan::Librespot => {
                 tracing::info!("Engine: librespot, {:?} on Connect", identity.device_name);
                 let f = feed.insert(crate::tap::Feed::new()).clone();
-                Box::new(crate::librespot::LibrespotEngine { identity, catalogue, dirs: Dirs::from_env(), feed: f })
+                Box::new(crate::librespot::LibrespotEngine { identity, catalogue, dirs: Dirs::from_env(), feed: f, read_at_start: true })
             }
             Plan::SpotifyApp { start_app } => {
                 tracing::info!("Engine: the Spotify app, {:?} on Connect", identity.device_name);
