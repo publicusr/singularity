@@ -1321,6 +1321,24 @@ async fn a_code_login_that_fails_ends_the_looks() {
     assert!(tries.lock().unwrap().is_empty(), "logged back in to the old login");
 }
 
+/// Q278 (review): "Log in to Spotify" while logged in, whose code runs out, isn't a logout: the session it had stays,
+/// and the Catalogue says `Ready` again (librespot plays on as that login, and the Hub forgets nothing on disk).
+#[tokio::test]
+async fn a_code_login_that_runs_out_while_logged_in_keeps_the_login() {
+    let (mut st, _tries, mut ev, _browse, _dir) = starting_with(true);
+    st.dial = open_spotify(st.dirs.credentials.clone()).0;
+    assert!(st.connect(saved_credentials(&st.dirs)).await, "logged in");
+    statuses_within(&mut ev, Duration::from_millis(50)).await;
+    st.ask_code = Arc::new(|| {
+        Box::pin(async { Ok(CodeAsked { url: "https://example.invalid/pair".into(), code: "ABCD".into(), token: Box::pin(async { Err(anyhow::anyhow!("the code ran out")) }) }) })
+    });
+    handle(&mut st, CatCmd::Login).await;
+    let seen = statuses_within(&mut ev, Duration::from_millis(100)).await;
+    assert!(matches!(seen.as_slice(), [CatalogueStatus::LoginPending { .. }, CatalogueStatus::Ready { username, premium: true, .. }] if username == "someone"), "{seen:?}");
+    assert!(st.session.is_some(), "the session went");
+    assert_eq!(logged_in_last_time(&st.dirs).as_deref(), Some("someone"), "the logged-in mark went");
+}
+
 /// #182, #126: a `LookForLogin` waiting holds a search back only while it may log in (after `NoSavedLogin`); once
 /// that's over (here a logout), it's nothing to wait for.
 #[tokio::test]

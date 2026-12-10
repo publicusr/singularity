@@ -1076,22 +1076,44 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         // a code login replaces the saved one whatever comes of it: a Client connecting no longer looks for that one
         // (#182; the Hub stops asking at the code login's first status too)
         self.never_found = false;
+        // logged in already ("Log in to Spotify" again): a code login that fails isn't a logout, and the session it had
+        // stays (Q278: librespot plays on as that login)
+        let held = self.held();
         let asked = match (self.ask_code)().await {
             Ok(a) => a,
             Err(e) => {
-                self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
+                let message = format!("login unavailable: {e}");
+                match held {
+                    Some(ready) => {
+                        self.fail(message).await;
+                        self.status(ready).await;
+                    }
+                    None => self.status(CatalogueStatus::Unavailable { message }).await,
+                }
                 return false;
             }
         };
         self.status(CatalogueStatus::LoginPending { url: asked.url, code: asked.code }).await;
-        match asked.token.await {
+        let logged_in = match asked.token.await {
             Ok(token) => self.connect(Some(Credentials::with_access_token(token))).await,
             Err(e) => {
-                self.status(CatalogueStatus::LoggedOut).await;
+                if held.is_none() {
+                    self.status(CatalogueStatus::LoggedOut).await;
+                }
                 self.fail(format!("Spotify login failed: {e}")).await;
                 false
             }
+        };
+        if let (false, Some(ready)) = (logged_in, held) {
+            self.status(ready).await;
         }
+        logged_in
+    }
+
+    /// The session this Catalogue holds, as its `Ready`; `None` while logged out or once Spotify ended it.
+    fn held(&self) -> Option<CatalogueStatus> {
+        let s = self.session.as_ref().filter(|s| !s.is_invalid())?;
+        Some(CatalogueStatus::Ready { username: s.username(), country: s.country(), premium: s.get_user_attribute("type").as_deref() == Some("premium") })
     }
 
     /// Connect with fresh credentials, or the cached reusable ones. Connect waits meanwhile.
