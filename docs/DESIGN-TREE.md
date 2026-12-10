@@ -1406,3 +1406,10 @@ flowchart LR
   maybe fix later (big text shows as terminal text for ~0.3 s at start; Karaoke's 3x5 font then jumps to big text),
   Q277 yes (hover highlights popup rows as it does Panes, D86; after v1.0), Q278 yes (when the Catalogue logs itself
   out, a playing librespot stops too: the Engine follows the Catalogue's login, #185).
+  2026-12-10, afternoon (PC, during the v1.0 Mac live checks): owner answered Q279 yes (the wheel and the touchpad
+  move a list's highlight again, in Panes and popups, keeping the touchpad's smooth steps; this reverses D86's and
+  #148's "the wheel scrolls the view, not the highlight"), Q280 yes (v1.0 is the first stable release on Linux and
+  macOS: no beta label on macOS, a short Known issues section in the release notes), Q281 yes (the self-hosted macOS
+  CI runner is registered after v1.0). Live checks found #203 (sockets leaked until the Daemon ran out of file
+  descriptors; fixed in #207) and #205 (a Soloist update restart swallowed a play at start-up; fixed in #208), and that
+  Delete design falls back to the default Design instead of the one picked before (being fixed).
