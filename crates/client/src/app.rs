@@ -1184,10 +1184,14 @@ impl App {
     }
 
     /// The pixel tier's cell size, if big text (`bigtext`) can be placed over `r` this frame: text sits over the
-    /// cells' backgrounds even in kitty, so a popup over `r` (whose cells couldn't hide it) means terminal text.
+    /// cells' backgrounds even in kitty, so a popup over `r` (whose cells couldn't hide it) means terminal text. So does
+    /// a start whose fonts are still being found (Q243: the frame would wait for the scan).
     pub fn pixel_text_for(&self, r: Rect) -> Option<(f64, f64)> {
         let px = self.cell_px?;
         self.kitty.as_ref()?;
+        if !crate::bigtext::ready() {
+            return None;
+        }
         (!self.overlays.iter().any(|o| o.intersects(r))).then_some(px)
     }
 

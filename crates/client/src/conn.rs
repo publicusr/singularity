@@ -419,7 +419,10 @@ mod tests {
         // a stand-in Daemon that ignores everything but signals: this test binary waiting, under the Daemon's name
         // (not a copy of /bin/sleep: macOS kills copies of its own signed binaries)
         let fake = dir.path().join("singularityd");
-        std::fs::copy(std::env::current_exe().unwrap(), &fake).unwrap();
+        // copied by a child process (#138): copied by this one, a process another test starts in that moment would hold
+        // the copy open for writing until it runs its own program, and running a file open for writing fails ("Text
+        // file busy")
+        assert!(std::process::Command::new("/bin/cp").arg(std::env::current_exe().unwrap()).arg(&fake).status().unwrap().success());
         let mut d = std::process::Command::new(&fake)
             .args(["--ignored", "--exact", "conn::tests::stand_in_waits", "--quiet"])
             .env("SINGULARITY_STAND_IN", "1")

@@ -82,6 +82,7 @@ class Term:
                 os.execvpe(WRAP[0], [*WRAP, f"{BIN}/singularity"], env)
             os.execve(f"{BIN}/singularity", ["singularity"], env)
         self.pid, self.fd = pid, fd
+        self.first_output = None  # when the Client first wrote anything: its frame log's clock starts about then
         self.pending = b""
         self.images = {}      # kitty image id -> PIL image
         self.placed = {}      # (id, pid) -> (col, row, cols, rows)
@@ -103,6 +104,8 @@ class Term:
                 self.feed(data)
 
     def feed(self, data):
+        if self.first_output is None:
+            self.first_output = time.time()
         self.osc22 += [m.decode() for m in re.findall(rb"\x1b\]22;([^\x1b\x07]*)", data)]
         # pull kitty graphics APCs out before pyte sees them (it would print their payload); each image goes where
         # pyte's cursor is when its APC arrives, as in kitty
@@ -3136,6 +3139,41 @@ def paneless(t, out):
     t.send(b"q", 0.5)
 
 
+def quiet(t, out, env):
+    """#187: a screen that stands still while nothing plays is drawn 10 times a second, and a key, playing and a change
+    bring the full rate back. Classic+ (nothing on it moves); the Client logs every frame (`frames.log`). Prints the
+    rates asked for in each stretch and fails if one is wrong."""
+    marks = {}
+    t0 = t.first_output
+    t.pump(4.0)
+    marks["key"] = time.time() - t0
+    t.send(b"\x1b[B", 0.6)  # a key
+    marks["play"] = time.time() - t0
+    t.send(b" ", 2.5)  # a song plays: its clock moves
+    marks["pause"] = time.time() - t0
+    t.send(b" ", 3.0)
+    marks["end"] = time.time() - t0
+    t.send(b"q", 1.0)
+    log = f"{out}/frames.log"
+    # (the log counts from the frame loop's start, a few ms after the Client's first output)
+    frames = [(int(l.split()[0]) / 1e6, int(l.split()[1])) for l in open(log)]
+    def rates(a, b):
+        return sorted({f for at, f in frames if a <= at < b})
+    # (each stretch kept 0.2 s clear of the keys around it)
+    stretches = [("still, nothing playing", marks["key"] - 1.5, marks["key"] - 0.2, [10]),
+                 ("just after the key", marks["key"] + 0.1, marks["key"] + 0.5, [30]),
+                 ("playing", marks["play"] + 0.5, marks["pause"] - 0.2, [30]),
+                 ("paused, still again", marks["end"] - 1.5, marks["end"] - 0.2, [10])]
+    ok = True
+    for name, a, b, want in stretches:
+        got = rates(a, b)
+        print(f"{name}: {got} frames/s asked")
+        ok &= got == want
+    print("quiet rates:", "ok" if ok else "WRONG")
+    if not ok:
+        sys.exit(1)
+
+
 def tiling_fast(t, out, env):
     """Fast drags at `visuals.motion_fps = 240`: a fast sweep across ~5 Panes moves nothing but the highlight (on the
     Pane under the pointer at once) and the chip; Esc ends it; a drop on a short wide Pane swaps. The Client logs every
@@ -3311,6 +3349,10 @@ def main():
     if scenario.startswith("karaoke"):
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "karaoke"\n')
+    if scenario == "quiet":
+        os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
+        open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "classic"\n')
+        env["SINGULARITY_FRAME_LOG"] = f"{os.path.abspath(out)}/frames.log"
     if scenario == "tiling-fast":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write("schema = 6\n[visuals]\nmotion_fps = 240\n")
@@ -3468,6 +3510,8 @@ def main():
             return new_design(t, out, env)
         if scenario == "tiling-fast":
             return tiling_fast(t, out, env)
+        if scenario == "quiet":
+            return quiet(t, out, env)
         if scenario == "tiling-paths":
             return tiling_paths(t, out, env)
         if scenario == "artist":
