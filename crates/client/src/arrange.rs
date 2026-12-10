@@ -383,13 +383,13 @@ impl App {
     }
 
     /// Ctrl+Z. After Ctrl+K deleted a Design of the user's, it brings that Design back (Q151) whenever the screen
-    /// shows what the delete left (the same built-in Design, layout and Theme, no file; in Arrange mode too) and there
+    /// shows what the delete left (the same Design, file, layout and Theme; in Arrange mode too) and there
     /// is no later edit to undo first: an edit after the delete is undone first, then the Design comes back. It is
     /// kept until then (the Design picker opening or quitting makes the delete final), and kept on a failed restore.
-    /// Once back, the redo steps go (they were Singularity's, not its).
+    /// Once back, the redo steps go (they were the Design's the delete left, not its).
     pub fn undo_layout(&mut self) {
         if let Some(u) = self.undelete.take() {
-            let left = !self.arrange.history.can_undo() && self.shown.file().is_none() && (self.shown.design(), &self.theme.id, &self.layout) == (u.left.0, &u.left.1, &u.left.2);
+            let left = !self.arrange.history.can_undo() && (self.shown.design(), self.shown.file(), &self.theme.id, &self.layout) == (u.left.design, u.left.file.as_deref(), &u.left.theme, &u.left.layout);
             if !left {
                 self.undelete = Some(u);
             } else {
@@ -518,7 +518,7 @@ impl App {
 
     /// "Delete design", once it's been answered yes (#80, replacing Reset design): the Design on screen is deleted.
     /// Its "(edited)" copy gives way to the built-in Design's own layout, keeping the Theme on screen, as Reset design
-    /// did; a Design of the user's gives way to the default Design, with its own Theme. A built-in Design has nothing
+    /// did; a Design of the user's gives way to the one picked before it, as it was (`ShownDesign::delete`). A built-in Design has nothing
     /// to delete; a file that can't be removed leaves everything as it was (the bar says why).
     ///
     /// `its_history`: the layout undo history is the deleted Design's (not, from the Design picker, the one it opened
@@ -529,7 +529,7 @@ impl App {
         self.gesture_interrupted();
         let before = self.arrange.snapshot(&scene!(self));
         let (theme, edited, layout) = (self.theme.id.clone(), self.shown.on_edited_copy(), self.layout.clone());
-        let (o, kept) = match self.shown.delete(undo_key) {
+        let (mut o, kept) = match self.shown.delete(undo_key, self.kept_ui()) {
             None => return None,
             Some(Err(o)) => {
                 self.shown_did(o);
@@ -537,9 +537,14 @@ impl App {
             }
             Some(Ok(o)) => o,
         };
-        self.set_design(self.shown.design());
-        if edited {
-            self.set_theme(&theme);
+        match o.show.take() {
+            Some(r) => self.show_kept(&r),
+            None => {
+                self.set_design(self.shown.design());
+                if edited {
+                    self.set_theme(&theme);
+                }
+            }
         }
         self.shown_did(o);
         match (its_history, edited) {
@@ -547,7 +552,7 @@ impl App {
             (true, true) => self.arrange.reset_done(before, &self.layout),
             (true, false) => self.arrange.forget_history(),
         }
-        let left = (self.shown.design(), self.theme.id.clone(), self.layout.clone());
+        let left = crate::looks::Left { design: self.shown.design(), file: self.shown.file().map(str::to_string), theme: self.theme.id.clone(), layout: self.layout.clone() };
         kept.map(|file| crate::looks::Undelete { file, theme: theme.clone(), layout, left, before: None })
     }
 
