@@ -92,6 +92,14 @@ pub struct Divider {
 }
 
 impl Divider {
+    /// The column (a Horizontal split's line) or row (Vertical) the line is on: the second side's first cell.
+    pub fn cell(&self) -> u16 {
+        match self.axis {
+            Axis::Horizontal => self.grip.x + 1,
+            Axis::Vertical => self.grip.y + 1,
+        }
+    }
+
     /// Where the split's area starts along the divider's axis, and how long it is.
     fn span(&self) -> (u16, u16) {
         match self.axis {
@@ -102,6 +110,14 @@ impl Divider {
 }
 
 impl Size {
+    /// A ratio in range, or a fixed size that means something.
+    pub(crate) fn sane(&self) -> bool {
+        match *self {
+            Size::Ratio(r) => r.is_finite() && (0.05..=0.95).contains(&r),
+            Size::Cells(c) | Size::Last(c) => (1..=2000).contains(&c),
+        }
+    }
+
     /// The first side's length, in cells, out of `total` (before the minimums).
     fn cells(&self, total: u16) -> u16 {
         match *self {
@@ -370,6 +386,28 @@ impl Node {
         let (start, total) = d.span();
         let Some(Node::Split { first, .. }) = self.at_path(&d.path) else { return None };
         Some(start + first.cells(total))
+    }
+
+    /// The lines parallel to `moved` (a line that just moved, from where it was in `before`: this tree's floor plan
+    /// before) back on the cells they had, on its far side (`far`: 0 = its split's first side, 1 = the second; None:
+    /// both, for a line dragged by itself), as far as the Pane minimums let them. A line sized by a ratio of what its
+    /// split leaves would otherwise shift with the moved one (Q272: growing a left Pane moved the right column's edge).
+    /// A line already on its cell is left as it is, and one that would need a ratio out of the sane range moves as
+    /// before, in proportion. The near side (the grown or shrunk Pane's own) keeps sharing in proportion (D91).
+    pub(crate) fn hold_lines(&mut self, before: &Computed, moved: &Divider, far: Option<u8>, area: Rect) {
+        let k = moved.path.len();
+        let held = before.dividers.iter().filter(|d| d.axis == moved.axis && d.path.len() > k && d.path.starts_with(&moved.path) && far.is_none_or(|f| d.path[k] == f));
+        for old in held {
+            let Some(now) = self.compute(area).dividers.into_iter().find(|d| d.path == old.path) else { continue };
+            if now.cell() == old.cell() {
+                continue;
+            }
+            let mut n = self.clone();
+            n.drag(&now, old.cell());
+            if matches!(n.at_path(&old.path), Some(Node::Split { first, .. }) if first.sane()) {
+                *self = n;
+            }
+        }
     }
 
     /// Move a divider so the boundary sits at mouse column/row `pos`. Keeps the size's kind

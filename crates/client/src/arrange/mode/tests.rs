@@ -308,6 +308,23 @@ fn a_release_never_heard_lets_go_and_a_divider_is_let_go_where_it_is() {
 }
 
 #[test]
+fn a_column_pushed_by_a_drag_springs_back_when_the_drag_comes_back() {
+    // Singularity's left line dragged right until the middle column is at the Pane minimum and pushes the right
+    // column, then back where it started, in one drag: the right column is where it was (Q272)
+    let mut b = Bench::new();
+    b.enter();
+    let (d, right) = (b.dividers()[0].clone(), b.rect(Widget::Well).x);
+    let at = (d.grip.x, d.grip.y + 5);
+    b.press(at, Some(Hit::Divider(0)));
+    let past = right - 4; // past where the middle column (at least `MIN_W`) still fits
+    b.drag((past, at.1));
+    assert!(b.rect(Widget::Well).x > right, "pushed: {:?}", b.rect(Widget::Well));
+    b.drag(at);
+    assert_eq!(b.rect(Widget::Well).x, right, "springs back");
+    b.release(at);
+}
+
+#[test]
 fn letting_go_of_a_divider_is_one_edit_and_the_keys_wait_meanwhile() {
     let mut b = Bench::new();
     b.enter();

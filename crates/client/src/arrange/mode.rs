@@ -813,11 +813,8 @@ impl Arrange {
     /// A press on divider `i`'s grip at (x, y): it follows the pointer until the release.
     fn grab_divider(&mut self, w: &mut Work, i: usize, x: u16, y: u16) {
         let offset = w.sc.dividers.get(i).map_or(0, |d| {
-            let (boundary, grab) = match d.axis {
-                Axis::Horizontal => (d.grip.x + 1, x),
-                Axis::Vertical => (d.grip.y + 1, y),
-            };
-            boundary as i32 - grab as i32
+            let grab = if d.axis == Axis::Horizontal { x } else { y };
+            d.cell() as i32 - grab as i32
         });
         *w.g = Some(Gesture::Divider(DividerDrag { i, offset, from: w.layout.clone().into_owned() }));
     }
@@ -924,7 +921,8 @@ impl Arrange {
         let Some(d) = w.sc.dividers.get(dd.i) else { return };
         let pos = if d.axis == Axis::Vertical { y } else { x };
         let pos = (pos as i32 + dd.offset).max(0) as u16;
-        let tree = w.layout.move_line(d, pos, w.area());
+        // from the floor plan the drag started on, so a column it pushed springs back when it comes back (Q272)
+        let tree = dd.from.move_line(d, pos, w.area());
         w.layout = Cow::Owned(tree.clone());
         w.out.push(Out::Show(tree));
     }

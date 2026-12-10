@@ -94,6 +94,129 @@ fn a_line_moved_past_its_limit_stops_at_the_furthest_fit() {
     assert_eq!(b.compute(AREA).rect_of(W::Well).unwrap().height, MIN_H);
 }
 
+/// Where the Pane holding `w` starts (its left column, `Horizontal`, or its top row), at `area`.
+fn edge(a: &Arrangement, area: Rect, w: W, axis: Axis) -> u16 {
+    let r = a.compute(area).rect_of(w).unwrap();
+    if axis == Axis::Horizontal { r.x } else { r.y }
+}
+
+fn width(a: &Arrangement, area: Rect, w: W) -> u16 {
+    a.compute(area).rect_of(w).unwrap().width
+}
+
+fn height(a: &Arrangement, area: Rect, w: W) -> u16 {
+    a.compute(area).rect_of(w).unwrap().height
+}
+
+/// The sizes of the splits along `axis`, in the tree's order.
+fn sizes(n: &Node, axis: Axis) -> Vec<Size> {
+    match n {
+        Node::Pane(_) => vec![],
+        Node::Split { axis: own, first, a, b } => {
+            let mut v = if *own == axis { vec![*first] } else { vec![] };
+            v.extend(sizes(a, axis));
+            v.extend(sizes(b, axis));
+            v
+        }
+    }
+}
+
+#[test]
+fn growing_a_left_pane_leaves_the_right_column_where_it_is() {
+    // Q272: `+ +` on a Pane in the left column moved the right column's edge by a cell (pty tiling, #188); the
+    // right column is a ratio of what the left one leaves, in both these Designs
+    for (design, right) in [(Node::singularity(), W::Well), (Node::event_horizon(), W::Hole)] {
+        for w in 100..=220 {
+            let area = Rect { width: w, ..AREA };
+            let a = Arrangement::from(design.clone());
+            let (lib, wide, at) = (id(&a, W::Library), width(&a, area, W::Library), edge(&a, area, right, Axis::Horizontal));
+            let (mut grown, mut shrunk) = (a.clone(), a.clone());
+            for step in 1..=2 {
+                grown = grown.step_line(lib, true, area, Axis::Horizontal).unwrap();
+                shrunk = shrunk.step_line(lib, false, area, Axis::Horizontal).unwrap();
+                assert_eq!(width(&grown, area, W::Library), wide + 2 * step, "{w} wide, after {step} × +");
+                assert_eq!(width(&shrunk, area, W::Library), wide - 2 * step, "{w} wide, after {step} × -");
+                assert_eq!(edge(&grown, area, right, Axis::Horizontal), at, "{w} wide, after {step} × +");
+                assert_eq!(edge(&shrunk, area, right, Axis::Horizontal), at, "{w} wide, after {step} × -");
+            }
+        }
+    }
+}
+
+#[test]
+fn growing_a_pane_down_leaves_the_rows_below_where_they_are() {
+    // the well over lyrics over the instruments: the well's line moves a row a step, the instruments' row stays
+    for h in 30..=70 {
+        let area = Rect { height: h, ..AREA };
+        let a = Arrangement::from(Node::singularity());
+        let (well, tall, at) = (id(&a, W::Well), height(&a, area, W::Well), edge(&a, area, W::Fft, Axis::Vertical));
+        let (mut grown, mut shrunk) = (a.clone(), a.clone());
+        for step in 1..=2 {
+            grown = grown.step_line(well, true, area, Axis::Vertical).unwrap();
+            shrunk = shrunk.step_line(well, false, area, Axis::Vertical).unwrap();
+            assert_eq!(height(&grown, area, W::Well), tall + step, "{h} high, after {step} steps down");
+            assert_eq!(height(&shrunk, area, W::Well), tall - step, "{h} high, after {step} steps up");
+            assert_eq!(edge(&grown, area, W::Fft, Axis::Vertical), at, "{h} high, after {step} steps down");
+            assert_eq!(edge(&shrunk, area, W::Fft, Axis::Vertical), at, "{h} high, after {step} steps up");
+        }
+    }
+}
+
+#[test]
+fn growing_a_pane_beside_a_squeezed_one_grows_that_pane() {
+    // the library | stream side by side in the left column, the stream at the Pane minimum: `+` on the library can't
+    // move their line, so the column's line moves, and the library (on its near side) gets its share of the room
+    let left = Node::split(Axis::Horizontal, Size::Ratio(0.7), Node::pane(W::Library), Node::pane(W::Stream));
+    let a = Arrangement::from(Node::split(Axis::Horizontal, Size::Cells(40), left, Node::pane(W::Home)));
+    assert_eq!(width(&a, AREA, W::Stream), MIN_W);
+    let b = a.step_line(id(&a, W::Library), true, AREA, Axis::Horizontal).unwrap();
+    assert!(width(&b, AREA, W::Library) > width(&a, AREA, W::Library), "the library grows: {:?}", rects(&b));
+    assert!(width(&b, AREA, W::Stream) <= MIN_W + 1, "the stream doesn't take the step: {:?}", rects(&b));
+}
+
+#[test]
+fn a_step_and_back_gives_the_floor_plan_back() {
+    // lines that didn't have to move are left exactly as they were: Classic's right column is a fixed width, and no
+    // row line is touched by a step across
+    let a = Arrangement::from(Node::classic());
+    let lib = id(&a, W::Library);
+    let back = a.step_line(lib, true, AREA, Axis::Horizontal).unwrap().step_line(lib, false, AREA, Axis::Horizontal).unwrap();
+    assert_eq!(back, a);
+    // in Singularity the held line is a ratio, rewritten to keep its cell: the cells come back, the rows' sizes exactly
+    let a = Arrangement::from(Node::singularity());
+    let lib = id(&a, W::Library);
+    let back = a.step_line(lib, true, AREA, Axis::Horizontal).unwrap().step_line(lib, false, AREA, Axis::Horizontal).unwrap();
+    assert_eq!(rects(&back), rects(&a));
+    assert_eq!(sizes(back.plan(), Axis::Vertical), sizes(a.plan(), Axis::Vertical));
+}
+
+#[test]
+fn a_line_that_would_need_an_odd_ratio_moves_in_proportion_instead() {
+    // the far column's line at the smallest ratio (0.05): held, `+` on the library would need less, so that line
+    // moves in proportion as it did before Q272, and the step isn't refused
+    let far = Node::split(Axis::Horizontal, Size::Ratio(0.05), Node::pane(W::Stream), Node::pane(W::Home));
+    let a = Arrangement::from(Node::split(Axis::Horizontal, Size::Cells(30), Node::pane(W::Library), far));
+    let area = Rect { width: 300, ..AREA };
+    let b = a.step_line(id(&a, W::Library), true, area, Axis::Horizontal).unwrap();
+    assert_eq!(width(&b, area, W::Library), 32);
+    assert!(b.plan().sizes_sane() && b.fits(area));
+}
+
+#[test]
+fn dragging_the_left_line_leaves_the_right_column_where_it_is() {
+    for w in 100..=220 {
+        let area = Rect { width: w, ..AREA };
+        let a = Arrangement::from(Node::singularity());
+        let at = edge(&a, area, W::Well, Axis::Horizontal);
+        let d = a.compute(area).dividers[0].clone();
+        // a cell, a few and ten either way from where the line is (each rounds the right column's share differently)
+        for by in [-10, -3, -1, 1, 3, 10] {
+            let pos = (d.cell() as i32 + by) as u16;
+            assert_eq!(edge(&a.move_line(&d, pos, area), area, W::Well, Axis::Horizontal), at, "{w} wide, the line moved by {by}");
+        }
+    }
+}
+
 #[test]
 fn split_close_and_steps_keep_the_floor_plan_valid_or_say_why() {
     let a = Arrangement::from(Node::classic());
