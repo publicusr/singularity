@@ -383,13 +383,13 @@ impl App {
     }
 
     /// Ctrl+Z. After Ctrl+K deleted a Design of the user's, it brings that Design back (Q151) whenever the screen
-    /// shows what the delete left (the same built-in Design, layout and Theme, no file; in Arrange mode too) and there
+    /// shows what the delete left (the same Design, file, layout and Theme; in Arrange mode too) and there
     /// is no later edit to undo first: an edit after the delete is undone first, then the Design comes back. It is
     /// kept until then (the Design picker opening or quitting makes the delete final), and kept on a failed restore.
-    /// Once back, the redo steps go (they were Singularity's, not its).
+    /// Once back, the redo steps go (they were the Design's the delete left, not its).
     pub fn undo_layout(&mut self) {
         if let Some(u) = self.undelete.take() {
-            let left = !self.arrange.history.can_undo() && (self.shown.design(), self.shown.file(), &self.theme.id, &self.layout) == (u.left.0, u.left.1.as_deref(), &u.left.2, &u.left.3);
+            let left = !self.arrange.history.can_undo() && (self.shown.design(), self.shown.file(), &self.theme.id, &self.layout) == (u.left.design, u.left.file.as_deref(), &u.left.theme, &u.left.layout);
             if !left {
                 self.undelete = Some(u);
             } else {
@@ -552,7 +552,7 @@ impl App {
             (true, true) => self.arrange.reset_done(before, &self.layout),
             (true, false) => self.arrange.forget_history(),
         }
-        let left = (self.shown.design(), self.shown.file().map(str::to_string), self.theme.id.clone(), self.layout.clone());
+        let left = crate::looks::Left { design: self.shown.design(), file: self.shown.file().map(str::to_string), theme: self.theme.id.clone(), layout: self.layout.clone() };
         kept.map(|file| crate::looks::Undelete { file, theme: theme.clone(), layout, left, before: None })
     }
 

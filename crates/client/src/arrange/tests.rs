@@ -640,6 +640,13 @@ fn deleting_the_design_on_screen_shows_the_one_picked_before_it() {
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Deleted \"Mine\" · back to Cockpit"), "{:?}", a.toast);
     key(&mut a, KeyCode::Char('u'));
     assert_eq!(screen(&a), as_owned(&b_screen));
+    // Backspace, then a click on the Undo line: the same
+    key(&mut a, KeyCode::Backspace);
+    assert_eq!(screen(&a), as_owned(&a_screen));
+    render(&mut a, W, H);
+    let undo = a.all_hits().iter().find(|(_, h)| *h == Hit::PickerUndo).map(|(r, _)| *r).expect("an Undo to click");
+    press(&mut a, undo.x, undo.y);
+    assert_eq!(screen(&a), as_owned(&b_screen));
     key(&mut a, KeyCode::Enter);
     // Ctrl+K: A; Ctrl+Z: B again
     a.run(Action::DeleteDesign);
@@ -658,6 +665,70 @@ fn deleting_the_design_on_screen_shows_the_one_picked_before_it() {
     key(&mut a, KeyCode::Enter);
     a.run(Action::DeleteDesign);
     assert_eq!((a.shown.file(), a.shown.design(), a.theme.id.as_str(), a.layout.clone()), (None, 0, DESIGNS[0].themes[0], Node::singularity().into()));
+}
+
+/// Owner, #209: a "(edited)" copy named on Done's prompt goes into the named Design; deleting that one shows the
+/// built-in Design the copy was made from (the copy itself is gone), not the default.
+#[test]
+fn deleting_a_named_edit_shows_the_built_in_design_it_was_made_from() {
+    let (mut a, _dir) = with_dirs();
+    a.run(Action::PickDesign);
+    let cockpit = a.picker().unwrap().items.iter().position(|i| i.0 == "cockpit").unwrap();
+    a.picker_select(cockpit);
+    key(&mut a, KeyCode::Enter);
+    let cockpit = crate::design::by_id("cockpit").unwrap();
+    a.run(Action::Arrange);
+    a.commit_layout(swapped(Node::cockpit(), Widget::Fft, Widget::Loudness));
+    assert_eq!(a.shown.file(), Some("cockpit-edited"));
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.naming().map(|n| n.purpose), Some(crate::app::NameFor::Fork));
+    for _ in 0..a.naming().unwrap().text.chars().count() {
+        key(&mut a, KeyCode::Backspace);
+    }
+    typed(&mut a, "Mine");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!((a.shown.file(), a.shown.find("cockpit-edited").is_none()), (Some("mine"), true));
+    ctrl(&mut a, 'k');
+    typed(&mut a, "delete design");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!((a.shown.file(), a.shown.design(), a.layout.clone()), (None, cockpit, Node::cockpit().into()));
+    assert!(a.toast.as_ref().is_some_and(|(t, _)| t == "Deleted \"Mine\" · ^Z to undo"), "{:?}", a.toast);
+    ctrl(&mut a, 'z');
+    assert_eq!(a.shown.file(), Some("mine"));
+}
+
+/// #209 review: config.toml remembering a Design of yours with no Theme (its Design's own) brings it back in that
+/// Theme, not the one its file was saved with; config.toml then says the same.
+#[test]
+fn going_back_to_a_design_wears_the_theme_config_toml_had_with_it() {
+    let (mut a, dir) = with_dirs();
+    let config = || std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let cockpit = crate::design::by_id("cockpit").unwrap();
+    a.set_design(cockpit);
+    a.set_theme("ember");
+    a.save_layout("Mine");
+    a.set_theme(DESIGNS[cockpit].themes[0]);
+    a.save_ui();
+    assert!(config().contains("theme = \"\"") && config().contains("layout = \"mine\""), "{}", config());
+    a.save_layout("Other");
+    a.run(Action::DeleteDesign);
+    assert_eq!((a.shown.file(), a.theme.id.as_str()), (Some("mine"), DESIGNS[cockpit].themes[0]));
+    assert!(config().contains("theme = \"\"") && config().contains("layout = \"mine\""), "{}", config());
+}
+
+/// #209 review: deletes in a row go back through the Designs picked before, the last first: X, A, B saved in turn;
+/// deleting B shows A, deleting A shows X, deleting X the default.
+#[test]
+fn deletes_in_a_row_go_back_through_the_designs_picked_before() {
+    let (mut a, _dir) = with_dirs();
+    for n in ["X", "A", "B"] {
+        a.save_layout(n);
+    }
+    for back in [Some("a"), Some("x"), None] {
+        a.run(Action::DeleteDesign);
+        assert_eq!(a.shown.file(), back, "{:?}", a.toast);
+    }
+    assert_eq!(a.shown.design(), 0);
 }
 
 /// #80 review: a layouts folder the file can't be removed from: the bar says so and nothing changes.

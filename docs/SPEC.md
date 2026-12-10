@@ -328,8 +328,10 @@ audio, and looks spectacular.
     2026-11-24; Q151, Q161, 2026-11-28)**, the way back to a built-in Design: Ctrl+K → Delete design… or Delete/Backspace
     in Pick a design deletes the Design on screen. On "<Design> (edited)" it asks yes/no first (`y`/Enter deletes,
     `n`/Esc keeps) and goes back to that built-in Design (the Theme on screen kept; Ctrl+Z brings the copy back); a
-    Design of your own is deleted at once and the Design picked before it comes up as it was, its Theme too (if that
-    one is gone too, or there is none, the default "Singularity" with its own Theme; v1 live check) (Undo, below).
+    Design of your own is deleted at once and the Design picked before it comes up as it was, its Theme too; deletes
+    in a row go further back. One whose file has gone since (say an "(edited)" copy named into a Design of your own)
+    gives its built-in Design; none at all, the default "Singularity" with its own Theme (v1 live check, #209) (Undo,
+    below).
     Built-in Designs have no Delete (the palette leaves it out). keys.toml's older `reset_layout` still binds, as
     `delete_design`. **Undo (owner Q151, 2026-11-28):** a Design of your own is deleted at once, no yes/no: in Pick a design the picker says
     `Deleted "<name>" · u Undo` (Q159) and `u` or a click brings it back as it was (layout, Tray, name, place in the list) until
