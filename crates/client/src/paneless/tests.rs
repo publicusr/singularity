@@ -102,10 +102,15 @@ fn without_a_library_pane_your_library_opens_it_as_a_popup() {
     // a folder only says why it doesn't open; the popup stays
     palette(&mut a, "your library");
     render(&mut a);
+    let sel = a.sidebar.sel;
     for _ in 0..5 {
         mouse(&mut a, MouseEventKind::ScrollDown, 0, 0);
     }
-    assert_eq!(a.sidebar.sel, crate::sidebar::FIXED + 2, "the wheel moves its highlight, to its end");
+    assert_eq!(a.sidebar.sel, sel, "the wheel leaves its highlight (#148)");
+    for _ in 0..5 {
+        key(&mut a, KeyCode::Down);
+    }
+    assert_eq!(a.sidebar.sel, crate::sidebar::FIXED + 2, "↓ moves it, to its end");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.modal(), Some(Modal::Library));
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t.contains("Folders")), "{:?}", a.toast);

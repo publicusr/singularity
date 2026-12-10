@@ -563,8 +563,11 @@ def wheel_all(t, out):
     """The wheel over everything that holds more than fits, on a short screen (120×26 by default): Home's Shelves, the
     library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All, Songs,
     Artists, Podcasts and Audiobooks), a Show page, Stats, Settings, synced lyrics (held, then following again), the
-    queue, Karaoke (nothing: the line being sung) and top this week. Each place: a shot before and after a few notches,
-    each notch three reports as Ghostty sends them; `<n>-<place>-0.png` / `-1.png`."""
+    queue, Karaoke (nothing: the line being sung) and top this week; then the popups, paused (#148: the wheel scrolls
+    their view and leaves the highlight): the palette, the Design picker (with more saved Designs than fit), a song's
+    menu, Add to playlist, and the library and queue popups (their Panes closed, more songs queued than fit). Each
+    place: a shot before and after a few notches, each notch three reports as Ghostty sends them;
+    `<n>-<place>-0.png` / `-1.png`."""
     # where the Panes are (WHEEL_LAYOUT): the body runs from row 1 to five rows above the bottom
     top, bottom = 1, ROWS - 5
     lib, home, right = (2, 26), (30, 81), (85, COLS - 2)
@@ -605,6 +608,8 @@ def wheel_all(t, out):
     t.pump(1.0)
     place("home-shelves", home[0] + 10, mid, 4)
     place("library", lib[0] + 4, mid, 6)
+    # (the library back to its top, where Liked Songs is on a short screen)
+    notches(lib[0] + 4, mid, 6, down=False)
     # Liked Songs: play its first song (lyrics and a queue for the Panes on the right), wheel down the list
     x, y = t.find("♥  Liked Songs")
     click(x + 2, y)
@@ -656,6 +661,60 @@ def wheel_all(t, out):
     click(x + 1, y)  # its tracks: more of them than fit
     place("top-this-week", *lyr, 4, settle=0.5)
     t.send(b" ", 0.3)
+    # the popups (#148): the wheel scrolls each one's view and leaves its highlight; paused, so only the popup moves
+    t.pump(0.5)
+
+    def screen():
+        return [(c.data, c.fg, c.bg) for y in range(top - 1, bottom) for x in range(COLS) for c in [t.screen.buffer[y][x]]]
+
+    def popup(name, k, down=True, close=True):
+        t.shot(f"{out}/{n[0]:02}-{name}-0.png")
+        before = screen()
+        notches(COLS // 2, ROWS // 2, k, down)
+        t.shot(f"{out}/{n[0]:02}-{name}-1.png")
+        print(f"{n[0]:02} {name}: {'moved' if screen() != before else 'nothing moved'}")
+        n[0] += 1
+        if close:
+            t.send(b"\x1b", 0.6)
+
+    def palette(word):
+        t.send(b"\x0b", 0.4); t.send(word.encode(), 0.4); t.send(b"\r", 0.8)
+
+    t.send(b"\x0b", 0.6)
+    popup("palette", 6)
+    palette("pick a design")
+    popup("design-picker", 4)
+    # a song's menu in Liked Songs, then Add to playlist… from it
+    x, y = t.find("♥  Liked Songs")
+    click(x + 2, y)
+    rx, ry = find_in("Fake Track", home) or (home[0] + 6, top + 5)
+    mouse(t, 2, rx + 2, ry); mouse(t, 2, rx + 2, ry, release=True, wait=0.5)
+    popup("menu", 4)
+    mouse(t, 2, rx + 2, ry); mouse(t, 2, rx + 2, ry, release=True, wait=0.5)
+    at = t.find("Add to playlist")
+    if at:
+        click(at[0] + 1, at[1])
+        popup("add-to-playlist", 4)
+    # more queued songs than the queue popup shows: Add to queue from a few rows' menus
+    for i in range(24):
+        mouse(t, 2, rx + 2, ry + i % 6); mouse(t, 2, rx + 2, ry + i % 6, release=True, wait=0.4)
+        at = t.find("Add to queue")
+        if at:
+            click(at[0] + 1, at[1], 0.4)
+    # the library and the queue without their Panes: their popups (D87)
+    for title in ("~/library", "queue ─"):
+        at = t.find(title)
+        if at:
+            cx = t.screen.display[at[1]].find("×", at[0])
+            click(cx, at[1])
+            if t.find("Keep your changes"):
+                t.send(b"\x1b", 0.5)
+    palette("your library")
+    popup("library-popup", 6)
+    palette("queue")
+    # (down to its end, then back up)
+    popup("queue-popup", 12, close=False)
+    popup("queue-popup-up", 4, down=False)
     t.send(b"q", 0.5)
 
 
@@ -820,7 +879,8 @@ def demo(t, out, env):
 def popup_wheel(t, out):
     """Wheel events never reach the Panes behind a popup: Devices and Settings are opened over an open list, and a
     notch (three reports, as Ghostty sends) goes inside the popup, on its border and outside it, over the library,
-    the list, the queue and the bars. The highlights behind must not move; the popup's own must."""
+    the list, the queue and the bars. The highlights behind must not move; the popup's view must, its highlight staying
+    where it is (#148: as over a Pane)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -872,18 +932,23 @@ def popup_wheel(t, out):
         usual = max(set(bgs), key=bgs.count)
         return next((t.screen.display[yy][tx:tx + 28].strip(" ›") for yy, c in zip(rows, bgs) if c != usual), None)
 
+    def top_row(title):
+        # the popup's first list row: below its title and the typed line
+        tx, ty = t.find(title)
+        return t.screen.display[ty + 2][tx:tx + 28].strip(" ›")
+
     def wheel_popup(title, shot, spots_down, spots_up):
         px, py = t.find(title)
-        first = chosen(title)
+        first, top = chosen(title), top_row(title)
         bg = look()
         for sx, sy in spots_down(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1))
         t.shot(f"{out}/{shot}-down.png")
-        down = chosen(title)
+        down, top_down = chosen(title), top_row(title)
         for sx, sy in spots_up(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1), down=False)
         t.shot(f"{out}/{shot}-up.png")
-        print(f"{title}: {first!r} → wheel down → {down!r} → up → {chosen(title)!r} | background unchanged:", look() == bg)
+        print(f"{title}: first row {top!r} → wheel down → {top_down!r} → up → {top_row(title)!r} | highlight {first!r} → {down!r} → {chosen(title)!r} | background unchanged:", look() == bg)
 
     # "add a pane": right-click a Pane's title → the Split row (→ lit) → an empty Pane and the Widget picker on it
     at = t.find("┌ ~/library") or t.find("~/library")
@@ -3267,6 +3332,9 @@ def main():
     if scenario == "wheel-all":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity/layouts", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel.toml", "w").write(WHEEL_LAYOUT)
+        # more saved Designs than the Design picker shows (#148)
+        for i in range(2, 40):
+            open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel-{i}.toml", "w").write(WHEEL_LAYOUT.replace('name = "Wheel"', f'name = "Wheel {i}"'))
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "wheel"\n')
         # recent searches, more than a short Pane shows
         os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)

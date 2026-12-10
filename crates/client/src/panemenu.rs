@@ -211,6 +211,12 @@ fn lines(rows: &[Choice]) -> Vec<Option<usize>> {
     out
 }
 
+/// The line the Widget picker's highlight is on (the line between the lists is one).
+pub fn sel_line(app: &App) -> usize {
+    let sel = app.widget_picker().map_or(0, |p| p.sel);
+    lines(&app.widget_choices()).iter().position(|l| *l == Some(sel)).unwrap_or(0)
+}
+
 pub fn rect(area: Rect, app: &App) -> Rect {
     let n = lines(&app.widget_choices()).len().clamp(1, ROWS) as u16;
     // borders, the typed line, the list, the hint
@@ -236,8 +242,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     text(buf, inner.x + 1, inner.y, inner.width.saturating_sub(2), &format!("› {query}▏"), th.s(th.fg).add_modifier(Modifier::BOLD));
     let list = lines(&rows);
     let shown = (inner.height.saturating_sub(2) as usize).max(1);
-    let at = list.iter().position(|l| *l == Some(sel)).unwrap_or(0);
-    let first = crate::scroll::window(at, shown, list.len());
+    let at = sel_line(app);
+    // the wheel scrolls the view, keys bring it back to the highlight (#148)
+    let first = app.popup_view.first(at, shown, list.len());
     for (k, line) in list.iter().enumerate().skip(first).take(shown) {
         let y = inner.y + 1 + (k - first) as u16;
         let Some(i) = *line else {

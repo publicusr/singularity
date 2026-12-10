@@ -31,8 +31,9 @@
 - Every popup is a `Popup` variant holding its data and a `Modal` variant (`crates/client/src/app.rs`); one is open
   at a time (`App::popup`). `App::layers` is the one order of what's on top (popup, wizard, login code, Arrange mode,
   D83, D87): keys, the mouse, the wheel and drawing follow it. The compiler asks for its arms in `App::modal_scroll` (what
-  the wheel does in it) and `ui`'s `layer_rect`/`draw_layer`, and the popup tests open it. Lists scroll with
-  `scroll::moved`/`scroll::window`, tall text with a `scroll::TextScroll`.
+  the wheel does in it) and `ui`'s `layer_rect`/`draw_layer`, and the popup tests open it. As over a Pane, the wheel
+  scrolls a list's view and leaves its highlight (#148, `scroll::WheelView`, `App::modal_back_to_highlight`); keys
+  move it with `scroll::moved` and the view follows; tall text scrolls with a `scroll::TextScroll`.
 - The same for everything else the wheel can be over: every Widget is a `pane::Widget` variant
   (`crates/client/src/pane.rs`) and every main-Pane page an `app::Page`; the compiler asks for their arms in
   `App::pane_wheel`/`App::page_wheel` and in the wheel test's cases (`wheel/tests.rs`), which wheels each one, holding

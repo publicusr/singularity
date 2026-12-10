@@ -1,8 +1,8 @@
 //! Scrolling, wherever there's more than fits. Every popup is an `app::Modal` and `App::modal_scroll` says what the
 //! wheel does in it; every Widget is a `pane::Widget` and every main-Pane page an `app::Page`, and `App::pane_wheel`
 //! says what it does over them. A list moves its selection with [`moved`] and shows a [`window`] that follows it (over
-//! a Pane the wheel scrolls a list's view instead, [`Wheeled`], D86), text taller than its box scrolls with a
-//! [`TextScroll`], and a view that follows the song (lyrics) is a [`Follow`].
+//! a Pane the wheel scrolls a list's view instead, [`Wheeled`], D86, and in a popup, [`WheelView`], #148), text taller
+//! than its box scrolls with a [`TextScroll`], and a view that follows the song (lyrics) is a [`Follow`].
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -115,6 +115,13 @@ impl Wheeled {
         self.held = None;
     }
 
+    /// A key: the view follows the highlight `sel` again; whether the wheel had it until now.
+    pub fn take(&mut self, sel: usize) -> bool {
+        let held = self.holds(sel);
+        self.release();
+        held
+    }
+
     /// The list changed under a view the wheel has, and the highlight's row is at `sel` now: the wheel keeps it.
     pub fn keep(&mut self, sel: usize) {
         if self.held.is_some() {
@@ -136,6 +143,57 @@ impl Wheeled {
         }
         self.held = None;
         true
+    }
+}
+
+/// A popup's list under the wheel, as a Pane's (#148, Q146): the wheel scrolls the view and leaves the highlight
+/// ([`Wheeled`]); keys bring the view back to the highlight, which it then follows as before ([`window`]). It keeps
+/// the first row shown and how many rows show, as the last frame had them.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WheelView {
+    top: usize,
+    rows: usize,
+    end: usize,
+    wheeled: Wheeled,
+}
+
+impl WheelView {
+    /// The wheel: the view `rows` rows on (negative: up), within what the last frame showed there is; the highlight
+    /// `sel` stays.
+    pub fn by(&mut self, rows: i32, sel: usize) {
+        self.wheeled.by(&mut self.top, rows, sel);
+    }
+
+    /// Drawing: the first row to show of `len` in `rows` rows, the highlight on `sel`.
+    pub fn first(&mut self, sel: usize, rows: usize, len: usize) -> usize {
+        let rows = rows.max(1);
+        self.end = len.saturating_sub(rows);
+        self.top = if self.wheeled.follows(sel, self.end) { window(sel, rows, len) } else { self.top.min(self.end) };
+        self.rows = rows;
+        self.top
+    }
+
+    /// A key: the view follows the highlight `sel` again. True when the wheel had the view and `sel` wasn't in it (a
+    /// key that acts on the highlight then only brings it back: nothing acts on a row unseen).
+    pub fn back(&mut self, sel: usize) -> bool {
+        self.wheeled.take(sel) && !(self.top..self.top + self.rows).contains(&sel)
+    }
+
+    /// The view follows the highlight again (a paste into the popup's filter).
+    pub fn release(&mut self) {
+        self.wheeled.release();
+    }
+
+    /// The first row shown.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn top(&self) -> usize {
+        self.top
+    }
+
+    /// Whether there's more than shows, as the last frame had it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn scrolls(&self) -> bool {
+        self.end > 0
     }
 }
 

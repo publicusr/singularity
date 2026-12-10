@@ -577,7 +577,8 @@ pub fn draw_picker(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let undo = p.undo.as_ref().map(|u| u.file.saved.name.clone());
     // a long list scrolls with the selection
     let rows = inner.height.saturating_sub(2 + undo.is_some() as u16).max(1) as usize;
-    let first = crate::scroll::window(sel, rows, items.len());
+    // the wheel scrolls the view, keys bring it back to the selection (#148)
+    let first = app.popup_view.first(sel, rows, items.len());
     for (i, (_, name, what)) in items.iter().enumerate().skip(first).take(rows) {
         let y = inner.y + (i - first) as u16;
         let bg = if i == sel { th.selection.color() } else { th.bg.color() };
