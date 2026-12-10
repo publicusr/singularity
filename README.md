@@ -18,7 +18,7 @@ The Jam picker: the invite link, its QR code and a guest (from the test harness,
 
 Linux and macOS have the same features (the rule is D49); `docs/PLATFORMS.md` lists every feature's exact status on
 each, and the few real differences. **Linux on ARM** (aarch64, e.g. a Raspberry Pi 5 or an ARM laptop) builds the
-same way and runs Soloist's arm64 build, but hasn't been tried on ARM hardware yet.
+same way and runs Soloist's arm64 build; it has run once on ARM hardware (Asahi Linux), see `docs/PLATFORMS.md`.
 
 ## Not affiliated with Spotify
 
