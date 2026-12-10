@@ -1413,3 +1413,7 @@ flowchart LR
   CI runner is registered after v1.0). Live checks found #203 (sockets leaked until the Daemon ran out of file
   descriptors; fixed in #207) and #205 (a Soloist update restart swallowed a play at start-up; fixed in #208), and that
   Delete design falls back to the default Design instead of the one picked before (being fixed).
+  2026-12-10, late afternoon (PC): owner's Mac live checks Q282 (Arrange `+ +` on a left Pane grows it and shrinks its
+  neighbour; the right column's edge stays: pass) and Q283 (a transfer to "Singularity on … (lossless)" plays from the
+  Mac's speakers: pass; an earlier 26 s of silence didn't recur, #210). Owner answered Q284 yes (seamless device
+  switching, overlapping the handover and warming up the target, is a ticket for after v1.0: #212).
