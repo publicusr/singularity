@@ -274,12 +274,16 @@ async fn supervise<Q: Fetch + Sync + Clone>(dirs: Dirs, engine: Identity, make: 
             }
         });
         let slot = session_slot();
-        let done = std::panic::AssertUnwindSafe(run(dirs.clone(), engine.clone(), make(slot.clone()), slot, &mut cmds, ev.clone())).catch_unwind().await;
+        let done = std::panic::AssertUnwindSafe(run(dirs.clone(), engine.clone(), make(slot.clone()), slot.clone(), &mut cmds, ev.clone())).catch_unwind().await;
         back.abort();
         match done {
             // the Daemon dropped its end: we're shutting down
             Ok(()) => return,
             Err(_) => {
+                // the session the dead Catalogue held goes too (#203): the next one logs in again
+                if let Some(s) = slot.send_replace(None) {
+                    retire(s);
+                }
                 if began.elapsed() >= Duration::from_secs(60) {
                     backoff = Duration::from_secs(2);
                 }

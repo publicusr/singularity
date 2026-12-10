@@ -32,18 +32,27 @@ pub fn raise_limit() {
         tracing::debug!("open files: the limit can't be read");
         return;
     };
-    let want = raised(soft, hard);
-    if want == soft {
+    let tries = raises(soft, hard);
+    if tries.is_empty() {
         tracing::debug!("open files: limit {soft} (hard {})", shown(hard));
         return;
     }
-    let l = libc::rlimit { rlim_cur: want, rlim_max: hard };
-    // SAFETY: setrlimit only reads the struct it's given; the soft limit stays within the hard one
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) } != 0 {
-        tracing::debug!("open files: couldn't raise the limit from {soft} to {want}: {}", std::io::Error::last_os_error());
-        return;
+    for want in tries {
+        let l = libc::rlimit { rlim_cur: want, rlim_max: hard };
+        // SAFETY: setrlimit only reads the struct it's given; the soft limit stays within the hard one
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) } == 0 {
+            tracing::debug!("open files: limit raised from {soft} to {} (hard {})", limits().map_or(want, |l| l.0), shown(hard));
+            return;
+        }
+        tracing::warn!("open files: couldn't raise the limit from {soft} to {want}: {}", std::io::Error::last_os_error());
     }
-    tracing::debug!("open files: limit raised from {soft} to {} (hard {})", limits().map_or(want, |l| l.0), shown(hard));
+}
+
+/// The soft limits to try in turn: [`raised`], then half of it in case that's refused (a hard limit the kernel
+/// caps lower than it says); none above the hard limit or at or below `soft`.
+pub fn raises(soft: u64, hard: u64) -> Vec<u64> {
+    let want = raised(soft, hard);
+    [want, want / 2].into_iter().filter(|&w| w > soft).collect()
 }
 
 fn shown(limit: u64) -> String {
@@ -106,6 +115,12 @@ mod tests {
         assert_eq!(raised(256, 1024), 1024);
         // a soft limit already higher stays
         assert_eq!(raised(65_536, 524_288), 65_536);
+        // refused, it's tried once more at half
+        assert_eq!(raises(256, u64::MAX), [RAISE_TO, RAISE_TO / 2]);
+        assert_eq!(raises(256, 1024), [1024, 512]);
+        // half would be no raise: not tried
+        assert_eq!(raises(1024, 1500), [1500]);
+        assert!(raises(65_536, 524_288).is_empty());
     }
 
     #[test]
@@ -121,9 +136,13 @@ mod tests {
 
     #[test]
     fn this_process_counts_its_fds_and_its_limit() {
-        let before = open().unwrap();
+        use std::os::fd::AsRawFd;
+        // (other tests open and close fds meanwhile: checked by what's listed, not by a difference in the count)
         let f = std::fs::File::open("/dev/null").unwrap();
-        assert!(open().unwrap() > before.saturating_sub(4), "{before}");
+        let fd = f.as_raw_fd().to_string();
+        let listed = std::fs::read_dir("/dev/fd").unwrap().any(|e| e.unwrap().file_name().to_str() == Some(fd.as_str()));
+        assert!(listed, "fd {fd} isn't listed");
+        assert!(open().unwrap() >= 4, "stdin, stdout, stderr and {fd}");
         drop(f);
         let (soft, hard) = limits().unwrap();
         assert!(soft > 0 && soft <= hard);

@@ -110,14 +110,29 @@ fn fds() -> usize {
     crate::fds::open().unwrap_or_default()
 }
 
-/// Connect's remote on a session that holds a connection, then the session replaced, `n` times over, as on a
-/// network that keeps dropping: each new login gets a new remote (its dealer belongs to one session). However many
-/// sessions came and went, none still holds its connection once it's replaced (#203).
+/// A browsing State over `slot` in a scratch dir, not running; its events go nowhere.
+fn idle_state(slot: SessionSlot) -> (State<NoQueries>, tempfile::TempDir) {
+    no_real_login();
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
+    let (ev_tx, mut ev) = mpsc::channel(1024);
+    tokio::spawn(async move { while ev.recv().await.is_some() {} });
+    let (connect_tx, connect_rx) = mpsc::unbounded_channel();
+    std::mem::forget(connect_rx);
+    let (browse_tx, browse_rx) = mpsc::unbounded_channel();
+    (State::new(dirs, NoQueries, slot, ev_tx, connect_tx, Default::default(), browse_rx, browse_tx.downgrade()), dir)
+}
+
+/// Connect's remote on a session that holds a connection, then the Catalogue logs in again and replaces the session,
+/// `n` times over, as on a network that keeps dropping: each new login gets a new remote (its dealer belongs to one
+/// session). However many sessions came and went, each replaced one is shut down, and none still holds its connection
+/// (#203).
 #[tokio::test]
 async fn a_replaced_session_lets_go_of_its_sockets() {
     const N: usize = 20;
     let net = FakeNet::start().await;
     let slot = session_slot();
+    let (mut st, _dir) = idle_state(slot.clone());
     let (ev_tx, mut ev) = mpsc::channel(256);
     let (browse_tx, _browse_rx) = mpsc::unbounded_channel::<CatCmd>();
     let mut connect = connect::Connect::new(Identity::default(), slot.clone(), Default::default(), ev_tx, browse_tx.downgrade());
@@ -132,9 +147,14 @@ async fn a_replaced_session_lets_go_of_its_sockets() {
     let (to_connect, cmds) = mpsc::unbounded_channel();
     tokio::spawn(connect.run(cmds));
     let before = fds();
+    let mut last: Option<Session> = None;
     for _ in 0..N {
-        // the Catalogue logs in again: a new session in the slot
-        slot.send_replace(Some(holding(&net).await));
+        // the Catalogue logs in again: a new session in its place
+        let session = holding(&net).await;
+        st.set_session(Some(session.clone()));
+        if let Some(old) = last.replace(session) {
+            assert!(old.is_invalid(), "the session it replaced wasn't shut down");
+        }
         to_connect.send(CatCmd::Devices).unwrap();
         let devices = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(e) = ev.recv().await {
@@ -146,7 +166,8 @@ async fn a_replaced_session_lets_go_of_its_sockets() {
         devices.await.expect("the remote started");
     }
     // logged out: the last one goes too
-    slot.send_replace(None);
+    st.set_session(None);
+    assert!(last.take().is_some_and(|s| s.is_invalid()), "the last session wasn't shut down");
     to_connect.send(CatCmd::Devices).unwrap();
     let left = net.after(FakeNet::held, 0, Duration::from_secs(3)).await;
     eprintln!("#203: {N} sessions replaced; connections still open {left}; the process's fds {before} -> {}", fds());
@@ -197,6 +218,48 @@ async fn the_catalogue_shuts_down_the_session_it_replaces() {
     assert!(a.is_invalid(), "replaced, it wasn't shut down");
     st.set_session(None);
     assert!(b.is_invalid(), "gone, it wasn't shut down");
+}
+
+/// A Catalogue that panics with a session in its slot: the supervisor starts it again, and shuts that session down
+/// (the dead one's State can't), so it lets go of its sockets (#203).
+#[tokio::test]
+async fn a_catalogue_that_panics_shuts_its_session_down() {
+    no_real_login();
+    let net = FakeNet::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = Dirs { credentials: dir.path().join("creds"), queries: dir.path().join("q.json") };
+    let session = holding(&net).await;
+    // the first Catalogue is logged in (its session in the slot); its query port panics when asked
+    let first = Arc::new(std::sync::Mutex::new(Some(session.clone())));
+    let (tx, mut ev) = spawn_with(dirs, Identity::default(), move |slot| {
+        if let Some(s) = first.lock().unwrap().take() {
+            slot.send_replace(Some(s));
+        }
+        Panics
+    });
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    tx.send(CatCmd::Query { op: "x".into(), vars: Value::Null, reply }).await.unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(e) = ev.recv().await {
+            if matches!(e, CatEvent::TaskStopped(..)) {
+                return;
+            }
+        }
+    });
+    stopped.await.expect("the Catalogue didn't panic");
+    assert!(session.is_invalid(), "the dead Catalogue's session wasn't shut down");
+    drop(session);
+    assert_eq!(net.after(FakeNet::held, 0, Duration::from_secs(3)).await, 0, "it still holds its socket");
+}
+
+/// A query port that panics when asked: a bug in the Catalogue.
+#[derive(Clone)]
+struct Panics;
+
+impl Fetch for Panics {
+    async fn query(&mut self, op: &str, _: Value) -> anyhow::Result<Value> {
+        panic!("a bug, asked {op}")
+    }
 }
 
 /// A query port that's never asked.
