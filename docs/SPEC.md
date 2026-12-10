@@ -154,9 +154,12 @@ audio, and looks spectacular.
     320 kbps, never lossless. One that couldn't start is tried again every 10 s or at the next command; a login
     Spotify refused isn't (#182, Q217), until a new login (the code login) starts it again. It follows the Catalogue's
     login: with none found it doesn't read the keyring on its own, and starts when the Catalogue logs in (#185); a
-    logout stops it until the next login (#147). It reads the saved login only at the Daemon's start, or when restarted
-    (Ctrl+K, the Daemon's own restarts) while the Catalogue has a login, even one Spotify can't be reached with or
-    refused; otherwise it waits for one. One started again after a crash waits until the Catalogue is logged in.
+    logout stops it until the next login (#147), and so does the Catalogue showing logged out on its own: the start-up
+    tries ending without a login, or a code login ending without one when nothing was logged in (Q278, D92). Out of
+    reach of Spotify, or with a saved login a reconnect can't read, it plays on; a code login that fails while logged
+    in keeps the login it had. It reads the saved login only at the Daemon's start, or when restarted (Ctrl+K, the
+    Daemon's own restarts) while the Catalogue has a login, even one Spotify can't be reached with or refused;
+    otherwise it waits for one. One started again after a crash waits until the Catalogue is logged in.
   - Commands Soloist lacks (play-at-offset, queue removal, device quality) go through *ConnectRemote*.
 - **Catalogue** (ADR-0002): Home, search, library, entity pages, lyrics, library writes.
   - *PrivateCatalogue*: device-code login with Spotify's desktop client id, a librespot session (spotatui's maintained

@@ -143,9 +143,12 @@ pub struct FollowLogin {
     /// `LoginPending`, or `Unavailable` because the saved login can't be read (`NO_SAVED_LOGIN`). `Connecting` doesn't
     /// tell, and changes nothing
     has_login: bool,
-    /// librespot was sent a logout (#147): its next "no login" is the logout's, which the Catalogue's `Ready` may not
-    /// have caught up with, and doesn't start it as the account that left. Gone at the Catalogue's next word that
-    /// isn't `Ready` (its `LoggedOut`)
+    /// a Client's logout sent librespot a `Logout` (#147), and the Catalogue hasn't said `LoggedOut` yet. Meanwhile
+    /// neither librespot's "no login" (the logout's answer, while the Catalogue may still say `Ready`) nor a `Ready` of
+    /// the Catalogue's (a code login ending ahead of the logout) starts it as the account that's leaving, and the
+    /// Catalogue's `LoggedOut` doesn't send it a second `Logout` (Q278), whichever comes first. Gone at the Catalogue's
+    /// `LoggedOut`, when a code login starts (`LoginPending`), or when the Catalogue restarts (its `LoggedOut` won't
+    /// come then)
     logging_out: bool,
 }
 
@@ -182,15 +185,18 @@ impl Hub {
         let mut f = self.follow_login();
         let was_waiting = std::mem::replace(&mut f.waiting, matches!(s, proto::EngineStatus::NotConfigured { .. } | proto::EngineStatus::Failed { .. }));
         let no_login = matches!(s, proto::EngineStatus::NotConfigured { .. }) && !was_waiting;
-        if no_login && std::mem::take(&mut f.logging_out) {
+        if no_login && f.logging_out {
             return false;
         }
         self.engine_kind == proto::EngineKind::Librespot && no_login && f.ready
     }
 
-    /// The Catalogue said how it is: does librespot start now? When it logged in while librespot waits for a login,
-    /// whether none was found or it couldn't start itself without one (#175).
-    fn catalogue_said(&self, s: &proto::CatalogueStatus) -> bool {
+    /// The Catalogue said how it is: what librespot is sent now. `RestartEngine` when it logged in while librespot
+    /// waits for a login, whether none was found or it couldn't start itself without one (#175). `Logout` when it
+    /// shows logged out without a Client's logout (the start-up tries ended without the saved login, or a code login
+    /// ended without one while nothing was logged in): librespot stops as it does at a logout (Q278, #147), and the
+    /// next login starts it.
+    fn catalogue_said(&self, s: &proto::CatalogueStatus) -> Option<Command> {
         let mut f = self.follow_login();
         f.ready = matches!(s, proto::CatalogueStatus::Ready { .. });
         f.has_login = match s {
@@ -199,15 +205,35 @@ impl Hub {
             proto::CatalogueStatus::LoggedOut | proto::CatalogueStatus::LoginPending { .. } => false,
             proto::CatalogueStatus::Connecting => f.has_login,
         };
-        if !f.ready {
+        // (a Client's logout sent librespot its `Logout` already: `logging_out`)
+        let on_its_own = matches!(s, proto::CatalogueStatus::LoggedOut) && !f.logging_out;
+        if matches!(s, proto::CatalogueStatus::LoggedOut | proto::CatalogueStatus::LoginPending { .. }) {
             f.logging_out = false;
         }
-        self.engine_kind == proto::EngineKind::Librespot && f.ready && f.waiting
+        if self.engine_kind != proto::EngineKind::Librespot {
+            return None;
+        }
+        // (not while a Client's logout is under way: a `Ready` before its `LoggedOut` is a code login that ended
+        // ahead of it in the Catalogue, and the keyring still holds the login that's leaving)
+        if f.ready && f.waiting && !f.logging_out {
+            Some(Command::RestartEngine)
+        } else if on_its_own {
+            Some(Command::Logout)
+        } else {
+            None
+        }
     }
 
-    /// librespot is sent a logout (#147): its "no login" answer mustn't start it again.
+    /// A Client's logout sends librespot a `Logout` (#147): its "no login" answer mustn't start it again, and the
+    /// Catalogue's `LoggedOut` mustn't send a second one.
     fn logging_out(&self) {
         self.follow_login().logging_out = true;
+    }
+
+    /// The Catalogue restarted (it panicked): a logout it was working on never says `LoggedOut`, so librespot's
+    /// logout guard goes; the Catalogue's next login starts librespot as usual.
+    fn catalogue_restarted(&self) {
+        self.follow_login().logging_out = false;
     }
 
     /// What the Engine is sent for `cmd`. librespot reads the saved login only while the Catalogue has one (#185): a
@@ -875,9 +901,9 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
                 hub.login_never_found.store(!forget, std::sync::atomic::Ordering::SeqCst);
                 // librespot plays as the Catalogue's login: waiting for one, or failed to start itself without one (no
                 // network at boot; not Connect's "isn't on Spotify Connect"), it starts as soon as there is one, ahead
-                // of a play that waited for that login (#175)
-                if hub.catalogue_said(&s) {
-                    to_player(&hub, Command::RestartEngine).await;
+                // of a play that waited for that login (#175); logged out without a Client's logout, it stops (Q278)
+                if let Some(cmd) = hub.catalogue_said(&s) {
+                    to_player(&hub, cmd).await;
                 }
                 // logged out, or the session gone, no other device is ours to follow or control any more (C5)
                 if matches!(s, proto::CatalogueStatus::LoggedOut | proto::CatalogueStatus::Unavailable { .. }) {
@@ -949,6 +975,7 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
             CatEvent::TaskStopped(name, why) => {
                 // with the Catalogue gone, so is what Connect told us (C5); it says again once it's back
                 if name == catalogue::TASK {
+                    hub.catalogue_restarted();
                     hub.feed(|now| now.gone()).await;
                 }
                 hub.task_stopped(name, &why).await
@@ -1899,7 +1926,11 @@ mod tests {
         for (said, sent) in cases {
             let label = format!("{said:?}");
             tx.send(said).await.unwrap();
-            next_catalogue(&mut events).await;
+            // showing logged out stops librespot by itself (Q278): that comes before the restart's answer
+            if matches!(next_catalogue(&mut events).await, proto::CatalogueStatus::LoggedOut) {
+                let stopped = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
+                assert_eq!(stopped, Some(Command::Logout), "{label}: logged out");
+            }
             commands.send(Command::RestartEngine).await.unwrap();
             let got = tokio::time::timeout(std::time::Duration::from_secs(2), engine.recv()).await.ok().flatten();
             assert_eq!(got, Some(sent), "{label}");
@@ -2107,6 +2138,193 @@ mod tests {
             let sent = tokio::time::timeout(std::time::Duration::from_millis(300), engine.recv()).await.ok().flatten();
             assert_eq!(sent, reaches.then_some(Command::Logout), "{kind:?}");
         }
+    }
+
+    /// What the Engine is sent within `ms`, if anything.
+    async fn sent_within(engine: &mut mpsc::Receiver<Command>, ms: u64) -> Option<Command> {
+        tokio::time::timeout(std::time::Duration::from_millis(ms), engine.recv()).await.ok().flatten()
+    }
+
+    /// Everything the Engine is sent within `ms`.
+    async fn all_sent_within(engine: &mut mpsc::Receiver<Command>, ms: u64) -> Vec<Command> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut sent = vec![];
+        while let Ok(Some(c)) = tokio::time::timeout_at(deadline, engine.recv()).await {
+            sent.push(c);
+        }
+        sent
+    }
+
+    /// A Hub whose Catalogue is logged in, with `kind` as the Engine (`LogsOut`: playing, and sent a logout it waits for
+    /// a login, as librespot does) and `catalogue` as where its Catalogue commands go: the Hub, the Catalogue's events,
+    /// Clients' events, and what the Engine is sent.
+    async fn logged_in_with(kind: proto::EngineKind, catalogue: Option<mpsc::Sender<CatCmd>>) -> (Arc<Hub>, mpsc::Sender<CatEvent>, broadcast::Receiver<Event>, mpsc::Receiver<Command>) {
+        let mut hub = Arc::into_inner(test_hub()).expect("one owner");
+        let (commands, to_engine) = mpsc::channel(16);
+        hub.commands = commands;
+        hub.engine_kind = kind;
+        hub.catalogue = catalogue;
+        let hub = Arc::new(hub);
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(run_catalogue(rx, hub.clone()));
+        let mut events = hub.events.subscribe();
+        let (seen, engine) = mpsc::channel(16);
+        tokio::spawn(run_engine(Box::new(LogsOut(seen)), hub.clone(), to_engine));
+        tx.send(CatEvent::Status(ready_status())).await.unwrap();
+        next_catalogue(&mut events).await;
+        (hub, tx, events, engine)
+    }
+
+    /// Wait until the Engine says it waits for a login (`NotConfigured`).
+    async fn engine_waits(hub: &Hub) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !matches!(*hub.engine_status.lock().await, Some(proto::EngineStatus::NotConfigured { .. })) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the Engine never said it waits for a login");
+    }
+
+    /// Q278: the Catalogue showing logged out on its own, with no Client's logout (the start-up tries ending without
+    /// the saved login, `NoSavedLogin`; a code login ending without one while nothing was logged in), stops a playing
+    /// librespot as a logout does (#147). Soloist and the Spotify app play as their own logins and aren't sent it.
+    #[tokio::test]
+    async fn the_catalogue_logging_itself_out_stops_librespot() {
+        for logged_out in [CatEvent::Status(proto::CatalogueStatus::LoggedOut), CatEvent::NoSavedLogin] {
+            for (kind, stops) in [(proto::EngineKind::Librespot, true), (proto::EngineKind::Soloist, false), (proto::EngineKind::SpotifyApp, false)] {
+                let label = format!("{logged_out:?}, {kind:?}");
+                let (hub, tx, mut events, mut engine) = logged_in_with(kind, None).await;
+                tx.send(logged_out.clone()).await.unwrap();
+                next_catalogue(&mut events).await;
+                assert_eq!(sent_within(&mut engine, 300).await, stops.then_some(Command::Logout), "{label}");
+                if !stops {
+                    continue;
+                }
+                // the next login starts it again: librespot said it waits for a login, and the Catalogue's `Ready`
+                // restarts it (`catalogue_said`, #175), not its own "no login" (the Catalogue wasn't logged in then)
+                engine_waits(&hub).await;
+                assert_eq!(sent_within(&mut engine, 100).await, None, "{label}: started while logged out");
+                tx.send(CatEvent::Status(ready_status())).await.unwrap();
+                next_catalogue(&mut events).await;
+                assert_eq!(all_sent_within(&mut engine, 300).await, [Command::RestartEngine], "{label}: after the next login");
+            }
+        }
+    }
+
+    /// Q278 (review): only showing logged out stops librespot. A Catalogue out of reach of Spotify still has its login;
+    /// one whose reconnect can't read the saved login (`NO_SAVED_LOGIN`) hasn't logged out; and "Log in to Spotify"
+    /// while logged in, whose code runs out, is `LoginPending` and then `Ready` again with the same login.
+    #[tokio::test]
+    async fn only_showing_logged_out_stops_librespot() {
+        let (_hub, tx, mut events, mut engine) = logged_in_with(proto::EngineKind::Librespot, None).await;
+        let unavailable = |message: &str| proto::CatalogueStatus::Unavailable { message: message.into() };
+        for said in [
+            unavailable("couldn't reach Spotify: network unreachable"),
+            unavailable("Spotify ended the session; logging in again"),
+            unavailable(proto::NO_SAVED_LOGIN),
+            proto::CatalogueStatus::LoginPending { url: "https://example.invalid".into(), code: "ABCD".into() },
+        ] {
+            let label = format!("{said:?}");
+            tx.send(CatEvent::Status(said)).await.unwrap();
+            next_catalogue(&mut events).await;
+            tx.send(CatEvent::Status(ready_status())).await.unwrap();
+            next_catalogue(&mut events).await;
+            assert_eq!(all_sent_within(&mut engine, 200).await, [], "{label}");
+        }
+    }
+
+    /// A stand-in Catalogue: asked to log out, it waits `delay` ms and then says `answers`, as the real one would.
+    fn answers_a_logout(mut cat: mpsc::Receiver<CatCmd>, says: mpsc::Sender<CatEvent>, delay: u64, answers: Vec<CatEvent>) {
+        tokio::spawn(async move {
+            while let Some(c) = cat.recv().await {
+                if matches!(c, CatCmd::Logout) {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    for a in answers.clone() {
+                        let _ = says.send(a).await;
+                    }
+                }
+            }
+        });
+    }
+
+    /// A Client connects and logs out; its end of the socket, kept open.
+    async fn a_client_logs_out(hub: &Arc<Hub>) -> UnixStream {
+        let (mut client, daemon) = UnixStream::pair().unwrap();
+        tokio::spawn(client_session(daemon, hub.clone()));
+        proto::write_msg(&mut client, &ClientMsg::Hello { protocol: PROTOCOL_VERSION, client: "test".into(), demo: false }).await.unwrap();
+        proto::write_msg(&mut client, &ClientMsg::Command(Command::Logout)).await.unwrap();
+        client
+    }
+
+    /// #147, Q278 (review): a Client's logout, through the real `run_catalogue`, sends librespot one `Logout`, whether
+    /// the Catalogue's `LoggedOut` comes before or after librespot's "no login"; the next login starts it once.
+    #[tokio::test]
+    async fn a_client_s_logout_stops_librespot_once() {
+        for delay in [0, 100] {
+            let (cat_tx, cat) = mpsc::channel(16);
+            let (hub, tx, mut events, mut engine) = logged_in_with(proto::EngineKind::Librespot, Some(cat_tx)).await;
+            answers_a_logout(cat, tx.clone(), delay, vec![CatEvent::Status(proto::CatalogueStatus::LoggedOut)]);
+            let _client = a_client_logs_out(&hub).await;
+            assert_eq!(all_sent_within(&mut engine, 400).await, [Command::Logout], "LoggedOut after {delay} ms");
+            assert!(matches!(next_catalogue(&mut events).await, proto::CatalogueStatus::LoggedOut));
+            engine_waits(&hub).await;
+            tx.send(CatEvent::Status(ready_status())).await.unwrap();
+            next_catalogue(&mut events).await;
+            assert_eq!(all_sent_within(&mut engine, 300).await, [Command::RestartEngine], "the next login, after {delay} ms");
+        }
+    }
+
+    /// Q278 (re-review): a Client's logout while a code login is under way waits behind it in the Catalogue. The code
+    /// login ending says `Ready` first (the login it held, its code having run out; or the new account), and only then
+    /// `LoggedOut`. That `Ready` doesn't start librespot, which would read the keyring before the logout clears it and
+    /// play as an account that's logging out; the next real login does.
+    #[tokio::test]
+    async fn a_logout_during_a_code_login_does_not_start_librespot_before_it_ends() {
+        let new_account = proto::CatalogueStatus::Ready { username: "someone else".into(), country: "XX".into(), premium: true };
+        for ended_with in [ready_status(), new_account] {
+            let label = format!("{ended_with:?}");
+            let (cat_tx, cat) = mpsc::channel(16);
+            let (hub, tx, mut events, mut engine) = logged_in_with(proto::EngineKind::Librespot, Some(cat_tx)).await;
+            tx.send(CatEvent::Status(proto::CatalogueStatus::LoginPending { url: "https://example.invalid".into(), code: "ABCD".into() })).await.unwrap();
+            next_catalogue(&mut events).await;
+            // (librespot has said it waits for a login by the time the code login ends)
+            answers_a_logout(cat, tx.clone(), 100, vec![CatEvent::Status(ended_with), CatEvent::Status(proto::CatalogueStatus::LoggedOut)]);
+            let _client = a_client_logs_out(&hub).await;
+            assert_eq!(all_sent_within(&mut engine, 500).await, [Command::Logout], "{label}");
+            assert!(matches!(next_catalogue(&mut events).await, proto::CatalogueStatus::Ready { .. }), "{label}");
+            assert!(matches!(next_catalogue(&mut events).await, proto::CatalogueStatus::LoggedOut), "{label}");
+            tx.send(CatEvent::Status(ready_status())).await.unwrap();
+            next_catalogue(&mut events).await;
+            assert_eq!(all_sent_within(&mut engine, 300).await, [Command::RestartEngine], "{label}: the next login");
+        }
+    }
+
+    /// Q278 (re-review): the Catalogue restarting (a panic) during a logout, so its `LoggedOut` never comes, doesn't leave
+    /// librespot's logout guard on: the Catalogue's next login starts librespot again.
+    #[tokio::test]
+    async fn a_catalogue_restart_during_a_logout_clears_the_logout_guard() {
+        let (cat_tx, cat) = mpsc::channel(16);
+        let (hub, tx, mut events, mut engine) = logged_in_with(proto::EngineKind::Librespot, Some(cat_tx)).await;
+        // what the Catalogue's supervisor says when it restarts it
+        let restarted = vec![
+            CatEvent::Status(proto::CatalogueStatus::Unavailable { message: "the Catalogue stopped; it's starting again".into() }),
+            CatEvent::TaskStopped(catalogue::TASK, "it panicked".into()),
+        ];
+        answers_a_logout(cat, tx.clone(), 100, restarted);
+        let _client = a_client_logs_out(&hub).await;
+        assert_eq!(all_sent_within(&mut engine, 400).await, [Command::Logout]);
+        next_catalogue(&mut events).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while hub.follow_login().logging_out {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the logout guard stuck after the Catalogue's restart");
+        tx.send(CatEvent::Status(ready_status())).await.unwrap();
+        next_catalogue(&mut events).await;
+        assert_eq!(all_sent_within(&mut engine, 300).await, [Command::RestartEngine], "the Catalogue's next login");
     }
 
     /// #175 (Q200, review): a saved login the keyring never gave shows as logged out (Home and the library go from what

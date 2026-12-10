@@ -423,6 +423,8 @@ struct State<Q> {
     dial: Dial,
     /// how the code login asks for its code: Spotify (`spotify_code`), or what a test makes Spotify answer
     ask_code: AskCode,
+    /// why the last login failed, as its status said it (for a code login that fails while logged in: Q278)
+    login_failed: Option<String>,
 }
 
 /// Logs a new session in with these credentials.
@@ -1043,7 +1045,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code() }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code(), login_failed: None }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one.
@@ -1076,22 +1078,57 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         // a code login replaces the saved one whatever comes of it: a Client connecting no longer looks for that one
         // (#182; the Hub stops asking at the code login's first status too)
         self.never_found = false;
+        // logged in already ("Log in to Spotify" again): a code login that fails isn't a logout, and the session it had
+        // stays (Q278: librespot plays on as that login)
+        let had = self.session.is_some();
         let asked = match (self.ask_code)().await {
             Ok(a) => a,
             Err(e) => {
-                self.status(CatalogueStatus::Unavailable { message: format!("login unavailable: {e}") }).await;
+                let message = format!("login unavailable: {e}");
+                if had {
+                    self.fail(message).await;
+                    self.back_to_the_login_it_had().await;
+                } else {
+                    self.status(CatalogueStatus::Unavailable { message }).await;
+                }
                 return false;
             }
         };
         self.status(CatalogueStatus::LoginPending { url: asked.url, code: asked.code }).await;
-        match asked.token.await {
-            Ok(token) => self.connect(Some(Credentials::with_access_token(token))).await,
+        let token = match asked.token.await {
+            Ok(token) => token,
             Err(e) => {
-                self.status(CatalogueStatus::LoggedOut).await;
+                if !had {
+                    self.status(CatalogueStatus::LoggedOut).await;
+                }
                 self.fail(format!("Spotify login failed: {e}")).await;
-                false
+                if had {
+                    self.back_to_the_login_it_had().await;
+                }
+                return false;
             }
+        };
+        self.login_failed = None;
+        if self.connect(Some(Credentials::with_access_token(token))).await {
+            return true;
         }
+        if had {
+            let why = self.login_failed.take().unwrap_or_else(|| "couldn't log in".into());
+            self.fail(format!("Spotify login failed: {why}")).await;
+            self.back_to_the_login_it_had().await;
+        }
+        false
+    }
+
+    /// A code login failed while logged in: the session held now, looked at again (the code may have been waited for
+    /// for minutes), says `Ready` once more. If Spotify ended it meanwhile, it says so; browsing logs in again then, as
+    /// after any ended session (`look`).
+    async fn back_to_the_login_it_had(&mut self) {
+        let s = match self.session.as_ref().filter(|s| !s.is_invalid()) {
+            Some(s) => CatalogueStatus::Ready { username: s.username(), country: s.country(), premium: s.get_user_attribute("type").as_deref() == Some("premium") },
+            None => CatalogueStatus::Unavailable { message: "Spotify ended the session".into() },
+        };
+        self.status(s).await;
     }
 
     /// Connect with fresh credentials, or the cached reusable ones. Connect waits meanwhile.
@@ -1111,6 +1148,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         let cache = match cache(&self.dirs) {
             Ok(c) => c,
             Err(e) => {
+                self.login_failed = Some(e.to_string());
                 self.status(CatalogueStatus::Unavailable { message: e.to_string() }).await;
                 return LoggedIn::Failed;
             }
@@ -1122,6 +1160,7 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         let session = Session::new(SessionConfig::default(), Some(cache));
         let began = Instant::now();
         if let Err(e) = (self.dial)(session.clone(), creds).await {
+            self.login_failed = Some(format!("couldn't reach Spotify: {e}"));
             self.status(CatalogueStatus::Unavailable { message: format!("couldn't reach Spotify: {e}") }).await;
             return if spotify_refused(&e) { LoggedIn::Refused } else { LoggedIn::Failed };
         }
