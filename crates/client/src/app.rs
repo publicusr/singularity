@@ -702,9 +702,6 @@ pub struct App {
     pub focus: Option<PaneId>,
     /// the popup open, if any (D83): one at a time
     pub(crate) popup: Option<Popup>,
-    /// the open popup's list under the wheel (#148): its view, which the wheel scrolls and keys bring back to the
-    /// highlight; a popup opening starts it afresh (the library and queue popups keep their Panes' own)
-    pub(crate) popup_view: crate::scroll::WheelView,
     /// how far the wizard is scrolled (when taller than the screen)
     pub wizard_scroll: crate::scroll::TextScroll,
     pub toast: Option<(String, Instant)>,
@@ -868,7 +865,6 @@ impl App {
             home: None,
             focus: Node::singularity().pane_of(Widget::Home),
             popup: None,
-            popup_view: Default::default(),
             wizard_scroll: Default::default(),
             toast: None,
             quit: false,
@@ -1483,12 +1479,7 @@ impl App {
             Some(code) if !self.typing() => KeyEvent::new(code, KeyModifiers::NONE),
             _ => k,
         };
-        // what's on top takes the keys (D83); a list's view the wheel took comes back to its highlight first (#148)
-        if let Some(m) = self.modal()
-            && self.modal_back_to_highlight(m, k)
-        {
-            return;
-        }
+        // what's on top takes the keys (D83)
         match self.modal() {
             Some(Modal::Palette) => return self.palette_key(k),
             Some(Modal::Picker) => return self.picker_key(k),
@@ -1556,9 +1547,6 @@ impl App {
         }
         // a focused Pane showing its needs line has no keys of its own: they'd act on what it hides (#36)
         let shown = !self.focus.is_some_and(|p| self.pane_is_short(p));
-        if shown && self.back_to_highlight(k) {
-            return;
-        }
         if shown && self.is_focused(Widget::Home) && self.page_key(k, shift) {
             return;
         }
@@ -2590,8 +2578,6 @@ impl App {
             return;
         }
         let s = s.trim();
-        // typing too: a popup's view the wheel took follows its highlight again (#148)
-        self.popup_view.release();
         // into what's on top (D83)
         let top = self.modal();
         if top == Some(Modal::Wizard) && crate::setup::step(self) == crate::setup::Step::Key {
@@ -3204,8 +3190,8 @@ impl App {
         }
     }
 
-    /// The pointer over a list's row in the focused Pane highlights it (D86: the wheel scrolls the view and leaves the
-    /// highlight, so the row to pick is the one under the pointer; a click picks it). It moves the highlight and
+    /// The pointer over a list's row in the focused Pane highlights it (D86: the row to pick is the one under the
+    /// pointer; a click picks it). It moves the highlight and
     /// nothing else: the queue's highlight isn't placed (it keeps following as it did), the Settings tabs and a number
     /// being typed keep the keys, and a highlight in search's Shelves stays there.
     fn hover(&mut self, x: u16, y: u16) {
@@ -3253,87 +3239,6 @@ impl App {
             _ => {}
         }
     }
-
-    /// D86: a key that acts on the focused list's highlight brings a view the wheel took back to it first. A movement
-    /// key moves from the highlight and the view follows (a no-op one, ↑ on the first row, just brings it back);
-    /// Enter or Delete on a highlight that isn't on screen only brings it back (true: the key is used up), so nothing
-    /// acts on a row unseen.
-    fn back_to_highlight(&mut self, k: KeyEvent) -> bool {
-        use KeyCode::*;
-        let moves = matches!(k.code, Up | Down | PageUp | PageDown | Home | End);
-        // (→ opens a library row, Backspace, a Mac's delete key, removes a queued song: #148 review)
-        let acts = matches!(k.code, Enter | Delete)
-            || (k.code == Right && self.is_focused(Widget::Library))
-            || (k.code == Backspace && self.is_focused(Widget::Queue));
-        if !(moves || acts) || self.settings_typing() {
-            return false;
-        }
-        let held = if self.is_focused(Widget::Library) {
-            let s = &mut self.sidebar;
-            let held = s.wheeled.holds(s.sel);
-            s.wheeled.release();
-            held.then_some(Hit::Side(s.sel))
-        } else if self.is_focused(Widget::Queue) {
-            let q = &mut self.queue_view;
-            let held = q.wheeled.holds(q.sel);
-            q.wheeled.release();
-            held.then_some(Hit::QueueRow(q.sel))
-        } else if self.is_focused(Widget::Home) {
-            match &mut self.page {
-                Page::List { uri, .. } => self.open.view_mut(uri).and_then(|v| {
-                    let held = v.wheeled.holds(v.sel);
-                    v.wheeled.release();
-                    held.then(|| {
-                        v.reveal();
-                        Hit::Track(v.sel)
-                    })
-                }),
-                Page::Artist(a) => {
-                    let held = a.top_wheeled.holds(a.top_sel);
-                    a.top_wheeled.release();
-                    held.then_some(Hit::TopTrack(a.top_sel))
-                }
-                Page::Search => {
-                    let s = &mut self.search;
-                    // a short Pane the wheel turned to the songs while the highlight is in the Shelves: back to them,
-                    // and Enter or Delete does nothing else
-                    let hidden = s.short && s.shelves.sel.is_some() && s.shelves_shown == Some(false);
-                    s.shelves_shown = None;
-                    if hidden {
-                        s.track_wheeled.release();
-                        return acts;
-                    }
-                    if s.query().trim().is_empty() {
-                        let held = s.recent_wheeled.holds(s.recent_sel);
-                        s.recent_wheeled.release();
-                        held.then_some(Hit::Recent(s.recent_sel))
-                    } else {
-                        let (key, held) = (s.track_key(), s.track_wheeled.holds(s.track_key()));
-                        s.track_wheeled.release();
-                        s.track_sel.filter(|_| held && key != usize::MAX).map(Hit::SearchTrack)
-                    }
-                }
-                Page::Stats(v) => {
-                    let held = v.wheeled.holds(v.sel);
-                    v.wheeled.release();
-                    held.then_some(Hit::StatsRow(v.sel))
-                }
-                Page::Settings(v) => {
-                    let (held, hit) = match v.tab {
-                        crate::settings::Tab::Config => (v.wheeled.holds(v.sel), Hit::Setting(v.sel)),
-                        crate::settings::Tab::Keys => (v.key_wheeled.holds(v.key_sel), Hit::KeyRow(v.key_sel)),
-                    };
-                    v.wheeled.release();
-                    v.key_wheeled.release();
-                    (held && !v.on_tabs).then_some(hit)
-                }
-                Page::Home => None,
-            }
-        } else {
-            None
-        };
-        acts && held.is_some_and(|h| !self.hits.iter().any(|(_, x)| *x == h))
-    }
 }
 
 /// Declares `Modal` and `Modal::ALL` from one list, so a test can open every popup there is.
@@ -3345,8 +3250,8 @@ macro_rules! modals {
         /// Adding a popup? Make it a variant here and in [`Popup`]; the compiler then asks for its arms in
         /// `Popup::modal`, `App::modal_scroll` (what the wheel does in it), the key and click handling and `ui`'s
         /// `layer_rect`/`draw_layer`, and the popup tests in `ui.rs` open it with every wheel there is and over the
-        /// wizard. The wheel scrolls a list's view (`scroll::WheelView`, #148), keys move its highlight with
-        /// `scroll::moved`; tall text scrolls with a `scroll::TextScroll`.
+        /// wizard. Lists move their highlight with `scroll::moved` (keys and the wheel alike, Q279), tall text scrolls
+        /// with a `scroll::TextScroll`.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub(crate) enum Modal {
             $($(#[$doc])* $v,)*
@@ -3505,7 +3410,6 @@ impl App {
         // let go where it is (Q103)
         self.gesture_interrupted();
         self.popup = Some(p);
-        self.popup_view = Default::default();
     }
 
     /// Close popup `m`, if it's the one open (an action it ran may have opened another: that one stays).
@@ -3563,40 +3467,50 @@ impl App {
     /// The wheel in `modal`, `rows` rows down (negative: up), wherever the pointer is. Every popup decides here: no
     /// catch-all arm, so a new one can't be added without saying what scrolling does in it.
     pub(crate) fn modal_scroll(&mut self, modal: Modal, rows: i32) {
-        // a list's view moves and its highlight stays, as over a Pane (#148, Q146); keys bring the view back to it
-        // (`App::modal_back_to_highlight`)
+        use crate::scroll::moved;
+        // a list's highlight moves a row a step and its window follows it, as over a Pane (Q279)
         match modal {
             Modal::Palette => {
-                if let Some(sel) = self.palette().map(|p| p.selected) {
-                    self.popup_view.by(rows, sel);
+                let n = self.palette_items().len();
+                if let Some(p) = self.palette_mut() {
+                    p.selected = moved(p.selected, rows, n);
                 }
             }
-            // (nothing previews: the selection doesn't move)
+            // each step previews: only when the selection really moves
             Modal::Picker => {
-                if let Some(sel) = self.picker().map(|p| p.sel) {
-                    self.popup_view.by(rows, sel);
+                if let Some(p) = self.picker() {
+                    let to = moved(p.sel, rows, p.items.len());
+                    if to != p.sel {
+                        self.picker_select(to);
+                    }
                 }
             }
             Modal::WidgetPicker => {
-                let at = crate::panemenu::sel_line(self);
-                self.popup_view.by(rows, at);
-            }
-            // their Panes' own lists, as over their Panes
-            Modal::Library => self.sidebar.scroll(rows as i64),
-            Modal::Queue => self.queue_view.scroll(rows),
-            Modal::Adding => {
-                if let Some(sel) = self.adding().map(|a| a.sel) {
-                    self.popup_view.by(rows, sel);
+                let n = self.widget_choices().len();
+                if let Some(p) = self.widget_picker_mut() {
+                    p.sel = moved(p.sel, rows, n);
                 }
             }
+            // their Panes' own lists, as over their Panes
+            Modal::Library => {
+                let n = crate::sidebar::len(self);
+                self.sidebar.move_sel(rows as i64, n);
+            }
+            Modal::Queue => {
+                let n = self.playback.queue.len();
+                self.queue_view.move_sel(rows as i64, n);
+            }
+            Modal::Adding => self.adding_move(rows),
+            // the row after the devices is the Jam's
             Modal::Devices => {
-                if let Some(row) = self.devices_row() {
-                    self.popup_view.by(rows, row);
+                let n = self.devices.len() + 1;
+                if let Some(Popup::Devices { sel }) = self.popup.as_mut() {
+                    *sel = moved(*sel, rows, n);
                 }
             }
             Modal::Menu => {
-                if let Some(sel) = self.menu().map(|m| m.selected) {
-                    self.popup_view.by(rows, sel);
+                if let Some(m) = self.menu_mut() {
+                    m.selected = moved(m.selected, rows, m.items.len());
                 }
             }
             Modal::Help | Modal::Health => {
@@ -3616,38 +3530,6 @@ impl App {
             // one line to type in, a short notice, a yes/no: nothing to scroll
             Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign | Modal::AudioPermission => {}
         }
-    }
-
-    /// A key in popup `modal` (#148, as `back_to_highlight` over a Pane): a list's view the wheel took follows its
-    /// highlight again; a key that acts on the highlight (Enter, Delete; in the library popup →, in the picker and the
-    /// queue popup Backspace, a Mac's delete key) while it isn't on screen only brings it back (true: the key is used
-    /// up), so nothing acts on a row unseen. Every popup decides here: no catch-all arm.
-    fn modal_back_to_highlight(&mut self, modal: Modal, k: KeyEvent) -> bool {
-        use KeyCode::*;
-        let acts = matches!(k.code, Enter | Delete)
-            || (modal == Modal::Library && k.code == Right)
-            || (matches!(modal, Modal::Picker | Modal::Queue) && k.code == Backspace);
-        let unseen = match modal {
-            Modal::Palette => self.palette().map(|p| p.selected).is_some_and(|sel| self.popup_view.back(sel)),
-            Modal::Picker => self.picker().map(|p| p.sel).is_some_and(|sel| self.popup_view.back(sel)),
-            Modal::WidgetPicker => {
-                let at = crate::panemenu::sel_line(self);
-                self.popup_view.back(at)
-            }
-            Modal::Adding => self.adding().map(|a| a.sel).is_some_and(|sel| self.popup_view.back(sel)),
-            // (the Jam's row, after the devices, always shows)
-            Modal::Devices => {
-                let on_jam = self.devices_sel().is_some_and(|sel| sel >= self.devices.len());
-                self.devices_row().is_some_and(|row| self.popup_view.back(row)) && !on_jam
-            }
-            Modal::Menu => self.menu().map(|m| m.selected).is_some_and(|sel| self.popup_view.back(sel)),
-            // their Panes' own lists
-            Modal::Library => self.sidebar.wheeled.take(self.sidebar.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::Side(self.sidebar.sel)),
-            Modal::Queue => self.queue_view.wheeled.take(self.queue_view.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::QueueRow(self.queue_view.sel)),
-            // text, forms and the rest: no highlight the wheel leaves
-            Modal::Help | Modal::Health | Modal::Wizard | Modal::Arrange | Modal::Details | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign | Modal::AudioPermission => false,
-        };
-        acts && unseen
     }
 
     /// A mouse event while `modal` is open. The wheel scrolls the popup wherever the pointer is (so a burst, a

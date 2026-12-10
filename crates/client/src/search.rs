@@ -3,7 +3,6 @@
 
 use crate::app::{App, Hit};
 use crate::home::HomeView;
-use crate::scroll::Wheeled;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -50,13 +49,9 @@ pub struct Search {
     /// selected song row (None: the selection is in the Shelves)
     pub track_sel: Option<usize>,
     pub recent_sel: usize,
-    /// the first song and recent search shown, and whether the wheel has those views (D86)
+    /// the first song and recent search shown
     pub track_first: usize,
-    pub track_wheeled: Wheeled,
     pub recent_first: usize,
-    pub recent_wheeled: Wheeled,
-    /// a short Pane: the wheel showed the Shelves (true) or the songs (false); None: where the highlight is
-    pub shelves_shown: Option<bool>,
     /// the Pane was short last frame (under `SHORT_H` rows): the songs and the Shelves take turns under the chips
     pub short: bool,
     /// how many song rows showed last frame: a PgUp or PgDn's step
@@ -249,22 +244,18 @@ impl Search {
     /// Other songs: no highlight, shown from the first.
     fn songs_from_top(&mut self) {
         self.track_sel = None;
-        (self.track_first, self.track_wheeled, self.shelves_shown) = (0, Wheeled::default(), None);
+        self.track_first = 0;
     }
 
-    /// The songs' view can't go `step`'s way, as the last frame drew it: they all show, or it is at that end.
+    /// The songs' highlight can't go `step`'s way: it is on the last song (or, going up, on the first or in the
+    /// Shelves).
     pub fn songs_stop(&self, step: i32) -> bool {
-        if step > 0 { self.track_wheeled.at_end(self.track_first) } else { self.track_first == 0 }
+        if step > 0 { self.track_sel.is_some_and(|i| i + 1 >= self.songs()) } else { self.track_sel.is_none_or(|i| i == 0) }
     }
 
-    /// A short Pane shows the Shelves (not the songs): where the wheel took it, else where the highlight is.
+    /// A short Pane shows the Shelves (not the songs): where the highlight is.
     pub fn showing_shelves(&self) -> bool {
-        self.shelves_shown.unwrap_or(self.shelves.sel.is_some())
-    }
-
-    /// The highlight among the songs, as the songs' view knows it (None: in the Shelves).
-    pub fn track_key(&self) -> usize {
-        self.track_sel.unwrap_or(usize::MAX)
+        self.shelves.sel.is_some()
     }
 
     pub fn set_chip(&mut self, chip: usize) {
@@ -411,10 +402,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 text(buf, x, y, w, "Recent searches", th.s(th.accent).add_modifier(Modifier::BOLD));
                 y += 1;
             }
-            // a short Pane shows a window that follows the highlight (↑ ↓), or where the wheel put it
+            // a short Pane shows a window that follows the highlight (↑ ↓, the wheel)
             let (rows, len) = (r.bottom().saturating_sub(y) as usize, v.recent().len());
-            let end = len.saturating_sub(rows);
-            let first = if v.recent_wheeled.follows(v.recent_sel, end) { crate::scroll::reveal(v.recent_sel, v.recent_first, rows, len) } else { v.recent_first.min(end) };
+            let first = crate::scroll::reveal(v.recent_sel, v.recent_first, rows, len);
             v.recent_first = first;
             for (i, q) in v.recent().iter().enumerate().skip(first) {
                 if y >= r.bottom() {
@@ -452,9 +442,8 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 y += 1;
             }
             let playing = app.playback.item.as_ref().map(|i| i.uri.clone());
-            // more songs than fit: a window that follows the highlight (↑ ↓), or where the wheel put it
-            let end = v.songs().saturating_sub(n);
-            let skip = if v.track_wheeled.follows(v.track_key(), end) { crate::scroll::reveal(v.track_sel.unwrap_or(0), v.track_first, n, v.songs()) } else { v.track_first.min(end) };
+            // more songs than fit: a window that follows the highlight (↑ ↓, the wheel)
+            let skip = crate::scroll::reveal(v.track_sel.unwrap_or(0), v.track_first, n, v.songs());
             v.track_first = skip;
             if !episodes {
                 app.want_saved(rows.iter().skip(skip).take(n).map(|t| t.uri.as_str()), n);

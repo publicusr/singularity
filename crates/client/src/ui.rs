@@ -280,9 +280,8 @@ fn devices(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     }
     let list = app.devices.clone();
     let shown = device_rows(area, app);
-    // the selection stays in view (on the Jam row, the last devices show); the wheel scrolls the view, keys bring it
-    // back (#148)
-    let first = app.popup_view.first(app.devices_row().unwrap_or(0), shown, list.len());
+    // the selection stays in view (on the Jam row, the last devices show)
+    let first = crate::scroll::window(app.devices_row().unwrap_or(0), shown, list.len());
     for (i, d) in list.iter().enumerate().skip(first).take(shown) {
         let y = inner.y + 1 + (i - first) as u16;
         let sel = app.devices_sel() == Some(i);
@@ -341,8 +340,8 @@ fn menu(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let block = Block::default().borders(Borders::ALL).border_set(ratatui::symbols::border::ROUNDED).border_style(th.s(th.accent)).style(th.base());
     let inner = block.inner(r);
     f.render_widget(block, r);
-    // a menu taller than the screen scrolls with its selection (the wheel scrolls the view, keys bring it back: #148)
-    let first = app.popup_view.first(selected, inner.height as usize, items.len());
+    // a menu taller than the screen scrolls with its selection
+    let first = crate::scroll::window(selected, inner.height as usize, items.len());
     for (i, (label, act)) in items.iter().enumerate().skip(first).take(inner.height as usize) {
         let y = inner.y + (i - first) as u16;
         let st = if i == selected { th.s(th.accent).bg(th.selection.color()) } else { th.s(th.fg) };
@@ -746,8 +745,7 @@ fn palette(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let buf = f.buffer_mut();
     text(buf, inner.x + 1, inner.y, inner.width.saturating_sub(2), &format!("› {query}▏"), th.s(th.fg).add_modifier(Modifier::BOLD));
     let rows = (inner.height.saturating_sub(1) as usize).clamp(1, PALETTE_ROWS);
-    // the wheel scrolls the view, keys bring it back to the selection (#148)
-    let first = app.popup_view.first(selected, rows, items.len());
+    let first = crate::scroll::window(selected, rows, items.len());
     for (i, a) in items.iter().enumerate().skip(first).take(rows) {
         let y = inner.y + 1 + (i - first) as u16;
         if y >= inner.bottom() {
@@ -1937,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_scrolls_a_list_and_the_library_anywhere_over_them() {
+    fn the_wheel_moves_the_highlight_anywhere_over_a_list_and_the_library() {
         let mut app = App::new(None);
         app.open.put_view(crate::tracks::TrackView::new("spotify:playlist:p", "P"));
         app.page = Page::List { uri: "spotify:playlist:p".into(), title: "P".into(), subtitle: String::new() };
@@ -1960,34 +1958,29 @@ mod tests {
         render(&mut app, 160, 48);
         // over an artist link, where the wheel used to do nothing
         let link = app.all_hits().iter().find(|(_, h)| matches!(h, Hit::Link(l) if l.uri == "spotify:artist:n")).unwrap().0;
-        // the list moves a row a notch; the highlight stays (D86)
+        // the highlight moves a row a notch (Q279)
         for _ in 0..3 {
             mouse(&mut app, MouseEventKind::ScrollDown, link.x as f64 + 0.5, link.y, false);
         }
-        assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (0, 3));
+        assert_eq!(app.list_view().unwrap().sel, 3);
         mouse(&mut app, MouseEventKind::ScrollUp, link.x as f64 + 0.5, link.y, false);
-        assert_eq!((app.list_view().unwrap().sel, app.list_view().unwrap().top), (0, 2));
-        // Shift: a page, to the end at most
+        assert_eq!(app.list_view().unwrap().sel, 2);
+        // Shift: a page; the list follows the highlight
         let vis = app.list_view().unwrap().visible;
-        app.pointer(MouseEvent { kind: MouseEventKind::ScrollDown, column: link.x, row: link.y, modifiers: KeyModifiers::SHIFT }, link.x as f64 + 0.5, false);
-        assert_eq!(app.list_view().unwrap().top, 2 + vis);
         for _ in 0..3 {
             app.pointer(MouseEvent { kind: MouseEventKind::ScrollDown, column: link.x, row: link.y, modifiers: KeyModifiers::SHIFT }, link.x as f64 + 0.5, false);
         }
         let v = app.list_view().unwrap();
-        assert_eq!((v.sel, v.top), (0, 80 - vis));
-        // a key moves the highlight from where it is, and the list goes back to it
-        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        let v = app.list_view().unwrap();
-        assert_eq!((v.sel, v.top), (1, 0));
+        assert_eq!(v.sel, 2 + 3 * vis);
+        assert!(v.sel >= v.top && v.sel < v.top + v.visible, "the highlight stays in view");
         // the library sidebar
         let lib = app.layout.compute(Rect::new(0, 1, 160, 48 - 5)).rect_of(Widget::Library).unwrap();
         for _ in 0..50 {
             mouse(&mut app, MouseEventKind::ScrollDown, lib.x as f64 + 3.5, lib.y + 3, false);
         }
         render(&mut app, 160, 48);
-        let side = app.sidebar;
-        assert_eq!((side.sel, side.top), (0, 61 - side.visible), "to the end, the highlight where it was");
+        assert_eq!(app.sidebar.sel, 50);
+        assert!(app.sidebar.sel >= app.sidebar.top && app.sidebar.sel < app.sidebar.top + app.sidebar.visible);
     }
 
     #[test]
@@ -2174,36 +2167,28 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_scrolls_the_queue_and_leaves_its_highlight() {
+    fn the_wheel_moves_the_queues_highlight_and_the_list_follows() {
         use singularity_proto::{Item, QueueEntry};
         let (mut app, _rx) = playing_app(200_000);
         let e = |i: usize| QueueEntry { item: Item { uri: format!("spotify:track:{i}"), name: format!("Song {i}"), ..Default::default() }, source: if i < 5 { "queue" } else { "context" }.into(), uid: format!("u{i}") };
         app.playback.queue = (0..120).map(e).collect();
         render(&mut app, 160, 48);
         let pane = app.all_hits().iter().find_map(|(r, h)| matches!(h, Hit::Focus(p) if Some(*p) == app.layout.pane_of(Widget::Queue)).then_some(*r)).unwrap();
-        // over a heading, a row or "now playing": anywhere in the Pane
-        // (a line a notch, the highlight staying: D86)
+        // over a heading, a row or "now playing": anywhere in the Pane (a row a notch, Q279)
         for _ in 0..7 {
             mouse(&mut app, MouseEventKind::ScrollDown, pane.x as f64 + 3.5, pane.y + 1, false);
         }
-        render(&mut app, 160, 48);
-        assert_eq!((app.queue_view.sel, app.queue_view.top, app.focused()), (0, 7, Some(Widget::Queue)));
+        assert_eq!((app.queue_view.sel, app.focused()), (7, Some(Widget::Queue)));
         mouse(&mut app, MouseEventKind::ScrollUp, pane.x as f64 + 3.5, pane.y + 1, false);
-        render(&mut app, 160, 48);
-        assert_eq!((app.queue_view.sel, app.queue_view.top), (0, 6));
-        // Shift: a page
+        assert_eq!(app.queue_view.sel, 6);
+        // Shift: a page; the list follows the highlight, which stays on screen
         for _ in 0..4 {
             app.pointer(MouseEvent { kind: MouseEventKind::ScrollDown, column: pane.x + 3, row: pane.y + 1, modifiers: KeyModifiers::SHIFT }, pane.x as f64 + 3.5, false);
             render(&mut app, 160, 48);
         }
-        let top = app.queue_view.top;
-        assert!(top >= 6 + 4 * app.queue_view.visible, "{top}");
-        assert!(!app.all_hits().iter().any(|(_, h)| *h == Hit::QueueRow(0)), "the highlight stayed where it was, off screen");
-        // a key moves it from there, and the list goes back to it
-        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        render(&mut app, 160, 48);
-        assert_eq!(app.queue_view.sel, 1);
-        assert!(app.all_hits().iter().any(|(_, h)| *h == Hit::QueueRow(1)), "the highlighted row is drawn");
+        let sel = app.queue_view.sel;
+        assert!(sel > 6 + 3 * app.queue_view.visible, "{sel}");
+        assert!(app.all_hits().iter().any(|(_, h)| *h == Hit::QueueRow(sel)), "the highlighted row is drawn");
     }
 
     #[test]
@@ -2270,7 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_scrolls_recent_searches_in_a_short_pane() {
+    fn the_wheel_moves_through_recent_searches_and_a_short_pane_follows() {
         let (mut app, _rx) = playing_app(200_000);
         app.search = crate::search::Search::with_recent((0..12).map(|i| format!("query {i}")).collect());
         app.run(Action::Search);
@@ -2279,13 +2264,11 @@ mod tests {
         for _ in 0..11 {
             mouse(&mut app, MouseEventKind::ScrollDown, home.x as f64 + 3.5, home.y + 5, false);
         }
+        assert_eq!(app.searching().unwrap().recent_sel, 11);
         let s = render(&mut app, 120, 24);
-        assert_eq!(app.searching().unwrap().recent_sel, 0, "the highlight stays (D86)");
-        assert!(s.contains("query 11") && !s.contains("query 0"), "the list's end shows\n{s}");
-        let first = app.searching().unwrap().recent_first;
+        assert!(s.contains("query 11"), "the highlight stays in view\n{s}");
         mouse(&mut app, MouseEventKind::ScrollUp, home.x as f64 + 3.5, home.y + 5, false);
-        render(&mut app, 120, 24);
-        assert_eq!(app.searching().unwrap().recent_first, first - 1);
+        assert_eq!(app.searching().unwrap().recent_sel, 10);
     }
 
     #[test]
@@ -3051,14 +3034,14 @@ mod tests {
         app.artist_page(page);
         render(&mut app, 200, 48);
         let wheel = |app: &mut App, x: u16, y: u16| mouse(app, MouseEventKind::ScrollDown, x as f64 + 0.5, y, false);
-        // over a popular track's album name (a link of its own): the songs' list moves a row, the highlight stays
-        // (D86), and the Shelves don't move
+        // over a popular track's album name (a link of its own): the highlight moves a row (Q279), and the Shelves
+        // don't move
         let row = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::TopTrack(2)).then_some(*r)).unwrap();
         let link = app.all_hits().iter().find_map(|(r, h)| (matches!(h, Hit::Link(_)) && r.y == row.y).then_some(*r)).expect("a name link on the row");
         wheel(&mut app, link.x + 1, link.y);
         render(&mut app, 200, 48);
         let a = app.page.artist().unwrap();
-        assert_eq!((a.top_sel, a.top_first, a.shelves.offset), (0, 1, 0));
+        assert_eq!((a.top_sel, a.shelves.offset), (1, 0));
         // below the songs, over the Shelves (Cards or not): the page scrolls by lines
         let home = app.layout.compute(Rect::new(0, 1, 200, 48 - 5)).rect_of(Widget::Home).unwrap();
         wheel(&mut app, home.right() - 3, home.bottom() - 3);
@@ -3444,9 +3427,9 @@ mod tests {
             // the wheel: over the last song down into the Shelves, and up again
             let y = render(&mut app, 100, 30).lines().position(|r| r.contains('⌕')).unwrap() as u16 + 3;
             let wheel = |app: &mut App, kind: MouseEventKind| app.mouse(MouseEvent { kind, column: 3, row: y, modifiers: KeyModifiers::NONE });
-            // (the highlight stays on the last song throughout, D86)
+            // (the highlight goes with them, Q279)
             wheel(&mut app, MouseEventKind::ScrollDown);
-            assert!(app.searching().is_some_and(|s| s.showing_shelves() && s.track_sel == Some(3) && s.shelves.sel.is_none()));
+            assert!(app.searching().is_some_and(|s| s.showing_shelves() && s.track_sel.is_none() && s.shelves.sel.is_some()));
             assert!(!inside(&mut app).iter().any(|r| r.contains("S4")));
             wheel(&mut app, MouseEventKind::ScrollUp);
             assert!(app.searching().is_some_and(|s| !s.showing_shelves() && s.track_sel == Some(3)));
@@ -3823,11 +3806,10 @@ mod tests {
         app.run(Action::Devices);
         render(&mut app, 160, 48);
         assert_eq!(app.devices_sel(), Some(0));
-        // far outside the popup, on the Library, the wheel still moves the popup's view (#148: not its highlight)
-        // and nothing else
+        // far outside the popup, on the Library, the wheel still moves the popup's highlight and nothing else
         mouse(&mut app, MouseEventKind::ScrollDown, 1.5, 10, false);
         mouse(&mut app, MouseEventKind::ScrollDown, 1.5, 10, false);
-        assert_eq!((app.devices_sel(), app.popup_view.top(), app.sidebar.sel, app.sidebar.top), (Some(0), 2, 0, 0));
+        assert_eq!((app.devices_sel(), app.sidebar.sel, app.sidebar.top), (Some(2), 0, 0));
         // a click outside only closes it
         click(&mut app, 1, 10);
         assert!(!app.is_open(crate::app::Modal::Devices));
@@ -3837,8 +3819,7 @@ mod tests {
         render(&mut app, 160, 48);
         mouse(&mut app, MouseEventKind::ScrollDown, 1.5, 10, false);
         assert_eq!(app.sidebar.sel, 0);
-        let v = app.page.settings().unwrap();
-        assert!(v.top > 0, "the Settings page scrolled");
+        assert_eq!(app.page.settings().unwrap().sel, 1, "the Settings page's highlight moved");
     }
 
     /// Open popup `m` with more in it than fits (a list longer than its box, text taller than a short screen).
@@ -3905,15 +3886,12 @@ mod tests {
         }
     }
 
-    /// Where popup `m` is scrolled to: its list's view (#148: the wheel scrolls it, not the highlight) or its text's
-    /// offset; None where there's nothing to scroll (a list that all shows).
+    /// Where popup `m` is scrolled to: its list's highlight (Q279: the wheel moves it, and the list follows) or its
+    /// text's offset; None where there's nothing to scroll.
     fn modal_at(app: &App, m: crate::app::Modal) -> Option<usize> {
         use crate::app::Modal;
-        let view = app.popup_view.scrolls().then(|| app.popup_view.top());
         match m {
-            Modal::Palette | Modal::Picker | Modal::WidgetPicker | Modal::Adding | Modal::Devices | Modal::Menu => view,
-            Modal::Library => Some(app.sidebar.top),
-            Modal::Queue => Some(app.queue_view.top),
+            Modal::Palette | Modal::Picker | Modal::WidgetPicker | Modal::Library | Modal::Queue | Modal::Adding | Modal::Devices | Modal::Menu => modal_sel(app, m),
             Modal::Details => app.details().map(|d| d.scroll.offset()),
             Modal::Wizard => Some(app.wizard_scroll.offset()),
             Modal::Health => app.text_scroll(m).map(|s| s.offset()),
@@ -3923,7 +3901,7 @@ mod tests {
         }
     }
 
-    /// Popup `m`'s highlight, where it has a list (the wheel leaves it, #148).
+    /// Popup `m`'s highlight, where it has a list.
     fn modal_sel(app: &App, m: crate::app::Modal) -> Option<usize> {
         use crate::app::Modal;
         match m {
@@ -3939,16 +3917,34 @@ mod tests {
         }
     }
 
-    /// Whether popup `m` is a list, which scrolls at the smallest full-size screen (#148).
+    /// The row popup `m`'s highlight is on, as drawn (on the devices picker's Jam row, after the devices, the last
+    /// device, which shows with it); None where it has no list.
+    fn modal_row(app: &App, m: crate::app::Modal) -> Option<Hit> {
+        use crate::app::Modal;
+        let sel = modal_sel(app, m)?;
+        Some(match m {
+            Modal::Palette => Hit::PaletteItem(sel),
+            Modal::Picker => Hit::PickerItem(sel),
+            Modal::WidgetPicker => Hit::PickWidget(sel),
+            Modal::Library => Hit::Side(sel),
+            Modal::Queue => Hit::QueueRow(sel),
+            Modal::Adding => Hit::AddPick(sel),
+            Modal::Devices => Hit::DeviceRow(app.devices_row()?),
+            Modal::Menu => Hit::MenuItem(sel),
+            Modal::Details | Modal::Wizard | Modal::Health | Modal::Help | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign | Modal::AudioPermission | Modal::Arrange => return None,
+        })
+    }
+
+    /// Whether popup `m` is a list, which holds more than fits at the smallest full-size screen.
     fn is_list(m: crate::app::Modal) -> bool {
         use crate::app::Modal;
         matches!(m, Modal::Palette | Modal::Picker | Modal::WidgetPicker | Modal::Library | Modal::Queue | Modal::Adding | Modal::Devices | Modal::Menu)
     }
 
     /// Every popup there is (`Modal::ALL`), at a roomy and at the smallest full-size screen: the wheel, in
-    /// Ghostty's bursts of three, inside it, on its border and far outside, moves its view one row a notch and stops
-    /// at its ends, a list's highlight where it was (#148); every notch changes what the box shows; nothing behind
-    /// it moves.
+    /// Ghostty's bursts of three, inside it, on its border and far outside, moves a list's highlight one row a notch
+    /// (Q279), the list following it so it stays on screen, and text one row a notch; it stops at the ends; nothing
+    /// behind it moves.
     #[test]
     fn the_wheel_scrolls_every_popup_and_nothing_else() {
         use crate::app::Modal;
@@ -3967,7 +3963,6 @@ mod tests {
                 render(&mut app, w, h);
                 let before = behind(&app);
                 let start = modal_at(&app, m);
-                let sel = modal_sel(&app, m);
                 // the popup's box (Arrange mode has none: the Panes are the thing)
                 let r = app.overlays.first().copied().unwrap_or(Rect::new(w / 4, h / 4, w / 2, h / 2));
                 let points = [(r.x + r.width / 2, r.y + r.height / 2), (r.x, r.y + r.height / 2), (r.right().saturating_sub(1), r.y), (0, 0), (w - 1, h - 1)];
@@ -3985,19 +3980,25 @@ mod tests {
                         app.pointer(m, x as f64 + 0.5, false);
                     }
                 };
-                // each notch that moves the view changes what the box shows (checked on the drawn buffer)
+                // a list's highlight moves at most a row a notch and shows after every one; each notch that moves
+                // what's shown changes the box (checked on the drawn buffer)
                 let mut spin = |app: &mut App, kind: MouseEventKind, notches: std::ops::Range<usize>| {
                     for n in notches {
                         let (at, was) = (modal_at(app, m), drawn(app, w, h));
                         notch(app, kind, n);
                         assert_eq!(behind(app), before, "{what}: the wheel moved something behind the popup");
                         assert_eq!(app.modal(), Some(m), "{what}: the wheel closed the popup");
-                        assert_eq!(modal_sel(app, m), sel, "{what}: the wheel moved the highlight");
                         let now = drawn(app, w, h);
+                        if let (Some(a), Some(b)) = (at, modal_at(app, m)) {
+                            assert!(a.abs_diff(b) <= 1, "{what}: notch {n} moved it from {a} to {b}");
+                        }
+                        if let Some(row) = modal_row(app, m) {
+                            assert!(app.all_hits().iter().any(|(_, h)| *h == row), "{what}: notch {n}: the highlight ({row:?}) isn't on screen");
+                        }
                         if modal_at(app, m) != at && m != Modal::Arrange {
                             let r = app.overlays.first().copied().unwrap();
                             let changed = (r.top()..r.bottom()).any(|y| (r.left()..r.right()).any(|x| now[(x, y)] != was[(x, y)]));
-                            assert!(changed, "{what}: notch {n} moved the view but the box shows the same");
+                            assert!(changed, "{what}: notch {n} moved it but the box shows the same");
                         }
                     }
                 };
@@ -4015,11 +4016,10 @@ mod tests {
                 assert_eq!(modal_at(&app, m), end, "{what}: scrolled past its end");
                 let (Some(top), Some(one), Some(end)) = (top, one, end) else {
                     assert_eq!((start, top, one, end), (None, None, None, None), "{what}: nothing to scroll");
-                    // a list holding more than fits on the smallest screen scrolls there
-                    assert!(!(is_list(m) && h == crate::mini::MIN_H), "{what}: a list that doesn't scroll");
+                    assert!(!is_list(m), "{what}: a list whose highlight doesn't move");
                     continue;
                 };
-                // lists scroll at any size; text where it's taller than the screen
+                // lists move at any size; text scrolls where it's taller than the screen
                 let text = matches!(m, Modal::Help | Modal::Health | Modal::Wizard);
                 if !text || h == crate::mini::MIN_H {
                     assert_eq!(one.abs_diff(top), 1, "{what}: one notch, one row");
@@ -4029,82 +4029,48 @@ mod tests {
         }
     }
 
-    /// #148, as over a Pane (D86): in every list popup, holding more than fits on the smallest full-size screen, the
-    /// wheel takes the view away from the highlight; Enter then only brings the view back (nothing acts on a row
-    /// unseen), and a movement key brings it back too, the highlight moving from where it was.
+    /// Q279: in every list popup, holding more than fits on the smallest full-size screen, the wheel moves the
+    /// highlight a row a notch and the list follows it, all the way to the end; Enter then acts on the row the wheel
+    /// went to (it shows: nothing acts on a row unseen).
     #[test]
-    fn a_key_brings_a_popups_wheeled_view_back_to_its_highlight() {
+    fn the_wheel_moves_a_popups_highlight_and_the_list_follows() {
         use crate::app::Modal;
         let (w, h) = (crate::mini::MIN_W + 30, crate::mini::MIN_H);
-        let row = |m: Modal, i: usize| match m {
-            Modal::Palette => Hit::PaletteItem(i),
-            Modal::Picker => Hit::PickerItem(i),
-            Modal::WidgetPicker => Hit::PickWidget(i),
-            Modal::Library => Hit::Side(i),
-            Modal::Queue => Hit::QueueRow(i),
-            Modal::Adding => Hit::AddPick(i),
-            Modal::Devices => Hit::DeviceRow(i),
-            Modal::Menu => Hit::MenuItem(i),
-            _ => unreachable!(),
-        };
         for &m in Modal::ALL.iter().filter(|m| is_list(**m)) {
             let (mut app, _rx) = popup_app();
             render(&mut app, w, h);
             open_modal(&mut app, m);
             app.toast = None;
             render(&mut app, w, h);
-            let sel = modal_sel(&app, m).unwrap();
-            let shows = |app: &App| app.all_hits().iter().any(|(_, x)| *x == row(m, modal_sel(app, m).unwrap()));
+            let shows = |app: &App| modal_row(app, m).is_some_and(|row| app.all_hits().iter().any(|(_, x)| *x == row));
             assert!(shows(&app), "{m:?}: the highlight shows when it opens");
-            // the wheel to the far end (and back, where the highlight starts at the end)
-            for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
-                for _ in 0..60 {
-                    app.mouse(MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE });
-                }
+            // from the top, down a notch at a time to the far end: a row a notch, always on screen
+            for _ in 0..60 {
+                app.mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+            }
+            render(&mut app, w, h);
+            let mut moves = 0;
+            loop {
+                let was = modal_sel(&app, m).unwrap();
+                app.mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
                 render(&mut app, w, h);
-                if !shows(&app) {
+                let now = modal_sel(&app, m).unwrap();
+                if now == was {
                     break;
                 }
+                assert_eq!(now, was + 1, "{m:?}: a notch, a row");
+                assert!(shows(&app), "{m:?}: the highlight on {now} isn't on screen");
+                moves += 1;
+                assert!(moves < 200, "{m:?}: the wheel never stops");
             }
-            assert!(!shows(&app), "{m:?}: the wheel took the view away from the highlight");
-            assert_eq!(modal_sel(&app, m), Some(sel), "{m:?}: the wheel left the highlight");
-            // Enter: only back to the highlight
+            assert!(moves >= 3, "{m:?}: the list holds more than fits ({moves} rows)");
+            // Enter acts on the row the wheel went to (a notch back up, off the devices picker's Jam row)
+            app.mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+            render(&mut app, w, h);
+            assert!(shows(&app), "{m:?}");
             app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-            assert_eq!(app.modal(), Some(m), "{m:?}: Enter acted on a row unseen");
-            render(&mut app, w, h);
-            assert!(shows(&app), "{m:?}: Enter brought the view back");
-            assert_eq!(modal_sel(&app, m), Some(sel));
-            // a movement key: from the highlight, the view following it
-            for _ in 0..60 {
-                app.mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
-            }
-            render(&mut app, w, h);
-            app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-            render(&mut app, w, h);
-            assert_eq!(app.modal(), Some(m), "{m:?}");
-            assert!(shows(&app), "{m:?}: ↑ brought the view back to the highlight");
-            assert!(modal_sel(&app, m).unwrap().abs_diff(sel) <= 1, "{m:?}: ↑ moved from the highlight");
+            assert_ne!(app.modal(), Some(m), "{m:?}: Enter on the row the wheel went to did nothing");
         }
-    }
-
-    /// #148 (review): a paste into a popup's filter is typing too: the view the wheel took comes back to the highlight.
-    #[test]
-    fn a_paste_brings_a_popups_wheeled_view_back() {
-        let (w, h) = (crate::mini::MIN_W + 30, crate::mini::MIN_H);
-        let (mut app, _rx) = popup_app();
-        render(&mut app, w, h);
-        app.run(Action::Palette);
-        render(&mut app, w, h);
-        for _ in 0..10 {
-            app.mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
-        }
-        render(&mut app, w, h);
-        assert!(!app.all_hits().iter().any(|(_, x)| *x == Hit::PaletteItem(0)), "the wheel took the view away");
-        app.paste("o");
-        render(&mut app, w, h);
-        assert!(app.palette_items().len() > 6, "a filter that still holds more than fits");
-        assert_eq!(app.palette().map(|p| p.selected), Some(0));
-        assert!(app.all_hits().iter().any(|(_, x)| *x == Hit::PaletteItem(0)), "the paste brought the view back to the highlight");
     }
 
     /// The library app with a queue (the queue menu has a row to open on).

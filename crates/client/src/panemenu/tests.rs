@@ -293,13 +293,17 @@ fn the_picker_scrolls_with_arrows_and_the_wheel_and_a_click_outside_closes_it() 
     assert_eq!(a.widget_picker().unwrap().sel, 2);
     key(&mut a, KeyCode::Up);
     assert_eq!(a.widget_picker().unwrap().sel, 1);
-    // the wheel moves the view to its end and leaves the highlight (#148)
+    // the wheel moves the highlight a row a notch (Q279), to the end
+    mouse(&mut a, MouseEventKind::ScrollDown, 1, 1);
+    assert_eq!(a.widget_picker().unwrap().sel, 2, "a notch: a row");
     for _ in 0..n + 3 {
         mouse(&mut a, MouseEventKind::ScrollDown, 1, 1);
     }
-    render(&mut a);
-    assert_eq!(a.widget_picker().unwrap().sel, 1, "the wheel leaves the highlight");
-    assert!(a.popup_view.scrolls() && a.hit_rect(&Hit::PickWidget(n - 1)).is_some(), "the wheel took the view to its end");
+    assert_eq!(a.widget_picker().unwrap().sel, n - 1, "the wheel stops at the end");
+    for _ in 0..n + 3 {
+        mouse(&mut a, MouseEventKind::ScrollUp, 1, 1);
+    }
+    assert_eq!(a.widget_picker().unwrap().sel, 0, "and at the top");
     for _ in 0..n + 3 {
         key(&mut a, KeyCode::Down);
     }
