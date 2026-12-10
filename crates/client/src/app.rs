@@ -443,6 +443,8 @@ pub enum Hit {
     PickerUndo,
     /// Delete design's yes (true) or no (#80)
     DeleteAnswer(bool),
+    /// the audio popup's "open System Settings" (true) or "not now" (Q197)
+    AudioAskAnswer(bool),
     /// a row of the "Add to playlist" picker (#53)
     AddPick(usize),
     /// a Pane's ◂ ▸: the Pane, and which way to swap its Widget
@@ -693,8 +695,6 @@ pub struct App {
     pub engine: Option<EngineStatus>,
     /// which Engine the Daemon runs (Soloist, the Spotify app): the setup wizard and health view follow it
     pub engine_kind: singularity_proto::EngineKind,
-    /// the Daemon's Soloist runs in the Soloist VM (Q94): the setup wizard says what its first start involves
-    pub soloist_in_vm: bool,
     pub playback: PlaybackState,
     pub catalogue: Option<CatalogueStatus>,
     pub home: Option<HomeFeed>,
@@ -746,6 +746,8 @@ pub struct App {
     pub clipboard: Option<String>,
     /// a page to open in the browser (a login's pairing page), opened by the main loop
     pub open_url: Option<String>,
+    /// the audio popup waiting for nothing else to be on top (Q197): the player it's about
+    pub(crate) audio_ask_due: Option<String>,
     pub library: Option<singularity_proto::Library>,
     pub sidebar: Sidebar,
     /// what the main Pane shows (D88)
@@ -861,7 +863,6 @@ impl App {
             link: Link::Connecting,
             engine: None,
             engine_kind: Default::default(),
-            soloist_in_vm: false,
             playback: PlaybackState::default(),
             catalogue: None,
             home: None,
@@ -889,6 +890,7 @@ impl App {
             delivery_warned: None,
             clipboard: None,
             open_url: None,
+            audio_ask_due: None,
             library: None,
             sidebar: Sidebar::default(),
             page: Page::Home,
@@ -1491,6 +1493,7 @@ impl App {
             Some(Modal::Palette) => return self.palette_key(k),
             Some(Modal::Picker) => return self.picker_key(k),
             Some(Modal::DeleteDesign) => return self.delete_ask_key(k),
+            Some(Modal::AudioPermission) => return self.audio_ask_key(k),
             Some(Modal::Naming) => return self.naming_key(k),
             Some(Modal::WidgetPicker) => return self.widget_picker_key(k),
             Some(Modal::Library) => return self.library_popup_key(k),
@@ -2709,6 +2712,7 @@ impl App {
 
     /// Called every frame: sends nudges once they've settled.
     pub fn tick(&mut self) {
+        self.open_audio_ask_when_free();
         self.poll_config();
         self.poll_themes(false);
         let idle = &self.config.idle;
@@ -3114,7 +3118,7 @@ impl App {
                             self.play_top(i);
                         }
                     }
-                    Some(Hit::MenuItem(_) | Hit::MenuSplit(_) | Hit::PickerItem(_) | Hit::PickerUndo | Hit::DeleteAnswer(_) | Hit::AddPick(_)) => {}
+                    Some(Hit::MenuItem(_) | Hit::MenuSplit(_) | Hit::PickerItem(_) | Hit::PickerUndo | Hit::DeleteAnswer(_) | Hit::AudioAskAnswer(_) | Hit::AddPick(_)) => {}
                     Some(Hit::Swap(p, d)) => {
                         self.swap_widget(p, d);
                     }
@@ -3380,6 +3384,8 @@ modals! {
     Arrange,
     /// the pairing popup: not a keyboard modal, but it covers the screen and so takes the wheel
     Login,
+    /// macOS: the audio Widgets need "System Audio Recording Only" (Q197)
+    AudioPermission,
 }
 
 /// The popup open, holding what it shows (D83). One at a time: opening one replaces the one open. The setup wizard,
@@ -3403,6 +3409,8 @@ pub(crate) enum Popup {
     Health { scroll: crate::scroll::TextScroll },
     Menu(Menu),
     Help { scroll: crate::scroll::TextScroll },
+    /// the player the audio Widgets can't hear (Q197)
+    AudioPermission { player: String },
 }
 
 impl Popup {
@@ -3422,6 +3430,7 @@ impl Popup {
             Popup::Health { .. } => Modal::Health,
             Popup::Menu(_) => Modal::Menu,
             Popup::Help { .. } => Modal::Help,
+            Popup::AudioPermission { .. } => Modal::AudioPermission,
         }
     }
 }
@@ -3605,7 +3614,7 @@ impl App {
                 }
             }
             // one line to type in, a short notice, a yes/no: nothing to scroll
-            Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign => {}
+            Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign | Modal::AudioPermission => {}
         }
     }
 
@@ -3636,7 +3645,7 @@ impl App {
             Modal::Library => self.sidebar.wheeled.take(self.sidebar.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::Side(self.sidebar.sel)),
             Modal::Queue => self.queue_view.wheeled.take(self.queue_view.sel) && !self.hits.iter().any(|(_, h)| *h == Hit::QueueRow(self.queue_view.sel)),
             // text, forms and the rest: no highlight the wheel leaves
-            Modal::Help | Modal::Health | Modal::Wizard | Modal::Arrange | Modal::Details | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign => false,
+            Modal::Help | Modal::Health | Modal::Wizard | Modal::Arrange | Modal::Details | Modal::Naming | Modal::Cover | Modal::Login | Modal::DeleteDesign | Modal::AudioPermission => false,
         };
         acts && unseen
     }
@@ -3690,6 +3699,12 @@ impl App {
                     Modal::DeleteDesign => match hit {
                         Some(Hit::DeleteAnswer(yes)) => self.delete_answer(yes),
                         _ if !inside => self.delete_answer(false),
+                        _ => {}
+                    },
+                    // the button, or "not now"; outside the box is a "not now" too
+                    Modal::AudioPermission => match hit {
+                        Some(Hit::AudioAskAnswer(open)) => self.audio_ask_answer(open),
+                        _ if !inside => self.audio_ask_answer(false),
                         _ => {}
                     },
                     // a click elsewhere only closes the menu
