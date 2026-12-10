@@ -99,6 +99,11 @@ const QUEUE_ANSWER: Duration = Duration::from_secs(5);
 const RESUME_GRACE: Duration = Duration::from_millis(1500);
 /// How long our own play/pause outranks Soloist's last report for the next toggle.
 const TOGGLE_FRESH: Duration = Duration::from_secs(2);
+/// How long after a play, skip, seek or transfer of ours Soloist's last report may still be from before it (#205: a
+/// play sent at start-up took 3 s to be reported): no update restart meanwhile, unless our track change confirmed it.
+const IN_FLIGHT: Duration = Duration::from_secs(10);
+/// How long after the Daemon starts no update restart happens: the user has just opened it to play something (#205).
+const START_UP: Duration = Duration::from_secs(60);
 
 /// One run of Soloist, from its start to its stop.
 pub struct Session {
@@ -117,14 +122,18 @@ pub struct Session {
     /// where playback was before the restart, and when to put it back
     pending_resume: Option<Resume>,
     resume_at: Option<Instant>,
+    /// when to look at a staged build held off (by a command in flight or the start-up window) again
+    update_at: Option<Instant>,
     dry: DryWatch,
     handover: Handover,
+    /// when the Daemon started (the start-up window counts from it)
+    daemon_started: Instant,
 }
 
 impl Session {
     /// A run of Soloist named `device_name` on Connect, `version`, started at `volume`, after a run that left
-    /// `handover`.
-    pub fn new(device_name: String, version: String, volume: Option<u8>, handover: Handover) -> Session {
+    /// `handover`, in a Daemon that started at `daemon_started`.
+    pub fn new(device_name: String, version: String, volume: Option<u8>, handover: Handover, daemon_started: Instant) -> Session {
         Session {
             st: SoloistState::default(),
             device_name,
@@ -137,8 +146,10 @@ impl Session {
             staged: false,
             pending_resume: None,
             resume_at: None,
+            update_at: None,
             dry: DryWatch::default(),
             handover,
+            daemon_started,
         }
     }
 
@@ -149,10 +160,7 @@ impl Session {
 
     /// When to come back with [`Input::Tick`].
     pub fn deadline(&self) -> Option<Instant> {
-        match (self.resume_at, self.dry.deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.resume_at, self.dry.deadline(), self.update_at].into_iter().flatten().min()
     }
 
     /// What this run leaves for the next one.
@@ -168,9 +176,7 @@ impl Session {
             Input::Command(c) => self.command(c, now, &mut out),
             Input::Staged => {
                 self.staged = true;
-                if quiet_moment(&self.st.playback, false, false) {
-                    self.restart_for_update(false, now, &mut out);
-                }
+                self.try_update(false, false, now, &mut out);
             }
             Input::Tick => self.tick(now, &mut out),
         }
@@ -225,9 +231,14 @@ impl Session {
                     self.volume = Some(self.st.playback.volume);
                     out.push(Action::SaveVolume(self.st.playback.volume));
                 }
-                // the new Soloist came back playing something: someone (a phone on Connect) put it there, or Spotify
-                // restored it, so putting our remembered state back would undo it
-                if self.pending_resume.is_some() && self.st.playback.item.is_some() {
+                // the new Soloist came back with something of its own: someone (a phone on Connect) put it there, so
+                // putting our remembered state back would undo it. Connect handing our own track back paused after
+                // the restart is only our old state restored: the resume goes ahead (#205).
+                let restored = |r: &Resume, p: &PlaybackState| p.item.as_ref().is_some_and(|i| i.uri == r.track_uri) && !playing(p.status);
+                if let Some(r) = &self.pending_resume
+                    && self.st.playback.item.is_some()
+                    && !restored(r, &self.st.playback)
+                {
                     self.pending_resume = None;
                     self.resume_at = None;
                     tracing::info!("not picking up where playback was after the restart: the player came back with a track of its own");
@@ -237,8 +248,8 @@ impl Session {
                     self.st.asking_for_queue(now.at);
                     out.push(Action::Send(json!({"type":"command","command":"get_queue","limit":20})));
                 }
-                if self.staged && quiet_moment(&self.st.playback, track_changed, ours) {
-                    self.restart_for_update(track_changed, now, out);
+                if self.staged {
+                    self.try_update(track_changed, ours, now, out);
                 }
             }
         }
@@ -298,6 +309,11 @@ impl Session {
     }
 
     fn tick(&mut self, now: Now, out: &mut Vec<Action>) {
+        // a staged build held off: look again (a quiet moment that came meanwhile has sent no event)
+        if self.update_at.is_some_and(|t| t <= now.at) {
+            self.update_at = None;
+            self.try_update(false, false, now, out);
+        }
         // the moment has come to pick up where playback was after the restart
         if self.resume_at.is_some_and(|t| t <= now.at) {
             self.resume_at = None;
@@ -315,15 +331,30 @@ impl Session {
                 tracing::warn!("no audio data for {} s while playing: restarting Soloist to reconnect", DRY_STUCK.as_secs());
                 out.push(Action::Event(EngineEvent::Notice(format!("No audio from Spotify for {} s: reconnecting the player…", DRY_STUCK.as_secs()))));
                 self.handover.unstuck_at = Some(now.at);
-                self.handover.resume = resume_point(&self.st.playback, false, now.ms);
+                self.handover.resume = resume_point(&self.st.playback, self.st.asked, false, now.ms);
                 out.push(Action::Stop(Stop::Restart));
             }
         }
     }
 
+    /// A staged build waits: restart into it if now is a quiet moment, or look again once what holds it off is over.
+    fn try_update(&mut self, track_changed: bool, ours: bool, now: Now, out: &mut Vec<Action>) {
+        if let Some(t) = self.held_until(now.at) {
+            self.update_at = Some(t);
+        } else if quiet_moment(&self.st.playback, track_changed, ours) {
+            self.restart_for_update(track_changed, now, out);
+        }
+    }
+
+    /// Until when an update restart is held off: the start-up window, and a command of ours in flight (Soloist's last
+    /// report may be from before it).
+    fn held_until(&self, now: Instant) -> Option<Instant> {
+        [Some(self.daemon_started + START_UP), self.st.in_flight.map(|t| t + IN_FLIGHT)].into_iter().flatten().max().filter(|t| *t > now)
+    }
+
     /// Stop Soloist so the new build takes over, remembering where playback was.
     fn restart_for_update(&mut self, track_changed: bool, now: Now, out: &mut Vec<Action>) {
-        self.handover.resume = resume_point(&self.st.playback, track_changed, now.ms);
+        self.handover.resume = resume_point(&self.st.playback, self.st.asked, track_changed, now.ms);
         tracing::info!("restarting Soloist into the new build ({})", if track_changed { "between tracks" } else { "while quiet" });
         out.push(Action::Stop(Stop::Update));
     }
@@ -336,11 +367,12 @@ fn quiet_moment(p: &PlaybackState, track_changed: bool, ours: bool) -> bool {
     if playing(p.status) { track_changed && ours } else { true }
 }
 
-/// Where to pick up after the restart (a track that just started resumes from its start).
-fn resume_point(p: &PlaybackState, track_changed: bool, now_ms: u64) -> Option<Resume> {
+/// Where to pick up after the restart (a track that just started resumes from its start), playing or paused as the
+/// user last `asked` if Soloist hasn't reported that yet.
+fn resume_point(p: &PlaybackState, asked: Option<PlayStatus>, track_changed: bool, now_ms: u64) -> Option<Resume> {
     let item = p.item.as_ref()?;
     let position_ms = if track_changed { 0 } else { p.position_at(now_ms) };
-    Some(Resume { context_uri: p.context_uri.clone(), track_uri: item.uri.clone(), position_ms, paused: p.status == PlayStatus::Paused })
+    Some(Resume { context_uri: p.context_uri.clone(), track_uri: item.uri.clone(), position_ms, paused: asked.unwrap_or(p.status) == PlayStatus::Paused })
 }
 
 /// Is playback dry and staying dry? Verified 2026-11-02: after the VPN's tunnel was re-established, Soloist's
@@ -402,6 +434,10 @@ struct SoloistState {
     /// what our last play/pause asked for, and when: a toggle right after it goes from there, not from a state
     /// Soloist hasn't reported yet (two quick presses sent "pause" twice)
     toggled: Option<(PlayStatus, Instant)>,
+    /// when we last sent a play, skip, seek or transfer, until our track change confirms it (#205)
+    in_flight: Option<Instant>,
+    /// what the user last asked for (playing or paused) until Soloist reports it: a restart picks that up (#205)
+    asked: Option<PlayStatus>,
 }
 
 fn entity(v: &Value) -> Option<Item> {
@@ -450,6 +486,10 @@ impl SoloistState {
         let by_time = self.sent_at.is_some_and(|at| now.saturating_duration_since(at) <= OUR_CHANGE_UNTIL);
         self.expected = None;
         self.sent_at = None;
+        // our change came: what Soloist reports now is after the command
+        if by_track || by_time {
+            self.in_flight = None;
+        }
         by_track || by_time
     }
 
@@ -539,6 +579,11 @@ impl SoloistState {
         {
             self.toggled = None;
         }
+        if let Some(s) = self.asked
+            && (self.playback.status == s || (self.playback.status, s) == (PlayStatus::Buffering, PlayStatus::Playing))
+        {
+            self.asked = None;
+        }
         true
     }
 
@@ -573,6 +618,14 @@ impl SoloistState {
             Command::Play { uri: None } | Command::Next | Command::Previous | Command::TogglePlay => self.sent_at = Some(now),
             _ => {}
         }
+        if matches!(cmd, Command::Play { .. } | Command::PlayFrom { .. } | Command::TogglePlay | Command::Next | Command::Previous | Command::Seek { .. } | Command::Transfer { .. }) {
+            self.in_flight = Some(now);
+        }
+        match &cmd {
+            Command::Play { .. } | Command::PlayFrom { track_uri: Some(_), .. } => self.asked = Some(PlayStatus::Playing),
+            Command::Pause => self.asked = Some(PlayStatus::Paused),
+            _ => {}
+        }
         let c = |name: &str| json!({"type":"command","command":name});
         match cmd {
             Command::Play { uri: Some(u) } => vec![json!({"type":"command","command":"play","uri":u})],
@@ -591,7 +644,8 @@ impl SoloistState {
                 };
                 // buffering is playing too: "play" then was a no-op
                 let pause = matches!(now_status, PlayStatus::Playing | PlayStatus::Buffering);
-                self.toggled = Some((if pause { PlayStatus::Paused } else { PlayStatus::Playing }, now));
+                let s = if pause { PlayStatus::Paused } else { PlayStatus::Playing };
+                (self.toggled, self.asked) = (Some((s, now)), Some(s));
                 vec![c(if pause { "pause" } else { "play" })]
             }
             Command::Next => vec![c("skip_next")],

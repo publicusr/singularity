@@ -105,6 +105,7 @@ class Run:
 
     def start(self):
         self.daemon = subprocess.Popen([f"{shot.BIN}/singularityd", "--fake-catalogue", f"{shot.ROOT}/crates/client/tests/fixtures/home.json"], env=self.env, stderr=open(f"{self.out}/daemon.log", "w"))
+        self.daemon_up = time.time()
         time.sleep(1.5)
         self.term = shot.Term(self.env)
         self.term.pump(2.0)
@@ -258,6 +259,9 @@ try:
     staged = r.stage()
     r.term.pump(1.0)
     check("a new build is staged", staged, True)
+    # no update restart in the Daemon's first minute (#205)
+    r.term.pump(max(0.0, r.daemon_up + 61 - time.time()))
+    check("no restart in the start-up window", r.starts(), ["v1"])
     # our own next: the quiet moment the update takes
     r.command(cmd="next")
     time.sleep(1.0)

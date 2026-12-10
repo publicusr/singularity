@@ -122,7 +122,8 @@ make its socket on a Mac. A new release is needed first.
 
 - [ ] Soloist, the default on Apple Silicon (Q188, Q190): the wizard's key step, the `osx_arm64` download, pairing
   from the phone, FLAC playing, the audio Widgets moving through the process tap and its permission (Q191), the
-  stream Pane's speed; a Build update at a quiet moment; the volume kept across a restart.
+  stream Pane's speed; a Build update at a quiet moment, and a play pressed right after the Daemon starts with a
+  build staged keeps playing (#205); the volume kept across a restart.
 - [ ] Quit the Daemon while Soloist plays: Soloist is gone. Then `kill -9` the Daemon: Soloist runs on, and the next
   Daemon start stops it and starts its own.
 - [ ] Soloist after the Mac sleeps (#1).

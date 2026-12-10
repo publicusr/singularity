@@ -160,12 +160,15 @@ _Avoid_: external event, override
 **Quiet moment**:
 When the SoloistEngine may restart Soloist into a staged build: at once while paused or idle, and otherwise only
 between tracks when the Daemon's own command (Play, Next, Previous, TogglePlay) caused the change — a remote change is
-not an invitation to restart (D63).
+not an invitation to restart (D63). Never in the first 60 s after the Daemon starts, nor within 10 s of a play, skip,
+seek or transfer of ours that its own track change hasn't confirmed (#205); the build then waits for the next one.
 _Avoid_: safe restart, idle window
 
 **Handover**:
 What one Soloist run leaves for the next when the Daemon restarts it (into a new Build, or for a stuck stream): where
-playback was, so it carries on there, and when the last stuck-stream restart was.
+playback was (playing or paused as the user last asked, even if Soloist hadn't reported it yet), so it carries on
+there, and when the last stuck-stream restart was. Connect handing the same track back paused after the restart
+doesn't cancel it; another device's track does (#205).
 _Avoid_: restart state, carry-over
 
 **Jam**:
