@@ -503,7 +503,8 @@ def wheel_burst(t, out):
         t.send(f"\x1b[<65;{rx + 3};{ry + 1}M".encode() * 3, 0.1)  # one notch
     t.pump(0.4)
     t.shot(f"{out}/0-two-notches.png")
-    t.send(b"\r", 1.0)  # play the highlighted song: the first (the wheel left it there)
+    t.send(b"\r", 0.6)  # Enter on a highlight the wheel scrolled out of view only brings it back (#148)
+    t.send(b"\r", 1.0)  # then plays it: the first song (the wheel left the highlight there)
     t.shot(f"{out}/1-playing.png")
     t.send(b" ", 0.3)
     t.send(b"q", 0.5)
@@ -555,7 +556,7 @@ def touchpad(t, out):
     t.send(f"\x1b[<35;{rx + 3};{hy + 1}M".encode(), 0.3)
     step(4, "hover-sixth-row")
     mouse(t, 0, rx + 2, hy)
-    mouse(t, 0, rx + 2, hy, release=True, wait=0.3)
+    mouse(t, 0, rx + 2, hy, release=True, wait=0.05)  # (well inside the 400 ms double-click window)
     mouse(t, 0, rx + 2, hy)
     mouse(t, 0, rx + 2, hy, release=True, wait=1.0)
     step(5, "double-click-plays-it")
@@ -573,13 +574,15 @@ tree = { split = { axis = "horizontal", first = { cells = 28 }, a = { slot = "li
 
 def wheel_all(t, out):
     """The wheel over everything that holds more than fits, on a short screen (120×26 by default): Home's Shelves, the
-    library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All, Songs,
-    Artists, Podcasts and Audiobooks), a Show page, Stats, Settings, synced lyrics (held, then following again), the
+    library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All's songs
+    and Shelves, Songs, Albums, Playlists and Podcasts' episodes), a Show page, Stats, Settings, synced lyrics (held, then following again), the
     queue, Karaoke (nothing: the line being sung) and top this week; then the popups, paused (#148: the wheel scrolls
     their view and leaves the highlight): the palette, the Design picker (with more saved Designs than fit), a song's
     menu, Add to playlist, and the library and queue popups (their Panes closed, more songs queued than fit). Each
     place: a shot before and after a few notches, each notch three reports as Ghostty sends them;
-    `<n>-<place>-0.png` / `-1.png`."""
+    `<n>-<place>-0.png` / `-1.png`. At 120×26 the Songs chip, the episodes, a song's menu, Add to playlist and the
+    library popup all fit, so they print "nothing moved"; the recent searches are seeded past the Client's own 12 so
+    that they don't."""
     # where the Panes are (WHEEL_LAYOUT): the body runs from row 1 to five rows above the bottom
     top, bottom = 1, ROWS - 5
     lib, home, right = (2, 26), (30, 81), (85, COLS - 2)
@@ -1086,7 +1089,7 @@ def idle(t, out):
     """#17: the palette's preview, at 0.5 s (breaking out) and 5 s (drifting); a key wakes it and is swallowed."""
     t.send(b" ", 1.5)  # play, so the disk and the meters move
     t.apc_log.clear()
-    t.send(b"\x0b", 0.3); t.send(b"show it now", 0.3); t.send(b"\r", 0.5)
+    t.send(b"\x0b", 0.3); t.send(b"idle takeover now", 0.3); t.send(b"\r", 0.5)
     t.shot(f"{out}/0-half-second.png")
     t.pump(4.5)
     t.shot(f"{out}/1-five-seconds.png")
@@ -1138,7 +1141,7 @@ def stats(t, out):
     t.shot(f"{out}/3-opened.png")
     print("opened:", [l.strip() for l in t.screen.display if "Nova Drift" in l or "Mira Vale" in l or "Lumen Fields" in l][:1])
     t.send(b"\x1b", 1.0)  # back to Stats
-    print("back on stats:", any("Week" in l and "Month" in l for l in t.screen.display))
+    print("back on stats:", any("This week" in l and "This month" in l for l in t.screen.display))
     t.send(b"q", 0.5)
 
 
@@ -1151,7 +1154,9 @@ def swap_in(t, out, title_now, want):
     x, y = at
     for _ in range(14):
         row = t.screen.display[y]
-        if want in row[x - 2:]:
+        # (a narrow Pane cuts its title short: "starfield" shows as "sta…")
+        name = row[x:].split("─")[0].split("◂")[0].strip()
+        if want in row[x - 2:] or (name.endswith("…") and len(name) > 3 and want.startswith(name[:-1])):
             return
         sx = row.find("▸", x)
         mouse(t, 0, sx, y); mouse(t, 0, sx, y, release=True, wait=0.4)
@@ -1390,15 +1395,15 @@ def playlists(t, out):
     t.shot(f"{out}/3-created.png")
     print("opened:", any("Road trip" in l for l in t.screen.display[:6]), "| toast:", [l.strip() for l in t.screen.display if "Created" in l][:1])
     t.send(b"\x0b", 0.3)
-    t.send(b"delete this playlist", 0.3)
+    t.send(b"delete playlist", 0.3)
     t.send(b"\r", 0.4)
     t.shot(f"{out}/4-asks.png")
     print("asks:", [l.strip() for l in t.screen.display if "again within" in l][:1])
     t.send(b"\x0b", 0.3)
-    t.send(b"delete this playlist", 0.3)
+    t.send(b"delete playlist", 0.3)
     t.send(b"\r", 1.0)
     t.shot(f"{out}/5-deleted.png")
-    print("still listed:", any("Road trip" in l for l in t.screen.display))
+    print("still listed:", any("Road trip" in l for l in t.screen.display[:-5]), "| toast:", [l.strip()[-30:] for l in t.screen.display if "Deleted" in l][:1])
     t.send(b"q", 0.5)
 
 
@@ -1423,7 +1428,7 @@ def playlist_details(t, out):
     d = t.screen.display
     print("sidebar renamed:", any("Mixtape II" in l[:30] for l in d), "| title:", any("Mixtape II" in l for l in d[:4]), "| header:", any("Songs for night" in l for l in d[:8]))
     t.send(b"\x0b", 0.3)
-    t.send(b"edit this playlist", 0.3)
+    t.send(b"edit playlist", 0.3)
     t.send(b"\r", 0.4)
     t.send(b"\x15fail", 0.2)
     t.send(b"\r", 1.0)
@@ -1449,9 +1454,11 @@ def playlist_add(t, out):
     add_from_first_row()
     t.shot(f"{out}/0-picker.png")
     px, py = t.find("New playlist")
-    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker
+    lit = lambda: [l.split("›")[-1].strip()[:20] for l in t.screen.display if "› " in l and ("Mixtape" in l or "New playlist" in l)][:1]
+    before = lit()
+    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker: its view scrolls, its highlight stays (#148)
     t.shot(f"{out}/0b-wheeled.png")
-    print("wheel picks:", [l.split("›")[-1].strip()[:20] for l in t.screen.display if "› " in l and "Mixtape" in l][:1], "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
+    print("wheel leaves the highlight:", lit() == before, lit(), "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
     mouse(t, 64, px, py, wait=0.3)  # and back up
     t.send(b"mix", 0.3)
     t.shot(f"{out}/1-filtered.png")
@@ -1678,8 +1685,9 @@ tree = { split = { axis = "vertical", first = { ratio = 0.43548387 },
 def resize(t, out):
     """The owner's 2026-11-02 report: Home can't be made narrower. A full-screen-sized Cockpit edit (Home | lyrics |
     library along the bottom): drag the Home | lyrics border left, then the border above Home up; a shot after each,
-    and Home's size printed. Also the lyrics Pane dragged by its title onto Home's right edge (a size-only drop: refused,
-    and the bar should say how to resize). Run at PTY_COLS=264 PTY_ROWS=68."""
+    and Home's size printed. Also the lyrics Pane dragged by its title onto Home's right edge: a title dropped on another
+    Pane swaps the two (D87), and Arrange mode stays on (Q70), so Esc twice (Done, then the name prompt). Run at
+    PTY_COLS=264 PTY_ROWS=68."""
     t.pump(1.5)
     t.shot(f"{out}/0-start.png")
     def home_rect():
@@ -1718,15 +1726,25 @@ def resize(t, out):
     t.shot(f"{out}/2-taller.png")
     x, y, right, bottom = home_rect()
     print("home after the top border:", right - x + 1, "x", bottom - y + 1)
-    # the lyrics Pane by its title onto Home's right edge: the same arrangement, only sizes: refused
+    # the lyrics Pane by its title onto Home's right edge: dropped on Home, it swaps with it (D87)
+    home_x = x
     lx, ly = t.find("lyrics")
+    row = t.screen.display[ly]
+    lyrics_x = max(row.rfind("\u250c", 0, lx), row.rfind("\u256d", 0, lx))
     mouse(t, 0, lx + 1, ly)
     for i in range(1, 7):
         mouse(t, 32, lx + 1 - (lx - right + 3) * i // 6, ly + 6 * i // 6, wait=0.15)
     t.pump(0.4)
     mouse(t, 0, right - 2, ly + 6, release=True, wait=0.8)
     t.shot(f"{out}/3-title-drop.png")
-    print("hint shown:", bool(t.find("drag the border between two Panes")))
+    t.send(b"\x1b", 0.6)  # Done: asks for a name
+    t.send(b"\x1b", 0.6)  # kept unnamed
+    t.shot(f"{out}/4-after-arrange.png")
+    lx2, ly2 = t.find("lyrics")
+    row = t.screen.display[ly2]
+    lyrics_now = max(row.rfind("\u250c", 0, lx2), row.rfind("\u256d", 0, lx2))
+    print("title drop swapped lyrics and Home:", lyrics_now == home_x and home_rect()[0] == lyrics_x,
+          f"(lyrics' column {lyrics_x} -> {lyrics_now}, Home's {home_x} -> {home_rect()[0]})")
     # (Ghostty ignores an empty OSC 22: a reset names `text` first)
     print("pointer shapes asked for:", t.osc22)
     t.send(b"q", 0.5)
@@ -2191,8 +2209,8 @@ def widgets_large(t, out):
     about 80×32) and 140×40 (about 46×17)."""
     t.send(b" ", 0.5)  # play: the stream and the processes have something to show
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for _ in range(5):
-        t.send(b"\x1b[B", 0.3)  # past the five designs to the saved layout
+    for _ in range(6):
+        t.send(b"\x1b[B", 0.3)  # past the six built-in designs to the saved layout
     t.send(b"\r", 1.0)
     t.pump(20.0)  # a graph's worth of seconds
     t.shot(f"{out}/0-widgets.png")
@@ -2411,7 +2429,7 @@ def layouts(t, out, env):
     x, y = t.find("fft")
     mouse(t, 0, x + 1, y + 3); mouse(t, 0, x + 1, y + 3, release=True, wait=0.3)  # focus the fft Pane
     t.send(b"v", 0.6)  # fft → levels
-    lx, ly = t.find("loudne")  # the title is cut short ("loudne…") since the arrows moved into it (#43)
+    lx, ly = t.find("┌ lou")  # the title is cut short ("lou…") since the arrows moved into it (#43)
     row = t.screen.display[ly]
     sx = row.index("▸", lx)
     mouse(t, 0, sx, ly); mouse(t, 0, sx, ly, release=True, wait=0.6)  # loudness → next free one
@@ -2986,10 +3004,8 @@ def pane_menu(t, out):
     t.send(b"star", 0.4)
     t.shot(f"{out}/03-picker-typed.png")
     t.send(b"\r", 0.6)
-    # the first edit of a built-in Design asks for a name: Esc keeps it unnamed
-    t.shot(f"{out}/04-replaced-naming.png")
-    t.send(b"\x1b", 0.5)
-    t.shot(f"{out}/05-replaced.png")
+    # (no name prompt after a replace any more: an Esc here would quit the Client)
+    t.shot(f"{out}/04-replaced.png")
     print("after replacing fft:", titles())
     # 4. right-click the lyrics' body: the same menu
     lx, ly = title_at("tail -f lyrics.log")
@@ -3006,8 +3022,9 @@ def pane_menu(t, out):
         t.send(f"\x1b[<65;{px + 6};{py + 4}M".encode(), 0.03)
     t.pump(0.4)
     t.shot(f"{out}/08-picker-on-screen.png")
-    t.send(b"\x1b[A" * 3, 0.4)
-    t.shot(f"{out}/09-picker-on-screen-up.png")
+    # the wheel scrolls the picker's view, not its highlight (#148): typing picks an on-screen Widget
+    t.send(b"loudness", 0.4)
+    t.shot(f"{out}/09-picker-on-screen-typed.png")
     t.send(b"\r", 0.6)
     t.shot(f"{out}/10-swapped.png")
     print("after the swap:", titles())
@@ -3260,7 +3277,8 @@ def tiling_paths(t, out, env):
     mouse(t, 0, lx + 5, ly + 5, release=True, wait=0.6)
     t.shot(f"{out}/02-fling-dropped.png")
     print("fling: home", "in the library's Pane" if t.find("┌ home") == (lx, ly) else f"at {t.find('┌ home')}, the library's Pane is at {(lx, ly)}")
-    t.send(b"\x1b", 0.4)  # the naming prompt: keep it unnamed
+    t.send(b"\x1b", 0.4)  # the drop left Arrange mode on (Q70): Esc is Done, which asks for a name
+    t.send(b"\x1b", 0.4)  # Esc on the name prompt: keep it unnamed
     # 2. rest over the queue (lit, "swap with queue"), then a flick back to Home's old Pane let go at once: it drops
     # where the pointer comes up, not where it rested
     hx2, hy2 = t.find("┌ home")
@@ -3350,9 +3368,9 @@ def main():
         for i in range(2, 40):
             open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel-{i}.toml", "w").write(WHEEL_LAYOUT.replace('name = "Wheel"', f'name = "Wheel {i}"'))
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "wheel"\n')
-        # recent searches, more than a short Pane shows
+        # recent searches, more than a short Pane shows (the Client keeps 12 itself, which fit at 120×26)
         os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)
-        open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps([f"recent query {i}" for i in range(12)]))
+        open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps([f"recent query {i}" for i in range(30)]))
     if scenario == "search-recent":
         os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps(["mix", "orbit"]))
@@ -3654,7 +3672,7 @@ def main():
             t.send(b" ", 2.0)  # pause: bars fall and stop
             t.shot(f"{out}/1-paused.png")
             # and stay still: the meters 2 s later (the black hole turns and the rain drifts by design: not compared)
-            top = next(i for i, l in enumerate(t.screen.display) if "loudne" in l)
+            top = next(i for i, l in enumerate(t.screen.display) if "┌ lou" in l)  # (its title is cut short: "lou…")
             still = t.screen.display[top:]
             t.pump(2.0)
             print("paused loudness/fft still:", still == t.screen.display[top:])
@@ -3696,7 +3714,7 @@ def main():
                 mouse(t, 64, bx + 5, y)  # wheel up: +1 s each
             t.pump(0.6)
             t.shot(f"{out}/3-wheel.png")
-            t.send(b"\x1b[1;2D", 0.6)  # Shift+Left: -1 s
+            t.send(b"\x1b[1;2D", 0.6)  # Shift+Left: -5 s
             t.shot(f"{out}/4-shift-left.png")
         else:
             # pixel mode: aim for 1:37 of the 3:20 fake track with a sub-cell pointer
