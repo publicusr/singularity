@@ -166,7 +166,8 @@ _Avoid_: safe restart, idle window
 
 **Handover**:
 What one Soloist run leaves for the next when the Daemon restarts it (into a new Build, or for a stuck stream): where
-playback was (playing or paused as the user last asked, even if Soloist hadn't reported it yet), so it carries on
+playback was (playing or paused as the user last asked, if that's under 10 s old and Soloist hasn't reported any
+status since; D63), so it carries on
 there, and when the last stuck-stream restart was. Connect handing the same track back paused after the restart
 doesn't cancel it; another device's track does (#205).
 _Avoid_: restart state, carry-over

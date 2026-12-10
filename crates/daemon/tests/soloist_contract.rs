@@ -371,6 +371,31 @@ fn a_restart_after_a_confirmed_play_resumes_playing() {
     assert_eq!((r.track_uri.as_str(), r.position_ms, r.paused), ("spotify:track:b", 0, false), "playing, as asked");
 }
 
+/// What the user asked for outranks Soloist's report only until Soloist reports any status (D63: a phone's pause
+/// after our unreported play stands) and for 10 s at most.
+#[test]
+fn a_reported_status_or_10_s_ends_what_the_user_asked_for() {
+    let now = t0();
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: None }), now + secs(1));
+    s.step(Input::Staged, now + secs(2));
+    // our play is never reported; a phone's pause is
+    ws(&mut s, json!({"type": "playback_changed", "status": "paused"}), now + secs(3));
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(11))), Some(Stop::Update));
+    assert!(s.into_handover().resume.expect("a place to pick up").paused, "the phone's pause stands");
+
+    // nothing reported at all: after 10 s Soloist's last word counts again
+    let mut s = session(Handover::default());
+    ws(&mut s, json!({"type": "auth_state", "logged_in": true, "is_active": true}), now);
+    ws(&mut s, state("paused", "spotify:track:a", 42_000, now), now);
+    s.step(Input::Command(Command::Play { uri: None }), now + secs(1));
+    s.step(Input::Staged, now + secs(2));
+    assert_eq!(stop(&s.step(Input::Tick, now + secs(11))), Some(Stop::Update));
+    assert!(s.into_handover().resume.expect("a place to pick up").paused, "our play is 10 s old");
+}
+
 /// #205: after a restart Connect hands the same track back, paused. That's our own state restored, not someone else's
 /// track: the resume still happens. Another device putting its own track there does cancel it.
 #[test]

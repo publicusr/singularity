@@ -331,7 +331,7 @@ impl Session {
                 tracing::warn!("no audio data for {} s while playing: restarting Soloist to reconnect", DRY_STUCK.as_secs());
                 out.push(Action::Event(EngineEvent::Notice(format!("No audio from Spotify for {} s: reconnecting the player…", DRY_STUCK.as_secs()))));
                 self.handover.unstuck_at = Some(now.at);
-                self.handover.resume = resume_point(&self.st.playback, self.st.asked, false, now.ms);
+                self.handover.resume = resume_point(&self.st.playback, self.st.asked(now.at), false, now.ms);
                 out.push(Action::Stop(Stop::Restart));
             }
         }
@@ -354,7 +354,7 @@ impl Session {
 
     /// Stop Soloist so the new build takes over, remembering where playback was.
     fn restart_for_update(&mut self, track_changed: bool, now: Now, out: &mut Vec<Action>) {
-        self.handover.resume = resume_point(&self.st.playback, self.st.asked, track_changed, now.ms);
+        self.handover.resume = resume_point(&self.st.playback, self.st.asked(now.at), track_changed, now.ms);
         tracing::info!("restarting Soloist into the new build ({})", if track_changed { "between tracks" } else { "while quiet" });
         out.push(Action::Stop(Stop::Update));
     }
@@ -436,8 +436,9 @@ struct SoloistState {
     toggled: Option<(PlayStatus, Instant)>,
     /// when we last sent a play, skip, seek or transfer, until our track change confirms it (#205)
     in_flight: Option<Instant>,
-    /// what the user last asked for (playing or paused) until Soloist reports it: a restart picks that up (#205)
-    asked: Option<PlayStatus>,
+    /// what the user last asked for (playing or paused), and when, until Soloist reports any status: a restart picks
+    /// that up (#205); see [`SoloistState::asked`]
+    asked: Option<(PlayStatus, Instant)>,
 }
 
 fn entity(v: &Value) -> Option<Item> {
@@ -491,6 +492,12 @@ impl SoloistState {
             self.in_flight = None;
         }
         by_track || by_time
+    }
+
+    /// What the user asked for (playing or paused), if Soloist hasn't reported a status since and it's less than
+    /// [`IN_FLIGHT`] old (after that Soloist's last word counts again).
+    fn asked(&self, now: Instant) -> Option<PlayStatus> {
+        self.asked.filter(|(_, at)| now.saturating_duration_since(*at) < IN_FLIGHT).map(|(s, _)| s)
     }
 
     /// We asked Soloist for the queue: its answer shows the player as it was, which may not have the track that just
@@ -579,9 +586,9 @@ impl SoloistState {
         {
             self.toggled = None;
         }
-        if let Some(s) = self.asked
-            && (self.playback.status == s || (self.playback.status, s) == (PlayStatus::Buffering, PlayStatus::Playing))
-        {
+        // Soloist reported a status, ours or not: its word counts from here (D63: a phone's pause after our unreported
+        // play stands)
+        if matches!(ev["type"].as_str(), Some("playback_state" | "playback_changed")) {
             self.asked = None;
         }
         true
@@ -622,8 +629,8 @@ impl SoloistState {
             self.in_flight = Some(now);
         }
         match &cmd {
-            Command::Play { .. } | Command::PlayFrom { track_uri: Some(_), .. } => self.asked = Some(PlayStatus::Playing),
-            Command::Pause => self.asked = Some(PlayStatus::Paused),
+            Command::Play { .. } | Command::PlayFrom { track_uri: Some(_), .. } => self.asked = Some((PlayStatus::Playing, now)),
+            Command::Pause => self.asked = Some((PlayStatus::Paused, now)),
             _ => {}
         }
         let c = |name: &str| json!({"type":"command","command":name});
@@ -645,7 +652,7 @@ impl SoloistState {
                 // buffering is playing too: "play" then was a no-op
                 let pause = matches!(now_status, PlayStatus::Playing | PlayStatus::Buffering);
                 let s = if pause { PlayStatus::Paused } else { PlayStatus::Playing };
-                (self.toggled, self.asked) = (Some((s, now)), Some(s));
+                (self.toggled, self.asked) = (Some((s, now)), Some((s, now)));
                 vec![c(if pause { "pause" } else { "play" })]
             }
             Command::Next => vec![c("skip_next")],
