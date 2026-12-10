@@ -181,7 +181,9 @@ audio, and looks spectacular.
     that works starts over), and a session that ends within a minute of its login waits the same way until one lasts;
     a request may log in again ahead of that wait only as the first try after the session ended, or once the last
     try is 5 s old, and at most once per command; otherwise it fails at once. Logged out, it isn't tried. A login
-    Spotify refuses ends these tries too (#175, Q199): its error stays.
+    Spotify refuses ends these tries too (#175, Q199): its error stays. A session that is replaced, ended, logged out
+    or failed to log in is shut down with its dealer, and Connect's remote on it stops, so it lets go of its sockets
+    (#203: they used to pile up over days of network trouble until no file descriptor was left).
   - Start-up login (#168, Q184): one that can't reach Spotify (the network isn't up yet after boot) is tried again in
     the background, with or without a Client, after about 2 s, then twice as long each time up to 1 min between tries
     (a jitter takes up to a quarter off a wait), with the login read at start (the keyring isn't asked again). After

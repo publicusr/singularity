@@ -421,10 +421,23 @@ struct State<Q> {
     tried: bool,
     /// how a new session logs in: Spotify (`spotify_dial`), or what a test makes Spotify answer
     dial: Dial,
+    /// a new session's settings (a test points them at a local stand-in for the network)
+    config: SessionConfig,
     /// how the code login asks for its code: Spotify (`spotify_code`), or what a test makes Spotify answer
     ask_code: AskCode,
     /// why the last login failed, as its status said it (for a code login that fails while logged in: Q278)
     login_failed: Option<String>,
+}
+
+/// A session done with (replaced, ended, logged out, or its login failed) lets go of its sockets (#203). Dropping it
+/// isn't enough: librespot's dealer, once started, holds the session in its reconnect loop (every 10 s, for ever)
+/// until it's closed, and the session's tasks keep its access point's socket and its HTTP client's connections
+/// while anything holds it. So: marked ended (Connect drops its remote on it), and its dealer closed.
+pub(crate) fn retire(session: Session) {
+    if !session.is_invalid() {
+        session.shutdown();
+    }
+    tokio::spawn(async move { session.dealer().close().await });
 }
 
 /// Logs a new session in with these credentials.
@@ -1045,15 +1058,19 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), ask_code: spotify_code(), login_failed: None }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), config: SessionConfig::default(), ask_code: spotify_code(), login_failed: None }
     }
 
-    /// The session changes in one place, so the query port's adapter always asks through the current one.
+    /// The session changes in one place, so the query port's adapter always asks through the current one. The one
+    /// it replaces is shut down (`retire`).
     fn set_session(&mut self, s: Option<Session>) {
         // answers kept for one account (or none) aren't the next one's
         self.searches.clear();
         self.slot.send_replace(s.clone());
-        self.session = s;
+        let old = std::mem::replace(&mut self.session, s);
+        if let Some(old) = old.filter(|o| self.session.as_ref().is_none_or(|s| s.session_id() != o.session_id())) {
+            retire(old);
+        }
     }
 
     /// An event for the Daemon; if its channel is gone the event is lost, and at least the log says so (Q11).
@@ -1157,9 +1174,11 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
             self.status(CatalogueStatus::LoggedOut).await;
             return LoggedIn::NoLogin;
         };
-        let session = Session::new(SessionConfig::default(), Some(cache));
+        let session = Session::new(self.config.clone(), Some(cache));
         let began = Instant::now();
         if let Err(e) = (self.dial)(session.clone(), creds).await {
+            crate::fds::warn_if_ran_out("catalogue login", &e);
+            retire(session);
             self.login_failed = Some(format!("couldn't reach Spotify: {e}"));
             self.status(CatalogueStatus::Unavailable { message: format!("couldn't reach Spotify: {e}") }).await;
             return if spotify_refused(&e) { LoggedIn::Refused } else { LoggedIn::Failed };
@@ -2400,6 +2419,8 @@ pub fn parse_home(v: &Value) -> HomeFeed {
 
 #[cfg(test)]
 mod port_tests;
+#[cfg(test)]
+mod fd_tests;
 
 /// A test Catalogue never finds the owner's real Spotify login: no keyring, and the fallback secrets file in a
 /// scratch config dir, for the whole test binary (set once, before the first Catalogue reads them).

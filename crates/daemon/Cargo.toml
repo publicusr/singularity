@@ -64,6 +64,9 @@ fake = []
 # the protocol tests run against the fake Catalogue
 singularityd = { path = ".", features = ["fake"] }
 tempfile = "3"
+# a session's own HTTP client asked directly (the fd-leak tests, #203)
+http = "1"
+bytes = "1"
 # the probe's terminal QR code (MIT, no dependencies)
 qrcodegen = "1.8"
 
