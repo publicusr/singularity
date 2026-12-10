@@ -1325,18 +1325,59 @@ async fn a_code_login_that_fails_ends_the_looks() {
 /// and the Catalogue says `Ready` again (librespot plays on as that login, and the Hub forgets nothing on disk).
 #[tokio::test]
 async fn a_code_login_that_runs_out_while_logged_in_keeps_the_login() {
-    let (mut st, _tries, mut ev, _browse, _dir) = starting_with(true);
-    st.dial = open_spotify(st.dirs.credentials.clone()).0;
-    assert!(st.connect(saved_credentials(&st.dirs)).await, "logged in");
-    statuses_within(&mut ev, Duration::from_millis(50)).await;
-    st.ask_code = Arc::new(|| {
-        Box::pin(async { Ok(CodeAsked { url: "https://example.invalid/pair".into(), code: "ABCD".into(), token: Box::pin(async { Err(anyhow::anyhow!("the code ran out")) }) }) })
-    });
+    let (mut st, mut ev, _dir) = logged_in_with_a_code(|| Err(anyhow::anyhow!("the code ran out"))).await;
     handle(&mut st, CatCmd::Login).await;
     let seen = statuses_within(&mut ev, Duration::from_millis(100)).await;
     assert!(matches!(seen.as_slice(), [CatalogueStatus::LoginPending { .. }, CatalogueStatus::Ready { username, premium: true, .. }] if username == "someone"), "{seen:?}");
     assert!(st.session.is_some(), "the session went");
     assert_eq!(logged_in_last_time(&st.dirs).as_deref(), Some("someone"), "the logged-in mark went");
+}
+
+/// A browsing State logged in as "someone" (its statuses so far read), and a code login whose code gives `token()`.
+async fn logged_in_with_a_code(token: impl Fn() -> anyhow::Result<String> + Send + Sync + Clone + 'static) -> (State<Fixtures>, mpsc::Receiver<CatEvent>, tempfile::TempDir) {
+    let (mut st, _tries, mut ev, _browse, dir) = starting_with(true);
+    st.dial = open_spotify(st.dirs.credentials.clone()).0;
+    assert!(st.connect(saved_credentials(&st.dirs)).await, "logged in");
+    statuses_within(&mut ev, Duration::from_millis(50)).await;
+    st.ask_code = Arc::new(move || {
+        let token = token.clone();
+        Box::pin(async move { Ok(CodeAsked { url: "https://example.invalid/pair".into(), code: "ABCD".into(), token: Box::pin(async move { token() }) }) })
+    });
+    (st, ev, dir)
+}
+
+/// Q278 (re-review): the code login's new login failing while logged in says why, and then `Ready` with the login it
+/// had.
+#[tokio::test]
+async fn a_new_login_that_fails_while_logged_in_says_why_and_keeps_the_login() {
+    let (mut st, mut ev, _dir) = logged_in_with_a_code(|| Ok("a new token".into())).await;
+    st.dial = fake_spotify(usize::MAX).0;
+    handle(&mut st, CatCmd::Login).await;
+    let seen = events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+    assert!(seen.iter().any(|e| matches!(e, CatEvent::Error(m) if m.contains("network is unreachable"))), "no reason shown: {seen:?}");
+    assert!(matches!(seen.last(), Some(CatEvent::Status(CatalogueStatus::Ready { username, .. })) if username == "someone"), "{seen:?}");
+}
+
+/// Q278 (re-review): a code login can wait for minutes. If Spotify ended the session it had meanwhile, its failing
+/// doesn't claim that session is still there: "Spotify ended the session", and browsing logs in again as it does
+/// after any ended session. Never a logout.
+#[tokio::test]
+async fn a_code_login_that_fails_after_spotify_ended_the_session_says_so() {
+    let ended: Arc<Mutex<Option<Session>>> = Default::default();
+    let ends = ended.clone();
+    let (mut st, mut ev, _dir) = logged_in_with_a_code(move || {
+        // Spotify ends the session while the code is waited for
+        if let Some(s) = ends.lock().unwrap().take() {
+            s.shutdown();
+        }
+        Err(anyhow::anyhow!("the code ran out"))
+    })
+    .await;
+    *ended.lock().unwrap() = st.session.clone();
+    handle(&mut st, CatCmd::Login).await;
+    let seen = statuses_within(&mut ev, Duration::from_millis(100)).await;
+    assert!(!seen.iter().any(|s| matches!(s, CatalogueStatus::Ready { .. } | CatalogueStatus::LoggedOut)), "{seen:?}");
+    assert!(matches!(seen.last(), Some(CatalogueStatus::Unavailable { message }) if message.starts_with("Spotify ended the session")), "{seen:?}");
 }
 
 /// #182, #126: a `LookForLogin` waiting holds a search back only while it may log in (after `NoSavedLogin`); once
