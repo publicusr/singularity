@@ -90,8 +90,8 @@ impl EngineChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EngineKind {
-    /// this OS's own: Soloist on Linux (x86_64 and arm64, D73), librespot on macOS (D54) and on CPUs Spotify ships no
-    /// Soloist for
+    /// Soloist where Spotify ships it (Linux on x86_64 and arm64, D73; Apple Silicon Macs, Q190), librespot elsewhere
+    /// (an Intel Mac, other CPUs)
     #[default]
     Auto,
     Soloist,
@@ -103,13 +103,13 @@ pub enum EngineKind {
 impl EngineKind {
     /// What `Auto` means here.
     pub fn resolved(self) -> EngineKind {
-        self.resolved_on(host::MACOS, host::Host::this().soloist_cpu())
+        self.resolved_on(host::Host::this().soloist_cpu())
     }
 
-    /// What `Auto` means on macOS or not, on a CPU Spotify ships Soloist for or not.
-    pub fn resolved_on(self, macos: bool, soloist_cpu: bool) -> EngineKind {
+    /// What `Auto` means where Spotify ships Soloist (Linux on x86_64 and arm64, Apple Silicon Macs: Q190) or not.
+    pub fn resolved_on(self, soloist_cpu: bool) -> EngineKind {
         match self {
-            EngineKind::Auto if macos || !soloist_cpu => EngineKind::Librespot,
+            EngineKind::Auto if !soloist_cpu => EngineKind::Librespot,
             EngineKind::Auto => EngineKind::Soloist,
             k => k,
         }
@@ -223,15 +223,15 @@ enabled = true
 minutes = 3
 
 [engine]
-# what plays the music: "auto" (Soloist on Linux, librespot on macOS), "soloist" (lossless; on macOS it runs in a
-# small Linux VM, ~300 MB), "spotify-app" (the official Spotify app, started hidden and driven over Connect) or
+# what plays the music: "auto" (Soloist; librespot on an Intel Mac, which Soloist isn't made for), "soloist"
+# (lossless, Spotify's own headless player), "spotify-app" (the official Spotify app, started hidden and driven over Connect) or
 # "librespot" (built in: the lightest, but at most 320 kbps, never lossless); restart the Daemon after changing it
 kind = "auto"
 # the player's name in device pickers; empty: the default (the app: this computer's name; librespot: "Singularity on
 # <computer>"; Soloist: "Singularity" on Linux, "Singularity on <computer> (lossless)" on macOS)
 device = ""
 # disk space for Soloist's cache of played songs, in GB; 0 = no limit. Replays come from it instead of the network (a
-# lossless song is ~20–40 MB). Applies when Soloist next starts; Soloist's VM on macOS keeps its own 200 MB.
+# lossless song is ~20–40 MB). Applies when Soloist next starts.
 cache_gb = 5
 
 [lyrics]
@@ -468,8 +468,8 @@ pub fn load_config(path: &Path) -> Read<Config> {
 
 /// Read a file the same way (`keys.toml` too).
 pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, name: &str, default: &str, migrations: &[Migration], target: i64) -> Read<T> {
-    if !path.exists() {
-        let _ = write_atomic(path, default);
+    if !appears(path) {
+        let _ = write_new(path, default);
     }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -480,6 +480,34 @@ pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, nam
         let _ = write_atomic(path, m);
     }
     r
+}
+
+/// How many times, and how far apart, a missing file is looked for before the defaults are written (200 ms in all).
+const APPEAR_LOOKS: u32 = 5;
+const APPEAR_STEP: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Whether `path` is there, or turns up within a moment: an editor that saves by removing the file and writing it anew
+/// leaves a gap, and the defaults must never land in it (#147).
+fn appears(path: &Path) -> bool {
+    for _ in 0..APPEAR_LOOKS {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(APPEAR_STEP);
+    }
+    path.exists()
+}
+
+/// Write `text` to `path` as `write_atomic` does, but only if there's still no file there (a save that came in the
+/// meantime is kept).
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = write_tmp(path, text)?;
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => std::fs::remove_file(&tmp),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::remove_file(&tmp),
+        // (a file system without hard links: a plain rename, as before)
+        Err(_) => std::fs::rename(&tmp, path),
+    }
 }
 
 /// Write via a temporary file and a rename, so readers never see half a file.
@@ -862,7 +890,8 @@ minutes = 3
         let theirs = parse::<Config>("config.toml", "schema = 2\n[engine]\nkind = \"soloist\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(theirs.value.engine.kind, EngineKind::Soloist);
         assert!(theirs.migrated.unwrap().starts_with("schema = 7\n[engine]\nkind = \"soloist\"\n# disk space"));
-        assert_eq!(EngineKind::Auto.resolved(), if cfg!(target_os = "macos") { EngineKind::Librespot } else { EngineKind::Soloist });
+        let here = if host::Host::this().soloist_cpu() { EngineKind::Soloist } else { EngineKind::Librespot };
+        assert_eq!(EngineKind::Auto.resolved(), here);
     }
 
     #[test]
@@ -1057,6 +1086,30 @@ minutes = 3
         write_atomic(&p, &DEFAULT_CONFIG.replace("unfocused_fps = 30", "unfocused_fps = 20")).unwrap();
         assert!(w.changed() && !w.changed());
         assert_eq!(load_config(&p).value.visuals.unfocused_fps, 20);
+    }
+
+    /// #147: an editor that saves by removing the file and writing it anew leaves a moment with no file; a read then
+    /// must not put the defaults over the user's save.
+    #[test]
+    fn a_file_missing_for_a_moment_is_waited_for_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let mine = DEFAULT_CONFIG.replace("unfocused_fps = 30", "unfocused_fps = 20");
+        let saver = {
+            let (p, mine) = (p.clone(), mine.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                write_atomic(&p, &mine).unwrap();
+            })
+        };
+        let r = load_config(&p);
+        saver.join().unwrap();
+        assert_eq!(r.value.visuals.unfocused_fps, 20, "the save was read");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), mine, "and kept");
+        // a save that lands after the wait, just before the defaults are put in place, is kept too
+        write_new(&p, DEFAULT_CONFIG).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), mine);
+        assert!(!p.with_extension("toml.tmp").exists(), "no temporary file left");
     }
 
     #[test]

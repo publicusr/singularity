@@ -18,12 +18,15 @@ use ratatui::layout::Rect;
 
 /// The Required Widgets: moved, never closed or replaced away (D87: only Home, the main Pane where every page opens).
 /// The built-in Designs also have the library, the queue and lyrics (D43), but an edit forks one into a Design of your
-/// own, which may let them go: without a Pane, the library and the queue open as popups from the palette.
-pub const REQUIRED: [Widget; 1] = [Widget::Home];
+/// own, which may let them go: without a Pane, the library and the queue open as popups from the palette. Which they
+/// are is the Widget catalogue's fact.
+pub fn required_widgets() -> impl Iterator<Item = Widget> {
+    Widget::ALL.iter().copied().filter(|w| crate::widget_catalogue::facts(*w).required)
+}
 
 /// Whether `w` is a Required Widget.
 pub fn required(w: Option<Widget>) -> bool {
-    w.is_some_and(|w| REQUIRED.contains(&w))
+    w.is_some_and(|w| crate::widget_catalogue::facts(w).required)
 }
 
 /// The floor plan, its contents and the Tray.
@@ -43,9 +46,6 @@ pub enum Refused {
     SamePane,
     /// two empty Panes: nothing would move
     NothingToMove,
-    /// filling a Pane that holds this Widget already
-    #[cfg_attr(not(test), allow(dead_code))]
-    NotEmpty(Widget),
     /// a Widget already on screen (each is there at most once)
     OnScreen(Widget),
     /// a Required Widget (it can be moved, never removed)
@@ -69,7 +69,6 @@ impl Refused {
             Refused::NoPane => "That Pane is gone".into(),
             Refused::SamePane => "That's where it is".into(),
             Refused::NothingToMove => "Both Panes are empty".into(),
-            Refused::NotEmpty(w) => format!("{} is there already", name(w)),
             Refused::OnScreen(w) => format!("{} is on screen already", name(w)),
             Refused::Required(w) => format!("{} can be moved, but never removed", name(w)),
             Refused::LastPane => "It's the only Pane".into(),
@@ -132,7 +131,7 @@ impl Arrangement {
             }
         }
         // a Required Widget the file left out altogether waits in the Tray (Done waits for it, and Home is never lost)
-        for r in REQUIRED {
+        for r in required_widgets() {
             if !plan.has(r) && !kept.contains(&r) {
                 kept.push(r);
             }
@@ -147,11 +146,10 @@ impl Arrangement {
 
     /// The first Required Widget without a Pane (waiting in the Tray), if any: Done waits for it.
     pub fn unplaced(&self) -> Option<Widget> {
-        REQUIRED.into_iter().find(|w| !self.plan.has(*w))
+        required_widgets().find(|w| !self.plan.has(*w))
     }
 
     /// The floor plan, as saved.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn plan(&self) -> &Node {
         &self.plan
     }
@@ -178,16 +176,6 @@ impl Arrangement {
         plan.put(a, pb.widget);
         plan.put(b, pa.widget);
         Ok(Arrangement { plan, tray: self.tray.clone() })
-    }
-
-    /// Widget `w` (not on screen; from the Tray, if it waits there) into empty Pane `pane`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn fill(&self, pane: PaneId, w: Widget) -> Result<Arrangement, Refused> {
-        match self.plan.get(pane) {
-            None => Err(Refused::NoPane),
-            Some(p) if p.widget.is_some() => Err(Refused::NotEmpty(p.widget.unwrap_or(w))),
-            Some(_) => self.put_new(pane, w),
-        }
     }
 
     /// Pane `pane` shows Widget `w` (not on screen; from the Tray, if it waits there) instead of what it showed, which
@@ -285,9 +273,11 @@ impl Arrangement {
     /// so a fast drag past the limit stops at the limit, not short of it (#21). Never refused: at worst the line stays.
     pub fn move_line(&self, d: &Divider, pos: u16, area: Rect) -> Arrangement {
         let ok = |a: &Arrangement| a.fits(area);
+        let before = self.plan.compute(area);
         let to = |p: u16| {
             let mut plan = self.plan.clone();
             plan.drag(d, p);
+            plan.hold_lines(&before, d, None, area);
             Arrangement { plan, tray: self.tray.clone() }
         };
         let t = to(pos);
@@ -361,8 +351,8 @@ impl Arrangement {
     }
 }
 
-/// The floor plan alone, without what's in it: what a contents edit must leave exactly as it was.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The floor plan alone, without what's in it: what a contents edit must leave exactly as it was (tests).
+#[cfg(test)]
 pub fn outline(n: &Node) -> Node {
     match n {
         Node::Pane(p) => Node::Pane(crate::layout::Pane { id: p.id, widget: None }),

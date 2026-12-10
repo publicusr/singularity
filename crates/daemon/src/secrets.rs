@@ -53,19 +53,32 @@ pub fn get(account: &str) -> Option<String> {
 
 /// Store a secret in the keyring, or (if there is none) in an owner-only file.
 pub fn set(account: &str, value: &str) -> std::io::Result<Stored> {
-    if keyring() && store::store(account, value) && in_keyring(account).as_deref() == Some(value) {
-        let _ = std::fs::remove_file(fallback_dir().join(account));
+    let stored = || keyring() && store::store(account, value) && in_keyring(account).as_deref() == Some(value);
+    store_in(stored, &fallback_dir().join(account), value, || forget_keyring(account))
+}
+
+/// [`set`], given whether the keyring took it and how to take the keyring's copy away: a value that goes to the file
+/// takes an older keyring copy with it, or `get` (keyring first) would keep answering with that one (#147).
+fn store_in(stored: impl FnOnce() -> bool, file: &std::path::Path, value: &str, forget: impl FnOnce()) -> std::io::Result<Stored> {
+    if stored() {
+        let _ = std::fs::remove_file(file);
         return Ok(Stored::Keyring);
     }
-    write_private(&fallback_dir().join(account), value)?;
-    Ok(Stored::File(fallback_dir().join(account)))
+    write_private(file, value)?;
+    forget();
+    Ok(Stored::File(file.to_path_buf()))
+}
+
+/// Take a secret out of the keyring (nothing if the keyring isn't in use).
+fn forget_keyring(account: &str) {
+    if keyring() && let Some(mut c) = store::remove(account) {
+        let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
 }
 
 /// Remove a secret everywhere.
 pub fn clear(account: &str) {
-    if keyring() && let Some(mut c) = store::remove(account) {
-        let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
+    forget_keyring(account);
     let _ = std::fs::remove_file(fallback_dir().join(account));
 }
 
@@ -159,6 +172,26 @@ mod tests {
         write_private(&p, "x").unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    /// #147: a secret that couldn't go into the keyring goes to the file, and the keyring's older copy goes, since `get`
+    /// reads the keyring first and would keep answering with it.
+    #[test]
+    fn a_secret_that_falls_back_to_the_file_takes_the_keyring_copy_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s/spotify");
+        let mut forgot = 0;
+        assert_eq!(store_in(|| false, &p, "new", || forgot += 1).unwrap(), Stored::File(p.clone()));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(forgot, 1, "the keyring's old copy is taken away");
+        // into the keyring: the file goes, the keyring keeps it
+        assert_eq!(store_in(|| true, &p, "newer", || forgot += 1).unwrap(), Stored::Keyring);
+        assert!(!p.exists());
+        assert_eq!(forgot, 1);
+        // the file can't be written either: the keyring's copy stays (it's all there is)
+        std::fs::write(dir.path().join("blocked"), "").unwrap();
+        assert!(store_in(|| false, &dir.path().join("blocked/spotify"), "x", || forgot += 1).is_err());
+        assert_eq!(forgot, 1);
     }
 
     /// S9: an existing loose file (an older build's, a copied backup) is tightened, not left readable.

@@ -11,6 +11,9 @@ use super::*;
 /// How long a Connect command waits for a login under way.
 const LOGIN_WAIT: Duration = Duration::from_secs(30);
 
+/// How a remote starts on a session: Spotify's dealer (`ConnectRemote::start`), or what a test makes it answer.
+pub(super) type StartRemote = std::sync::Arc<dyn Fn(Session) -> futures_util::future::BoxFuture<'static, anyhow::Result<(ConnectRemote, librespot_protocol::connect::Cluster, crate::connect::ClusterStream, crate::connect::ConnectionIds)>> + Send + Sync>;
+
 pub(super) struct Connect {
     engine: Identity,
     slot: SessionSlot,
@@ -20,17 +23,31 @@ pub(super) struct Connect {
     /// browsing, which owns the login: told when the session ended so it logs in again
     browse: mpsc::WeakUnboundedSender<CatCmd>,
     remote: Option<ConnectRemote>,
+    /// the task that follows `remote`'s pushes. It holds the session, and the dealer that feeds it belongs to that
+    /// session, so it never ends on its own: it stops with the remote (#203: every replaced session kept its sockets)
+    follows: Option<Stops>,
     /// the session `remote` was started on: a new login needs a new remote (its dealer belongs to the old one)
     on: Option<Session>,
     /// the latest Connect cluster, kept fresh by the dealer
     cluster: std::sync::Arc<std::sync::Mutex<Option<librespot_protocol::connect::Cluster>>>,
     /// told whenever a new cluster arrives (the Spotify app as Engine waits on it for its device)
     cluster_changed: std::sync::Arc<tokio::sync::Notify>,
+    /// how a remote starts
+    pub(super) start: StartRemote,
+}
+
+/// A task stopped when this is dropped (a Connect that panicked or ended takes its remote's task with it).
+pub(super) struct Stops(pub(super) tokio::task::JoinHandle<()>);
+
+impl Drop for Stops {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Connect {
     pub(super) fn new(engine: Identity, slot: SessionSlot, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, ev: mpsc::Sender<CatEvent>, browse: mpsc::WeakUnboundedSender<CatCmd>) -> Connect {
-        Connect { engine, slot, logging_in, ev, browse, remote: None, on: None, cluster: Default::default(), cluster_changed: Default::default() }
+        Connect { engine, slot, logging_in, ev, browse, remote: None, follows: None, on: None, cluster: Default::default(), cluster_changed: Default::default(), start: std::sync::Arc::new(|s| Box::pin(ConnectRemote::start(s))) }
     }
 
     /// Run Connect's commands one after another until browsing hangs up.
@@ -102,8 +119,11 @@ impl Connect {
         }
     }
 
+    /// No remote any more, nor the task that follows it; the session itself the Catalogue shuts down when it's
+    /// replaced (`retire`).
     fn drop_remote(&mut self) {
         self.remote = None;
+        self.follows = None;
         self.on = None;
     }
 
@@ -111,7 +131,7 @@ impl Connect {
     async fn remote(&mut self) -> anyhow::Result<(Session, &mut ConnectRemote)> {
         let session = self.session().await?;
         if self.remote.is_none() {
-            let (remote, cluster, mut updates, mut ids) = ConnectRemote::start(session.clone()).await?;
+            let (remote, cluster, mut updates, mut ids) = (self.start)(session.clone()).await?;
             self.remote = Some(remote);
             *self.cluster.lock().expect("cluster lock") = Some(cluster.clone());
             emit_cluster(&self.ev, &cluster, &self.engine).await;
@@ -121,7 +141,7 @@ impl Connect {
             let session = session.clone();
             // every change to the account's Jam (D64): read it again, the update itself is loose JSON
             let mut jam_updates = session.dealer().listen_for(crate::jam::UPDATE_TOPIC, |_| -> Result<(), librespot_core::Error> { Ok(()) })?;
-            tokio::spawn(async move {
+            self.follows = Some(Stops(tokio::spawn(async move {
                 loop {
                     let c = tokio::select! {
                         u = jam_updates.next() => match u {
@@ -164,7 +184,7 @@ impl Connect {
                     emit_cluster(&ev, &c, &engine).await;
                     changed.notify_waiters();
                 }
-            });
+            })));
         }
         self.on = Some(session.clone());
         Ok((session, self.remote.as_mut().expect("just started")))
@@ -190,6 +210,7 @@ impl Connect {
 
     async fn devices(&mut self) {
         if let Err(e) = self.remote().await {
+            crate::fds::warn_if_ran_out("Connect devices", e.as_ref());
             tracing::debug!("Connect devices: {e}");
             return;
         }

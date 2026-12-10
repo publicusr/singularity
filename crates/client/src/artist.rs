@@ -18,11 +18,15 @@ pub struct ArtistView {
     pub feed: HomeFeed,
     pub shelves: HomeView,
     pub top_sel: usize,
+    /// the wheel or the pointer moved the popular tracks' highlight last, after the Shelves': Enter plays it (D93)
+    pub top_lit: bool,
+    /// the first popular track shown
+    pub top_first: usize,
 }
 
 impl ArtistView {
     pub fn new(uri: &str, name: &str) -> ArtistView {
-        ArtistView { uri: uri.into(), name: name.into(), page: None, feed: HomeFeed::default(), shelves: HomeView::default(), top_sel: 0 }
+        ArtistView { uri: uri.into(), name: name.into(), page: None, feed: HomeFeed::default(), shelves: HomeView::default(), top_sel: 0, top_lit: false, top_first: 0 }
     }
 
     pub fn set_page(&mut self, p: ArtistPage) {
@@ -31,6 +35,12 @@ impl ArtistView {
         self.shelves.refeed(&self.feed, &feed);
         self.feed = feed;
         self.page = Some(p);
+    }
+
+    /// The popular tracks' highlight can't go `step`'s way: it is on the last one (or the first, going up).
+    pub fn top_stop(&self, step: i32) -> bool {
+        let n = self.page.as_ref().map_or(0, |p| p.top_tracks.len());
+        if step > 0 { self.top_sel + 1 >= n } else { self.top_sel == 0 }
     }
 }
 
@@ -81,8 +91,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         y += 1;
         let focused = app.is_focused(crate::layout::Widget::Home);
         let playing = app.playback.item.as_ref().map(|i| i.uri.clone());
-        // the rows that fit, a window that follows the highlight (wheel, clicks)
-        let skip = crate::scroll::window(v.top_sel, n, page.top_tracks.len());
+        // the rows that fit, a window that follows the highlight (keys, the wheel, clicks)
+        let skip = crate::scroll::reveal(v.top_sel, v.top_first, n, page.top_tracks.len());
+        v.top_first = skip;
         app.want_saved(page.top_tracks.iter().skip(skip).take(n).map(|t| t.uri.as_str()), n);
         for (i, t) in page.top_tracks.iter().enumerate().skip(skip).take(n) {
             let selected = focused && i == v.top_sel;

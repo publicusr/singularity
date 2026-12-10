@@ -10,9 +10,7 @@
 //! - output: Soloist's verbose log is piped through the Daemon, which reads the stream format and build lifetime
 //!   from it and writes it on to `soloist.log` (the previous one is kept as `soloist.log.1`, never truncated)
 //! - Soloist's own state (pairing, cache) lives under `$XDG_DATA_HOME/singularity/soloist-state`
-//! - On macOS (D55) the same supervision runs Soloist inside the Soloist VM: only the Soloist runner differs
-//!   (`runner/vm.rs`): the build is kept current in the guest, Soloist is started in a session there, its WebSocket and
-//!   audio come through forwarded ports, and pairing is announced on the LAN while it waits for it
+//! - On an Apple Silicon Mac the same: Spotify's Mac build, as a local process (Q188)
 
 pub mod runner;
 mod session;
@@ -21,7 +19,6 @@ pub use runner::running_soloist;
 pub use session::{Action, Handover, Input, Now, Session, Stop};
 
 use crate::engine::{Engine, EngineEvent};
-use runner::vm::InVm;
 use runner::{Announcement, Launched, Local, Runner};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::Value;
@@ -58,17 +55,8 @@ impl SoloistEngine<Local> {
     }
 }
 
-impl SoloistEngine<InVm<crate::soloist_vm::Mac>> {
-    /// Soloist in the Soloist VM, as `device_name` on Connect (the Engine assembly names it); its audio also goes to
-    /// `feed`.
-    pub fn in_vm(device_name: String, feed: Arc<crate::tap::Feed>) -> SoloistEngine<InVm<crate::soloist_vm::Mac>> {
-        let data = SoloistEngine::from_env().data_dir().to_path_buf();
-        SoloistEngine { device_name, runner: InVm::new(crate::soloist_vm::Mac::new(&data, feed), data) }
-    }
-}
-
 impl<R: Runner> SoloistEngine<R> {
-    /// Soloist run by `runner`, as `device_name` on Connect (the tests' fake VM).
+    /// Soloist run by `runner`, as `device_name` on Connect (the tests' stand-in runners).
     pub fn with_runner(device_name: String, runner: R) -> SoloistEngine<R> {
         SoloistEngine { device_name, runner }
     }
@@ -253,10 +241,6 @@ impl<R: Runner> Engine for SoloistEngine<R> {
         Some(Box::new(self.clone()))
     }
 
-    fn soloist_in_vm(&self) -> bool {
-        self.runner.in_vm()
-    }
-
     fn spawn(self: Box<Self>) -> (mpsc::Sender<Command>, mpsc::Receiver<EngineEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ev_tx, ev_rx) = mpsc::channel(256);
@@ -302,15 +286,18 @@ struct Updates {
     days: watch::Sender<Option<u32>>,
     /// what the last run left for the next (where playback was, the last restart for a stuck stream)
     handover: Handover,
+    /// when the Soloist Engine started (no update restart in the start-up window after it)
+    started: tokio::time::Instant,
 }
 
 /// Keep Soloist running: start, connect, pump; on exit wait (with backoff) and start again.
 async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiver<Command>, ev_tx: mpsc::Sender<EngineEvent>) {
     let mut backoff = Duration::from_secs(2);
     let runner = &engine.runner;
-    let mut upd = Updates { staged: Arc::new(Notify::new()), days: watch::channel(None).0, handover: Handover::default() };
+    let mut upd = Updates { staged: Arc::new(Notify::new()), days: watch::channel(None).0, handover: Handover::default(), started: tokio::time::Instant::now() };
     let mut updater = None;
-    // progress while Soloist is made ready (the VM's first setup), for the status bar
+    // progress while Soloist is made ready, for the status bar (only the Soloist VM's setup reported any; none since
+    // Q189)
     let say = {
         let tx = ev_tx.clone();
         move |m: String| {
@@ -327,7 +314,7 @@ async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiv
             continue;
         };
         status(&ev_tx, EngineStatus::Starting).await;
-        // Soloist isn't running: the best moment to put a staged build in place (and bring the VM up, on macOS)
+        // Soloist isn't running: the best moment to put a staged build in place
         if let Err(e) = runner.prepare(&say).await {
             status(&ev_tx, EngineStatus::Failed { message: e.to_string() }).await;
             runner.down().await;
@@ -359,7 +346,7 @@ async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiv
             }
             Ok(Exit::Expired) => {
                 backoff = Duration::from_secs(2);
-                // the VM's guest replaces the build on its own: straight back up
+                // a runner that replaces the build on its own (the Soloist VM's did, until Q189): straight back up
                 if !runner.expired() {
                     continue;
                 }
@@ -378,7 +365,7 @@ async fn supervise<R: Runner>(engine: SoloistEngine<R>, mut cmd_rx: mpsc::Receiv
             }
             Err(e) => status(&ev_tx, EngineStatus::Failed { message: e.to_string() }).await,
         }
-        // what Soloist runs in may be what went away (the VM): the next round brings it up again
+        // what Soloist runs in may be what went away: the next round brings it up again
         if !runner.alive().await {
             runner.down().await;
         }
@@ -463,7 +450,7 @@ struct Started {
     /// what its log says
     news: mpsc::Receiver<LogNews>,
     version: String,
-    /// (the VM's Soloist session: closing its stdin stops Soloist, so it's held for the run)
+    /// (held for the run: see `Launched::hold`)
     _hold: Option<tokio::process::ChildStdin>,
 }
 
@@ -472,7 +459,8 @@ async fn start<R: Runner>(engine: &SoloistEngine<R>, key: &str) -> anyhow::Resul
     let runner = &engine.runner;
     let state = engine.state_dir();
     // another Daemon's Soloist owns these files: touch nothing (its port file, its log)
-    runner.check_free()?;
+    let free = runner.clone();
+    tokio::task::spawn_blocking(move || free.check_free()).await??;
     private_state_dirs(&state)?;
     let mut log = open_log(&state)?;
     let Launched { mut child, hold } = runner.launch(key, &engine.device_name, engine.saved_volume()).await?;
@@ -512,7 +500,7 @@ async fn start<R: Runner>(engine: &SoloistEngine<R>, key: &str) -> anyhow::Resul
 /// through a [`Session`]. What the run leaves for the next one goes back into `upd`.
 async fn run_once<R: Runner>(engine: &SoloistEngine<R>, key: &str, cmd_rx: &mut mpsc::Receiver<Command>, ev_tx: &mpsc::Sender<EngineEvent>, upd: &mut Updates) -> anyhow::Result<Exit> {
     let mut run = start(engine, key).await?;
-    let mut s = Session::new(engine.device_name.clone(), run.version.clone(), engine.saved_volume(), std::mem::take(&mut upd.handover));
+    let mut s = Session::new(engine.device_name.clone(), run.version.clone(), engine.saved_volume(), std::mem::take(&mut upd.handover), upd.started);
     let exit = pump(engine, &mut run, &mut s, cmd_rx, ev_tx, upd).await;
     upd.handover = s.into_handover();
     exit
@@ -610,8 +598,8 @@ async fn pump<R: Runner>(engine: &SoloistEngine<R>, run: &mut Started, s: &mut S
     let Some(addr) = addr else { anyhow::bail!("Soloist never opened its WebSocket") };
     let (ws, _) = tokio_tungstenite::connect_async(addr).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
-    // Soloist's pairing endpoint announced on the LAN while it waits for a phone (the VM's: a local Soloist announces
-    // itself)
+    // Soloist's pairing endpoint announced on the LAN while it waits for a phone, if the runner must (a local Soloist
+    // announces itself; only the Soloist VM's needed it, until Q189)
     let mut announced: Option<Announcement> = None;
 
     loop {

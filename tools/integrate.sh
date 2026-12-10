@@ -12,11 +12,21 @@ tmp=$(realpath "${TMPDIR:-/tmp}")
 wt="$tmp/integrate-$into-$(printf %s "$branch" | tr / -)"
 
 git -C "$repo" fetch -q origin "$into" "$branch"
+# Only the owner's no-reply identity and GitHub's own may author or commit here: a machine's default identity carries
+# its host name into public history (2026-12-10, Q270).
+allowed='153654164+publicusr@users.noreply.github.com
+noreply@github.com'
+strangers=$(git -C "$repo" log --format='%ae%n%ce' "origin/$into..origin/$branch" | sort -u | grep -v -x -F "$allowed" || true)
+if [ -n "$strangers" ]; then
+    echo "integrate: $branch has commits by an identity outside the allowlist; fix them before merging:" >&2
+    git -C "$repo" log --format='  %h %an <%ae> / %cn <%ce>' "origin/$into..origin/$branch" | grep -F "$strangers" >&2 || true
+    exit 1
+fi
 if [ -e "$wt" ]; then echo "integrate: $wt exists; remove it (git worktree remove --force $wt) or finish there" >&2; exit 1; fi
 git -C "$repo" worktree add -q --detach "$wt" "origin/$into"
 cd "$wt"
 
-title=$(gh pr list --head "$branch" --base "$into" --state all --json number,title -q '.[0] | "#\(.number): \(.title)"' 2>/dev/null || true)
+title=$(gh pr list --head "$branch" --base "$into" --state all --json number,title -q '.[0] // empty | "#\(.number): \(.title)"' 2>/dev/null || true)
 msg="Merge ${title:-$branch}"
 if ! git merge --no-ff --no-verify -q -m "$msg" "origin/$branch"; then
     echo "integrate: conflict merging $branch into $into; files:" >&2

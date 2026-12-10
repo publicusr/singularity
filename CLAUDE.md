@@ -31,13 +31,20 @@
 - Every popup is a `Popup` variant holding its data and a `Modal` variant (`crates/client/src/app.rs`); one is open
   at a time (`App::popup`). `App::layers` is the one order of what's on top (popup, wizard, login code, Arrange mode,
   D83, D87): keys, the mouse, the wheel and drawing follow it. The compiler asks for its arms in `App::modal_scroll` (what
-  the wheel does in it) and `ui`'s `layer_rect`/`draw_layer`, and the popup tests open it. Lists scroll with
-  `scroll::moved`/`scroll::window`, tall text with a `scroll::TextScroll`.
+  the wheel does in it) and `ui`'s `layer_rect`/`draw_layer`, and the popup tests open it. As over a Pane, the wheel
+  moves a list's highlight a row a step as ↑ and ↓ do (D93, Q279), through the list's own move: `scroll::moved`,
+  `Sidebar::move_sel`, `QueueView::move_sel`, `App::adding_move`, `App::picker_select` (its previews); the view
+  follows it (`scroll::window`); tall text scrolls with a `scroll::TextScroll`.
 - The same for everything else the wheel can be over: every Widget is a `pane::Widget` variant
   (`crates/client/src/pane.rs`) and every main-Pane page an `app::Page`; the compiler asks for their arms in
   `App::pane_wheel`/`App::page_wheel` and in the wheel test's cases (`wheel/tests.rs`), which wheels each one, holding
-  more than fits in a short Pane, notch by notch. Anything that can hold more than fits scrolls (a list's window follows
-  its highlight; a view that follows the song is a `scroll::Follow`); pty `wheel-all` shows them all.
+  more than fits in a short Pane, notch by notch, and checks that a list's highlight moved a row a notch and shows.
+  Anything that can hold more than fits scrolls: over a Pane the wheel moves a list's highlight as keys do and the
+  view follows it (D93, Q279, which reverses D86's "the wheel scrolls the view"; the pointer over a row of a focused
+  list highlights it, D86); Shelves scroll by lines, and a lit Card the view leaves goes to the nearest one on show
+  (`HomeView::keep_in_view`), so keys never act on a row that can't be seen; text scrolls its view; a view that follows the song is a `scroll::Follow`; pty `wheel-all`
+  shows them all. Wheel reports become steps in `term::WheelSteps` (a notch's burst is one step, a touchpad's report
+  one each; pty `touchpad`).
 - Verify user-visible changes in a pseudo-terminal (pyte + PIL screenshots) before closing a ticket.
 - Only kill processes you started; test sockets go in `$XDG_RUNTIME_DIR/sgl-*`, on macOS
   `/tmp/sgl-<uid>/` (Unix socket paths must be short).

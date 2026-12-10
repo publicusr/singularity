@@ -76,6 +76,14 @@ impl Chord {
                 KeyCode::Char(if mods.contains(KeyModifiers::SHIFT) { c.to_ascii_uppercase() } else { c })
             }
         };
+        // a character key keeps Shift only as its capital: with Ctrl, or on a key with none (Space, 1), it would be
+        // read as the key without Shift (Ctrl+Shift+z as Ctrl+z), a different key: not one that can be bound (#147)
+        if let KeyCode::Char(c) = code
+            && mods.contains(KeyModifiers::SHIFT)
+            && (mods.contains(KeyModifiers::CONTROL) || !c.is_ascii_uppercase())
+        {
+            return None;
+        }
         Some(Chord::of(KeyEvent::new(code, mods)))
     }
 
@@ -122,6 +130,10 @@ fn prefix(mods: KeyModifiers) -> String {
     }
     s
 }
+
+/// The delete key's name in hints, as the keyboard labels it: "Del" on a PC's, "⌫" on a Mac's, which sends
+/// Backspace (owner Q132, Q160; the one OS-specific word in the Client, docs/PLATFORMS.md).
+pub const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
 
 /// The standard keymap: what each action starts with (the first key is the one shown).
 const STANDARD: &[(Action, &[&str])] = &[
@@ -345,5 +357,30 @@ mod tests {
         assert_eq!(m.label(Action::Next), "n", "an unreadable key is reported and the old one stays");
         let bad = Keymap::from_keys(&Keys { preset: "emacs".into(), ..Default::default() });
         assert!(bad.problems[0].contains("emacs") && bad.label(Action::Like) == "l");
+    }
+
+    /// #147: the keymap reads Ctrl+Shift+letter as Ctrl+letter, so a binding to it is reported, not quietly bound to
+    /// the key without Shift.
+    #[test]
+    fn ctrl_shift_letter_is_reported_not_bound_as_ctrl_letter() {
+        let mut k = Keys::default();
+        k.bindings.insert("shuffle".into(), OneOrMany::One("Ctrl+Shift+Z".into()));
+        let m = Keymap::from_keys(&k);
+        assert_eq!(m.problems, vec!["keys.toml: can't read the key \"Ctrl+Shift+Z\" (for shuffle)".to_string()]);
+        assert_eq!(m.label(Action::Shuffle), "s", "shuffle keeps its key");
+        assert_eq!(m.action(ev(KeyCode::Char('z'), KeyModifiers::CONTROL)), Some(Action::UndoLayout), "Ctrl+Z still undoes");
+        // Shift with Alt, or Ctrl with a key that isn't a character, still reads
+        assert!(Chord::parse("Alt+Shift+l").is_some() && Chord::parse("Ctrl+Shift+Right").is_some());
+    }
+
+    /// #147: the same for every character key that would lose its Shift: a named one (Space) and one with no capital.
+    #[test]
+    fn a_shift_the_key_would_lose_is_reported() {
+        for s in ["Ctrl+Shift+Space", "Shift+Space", "Alt+Shift+Space", "Shift+1", "Ctrl+Shift+1"] {
+            assert_eq!(Chord::parse(s), None, "{s}");
+        }
+        // where Shift makes the key, it still reads
+        assert_eq!(Chord::parse("Shift+l"), Chord::parse("L"));
+        assert!(Chord::parse("Shift+Tab").is_some() && Chord::parse("Shift+F5").is_some());
     }
 }

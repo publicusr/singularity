@@ -1,7 +1,8 @@
 //! Scrolling, wherever there's more than fits. Every popup is an `app::Modal` and `App::modal_scroll` says what the
 //! wheel does in it; every Widget is a `pane::Widget` and every main-Pane page an `app::Page`, and `App::pane_wheel`
-//! says what it does over them. A list moves its selection with [`moved`] and shows a [`window`] that follows it, text
-//! taller than its box scrolls with a [`TextScroll`], and a view that follows the song (lyrics) is a [`Follow`].
+//! says what it does over them. A list moves its selection with [`moved`] (keys and the wheel alike, Q279) and shows a
+//! [`window`] that follows it, text taller than its box scrolls with a [`TextScroll`], and a view that follows the song
+//! (lyrics) is a [`Follow`].
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -17,6 +18,21 @@ pub fn moved(sel: usize, rows: i32, len: usize) -> usize {
 pub fn window(sel: usize, rows: usize, len: usize) -> usize {
     let rows = rows.max(1);
     sel.saturating_sub(rows - 1).min(len.saturating_sub(rows))
+}
+
+/// The first row to show so that `sel` stays in a window of `rows` rows over `len` items, moving the window that
+/// starts at `top` no more than that takes: it stays put while `sel` shows in it (#176: the pointer highlighting a row
+/// the wheel brought into view put the window back where [`window`] has it).
+pub fn reveal(sel: usize, top: usize, rows: usize, len: usize) -> usize {
+    let rows = rows.max(1);
+    let top = if sel < top {
+        sel
+    } else if sel >= top + rows {
+        sel + 1 - rows
+    } else {
+        top
+    };
+    top.min(len.saturating_sub(rows))
 }
 
 /// Text that can be taller than its popup: how far it's scrolled, and how far it can go (learnt when it's drawn, so
@@ -92,6 +108,15 @@ impl Follow {
         self.held.set(Some((to, Instant::now())));
     }
 
+    /// The rows were numbered anew (wrapped for another layout): the view, and where the wheel holds it, move to `to`
+    /// of the rows they were on. The hold keeps its time.
+    pub fn renumber(&self, to: impl Fn(usize) -> usize) {
+        self.shown.set(to(self.shown.get()));
+        if let Some((at, t)) = self.held.get() {
+            self.held.set(Some((to(at), t)));
+        }
+    }
+
     /// Whether the wheel has the view.
     pub fn held(&self) -> bool {
         self.held.get().is_some_and(|(_, t)| t.elapsed() < HOLD)
@@ -138,6 +163,8 @@ mod tests {
     fn lists_and_text_stay_inside() {
         assert_eq!((moved(0, -1, 5), moved(3, 1, 5), moved(4, 1, 5), moved(2, 10, 5), moved(0, 1, 0)), (0, 4, 4, 4, 0));
         assert_eq!((window(0, 3, 10), window(5, 3, 10), window(9, 3, 10), window(2, 10, 4)), (0, 3, 7, 0));
+        // from where the window is: it stays while the row shows, and moves only as far as it must
+        assert_eq!((reveal(5, 4, 3, 10), reveal(4, 4, 3, 10), reveal(2, 4, 3, 10), reveal(8, 4, 3, 10), reveal(1, 9, 3, 10), reveal(2, 0, 10, 4)), (4, 4, 2, 6, 1, 0));
         let s = TextScroll::default();
         // nothing drawn yet: nothing to scroll
         s.by(3);

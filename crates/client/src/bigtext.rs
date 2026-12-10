@@ -25,8 +25,9 @@ static BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 static NOTES: &[u8] = include_bytes!("../assets/fonts/NotoSansMath-Notes.ttf");
 
 struct Fonts {
-    /// the terminal's regular and bold faces
+    /// the terminal's regular and bold faces, and its family's name
     term: Option<(Font, Font)>,
+    family: Option<String>,
     regular: Font,
     bold: Font,
     notes: Font,
@@ -35,27 +36,183 @@ struct Fonts {
     line: f32,
 }
 
+/// The fonts big text draws in, once found ([`fonts`]).
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// The system fonts found for the `ANY_FONT` characters ([`any_font`]).
+static FOUND: OnceLock<Vec<(char, Font)>> = OnceLock::new();
+
 fn fonts() -> &'static Fonts {
-    static F: OnceLock<Fonts> = OnceLock::new();
-    F.get_or_init(|| {
+    #[cfg(test)]
+    assert!(!STILL_FINDING.with(|s| s.get()), "asked for the fonts while they are still being found: this waits for the scan");
+    FONTS.get_or_init(|| {
         let load = |b: &[u8], index: u32| Font::from_bytes(b, FontSettings { collection_index: index, ..FontSettings::default() });
         let bundled = |b: &'static [u8]| load(b, 0).expect("bundled font");
         // tests measure with the bundled font only, so they don't depend on the PC's fonts
-        let term = if cfg!(test) { None } else { crate::termfont::find() }
-            .and_then(|t| Some((load(&t.regular.data, t.regular.index).ok()?, load(&t.bold.data, t.bold.index).ok()?)));
+        let found = if cfg!(test) { None } else { crate::termfont::find() };
+        let family = found.as_ref().map(|t| t.family.clone());
+        let term = found.and_then(|t| Some((load(&t.regular.data, t.regular.index).ok()?, load(&t.bold.data, t.bold.index).ok()?)));
         let regular = bundled(REGULAR);
         let main = term.as_ref().map_or(&regular, |t| &t.0);
         // Noto Sans's ascent and descent when a font doesn't say
         let (ascent, line) = main.horizontal_line_metrics(1.0).map_or((1.069, 1.069 + 0.293), |m| (m.ascent, m.ascent - m.descent));
-        Fonts { term, regular, bold: bundled(BOLD), notes: bundled(NOTES), ascent, line }
+        Fonts { term, family, regular, bold: bundled(BOLD), notes: bundled(NOTES), ascent, line }
     })
 }
 
-/// Find the terminal's font now, off the drawing thread, so the first big text doesn't wait for the font scan.
+/// Why finding the fonts failed, when it did (`warm`'s thread panicked): what it hadn't found stays in the cells for the
+/// session (all big text, or only Home's ⌂), and the Client says so once it has given the terminal back ([`failed`]).
+static FAILED: OnceLock<String> = OnceLock::new();
+
+/// The thread [`warm`] looks on: a panic there is caught and reported at the end ([`failed`]), so the panic hook leaves
+/// the terminal alone for it ([`spares`]).
+const LOOK_THREAD: &str = "font-look";
+
+/// Whether a panic on the thread named `thread` is the font look's: caught, the Client goes on, the terminal stays as
+/// it is (every other thread's panic restores it, as `ratatui::init`'s hook does).
+pub fn spares(thread: Option<&str>) -> bool {
+    thread == Some(LOOK_THREAD)
+}
+
+/// A panic hook for the Client: `restore` (`ratatui::init`'s, which gives the terminal back), except for a panic on
+/// the font look's thread ([`spares`]).
+pub fn sparing_the_look(restore: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static> {
+    Box::new(move |info| {
+        if !spares(std::thread::current().name()) {
+            restore(info);
+        }
+    })
+}
+
+/// Find the fonts now, once, on a thread of their own, so the first big text doesn't wait for the scan (`ready`).
 pub fn warm() {
-    std::thread::spawn(|| {
-        fonts();
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let look = std::thread::Builder::new().name(LOOK_THREAD.into()).spawn(|| {
+            let found = std::panic::catch_unwind(|| {
+                fonts();
+                FOUND.get_or_init(find_any);
+            });
+            if let Err(e) = found {
+                let why = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned());
+                let _ = FAILED.set(why.unwrap_or_else(|| "a panic".into()));
+            }
+        });
+        if let Err(e) = look {
+            let _ = FAILED.set(format!("no thread to look on: {e}"));
+        }
     });
+}
+
+/// Why big text was off this session, if finding the fonts failed.
+pub fn failed() -> Option<&'static str> {
+    FAILED.get().map(String::as_str)
+}
+
+/// Whether big text can be drawn now: the terminal's font is found. Until then nothing draws big text, as asking for
+/// the fonts would wait for the scan, a few hundred ms, and seconds when the font files aren't in memory (Q243: a start
+/// that took 10–15 s). Starts [`warm`] if nothing has.
+pub fn ready() -> bool {
+    can_draw(None)
+}
+
+/// [`ready`] for text with `c` in it: one of `ANY_FONT` (Home's ⌂) also waits for the system font that has it.
+pub fn ready_for(c: char) -> bool {
+    can_draw(Some(c))
+}
+
+fn can_draw(c: Option<char>) -> bool {
+    #[cfg(test)]
+    {
+        if STILL_FINDING.with(|s| s.get()) || c.is_some_and(|c| ANY_FONT.contains(&c)) && STILL_FINDING_ANY.with(|s| s.get()) {
+            return false;
+        }
+        // (tests: the bundled fonts and no system ones, found at once)
+        fonts();
+        FOUND.get_or_init(Vec::new);
+    }
+    #[cfg(not(test))]
+    warm();
+    scanned(&FONTS, &FOUND, c)
+}
+
+/// Whether the scan has found what drawing `c` (or any text, for `None`) needs.
+fn scanned(fonts: &OnceLock<Fonts>, found: &OnceLock<Vec<(char, Font)>>, c: Option<char>) -> bool {
+    fonts.get().is_some() && c.is_none_or(|c| !ANY_FONT.contains(&c) || found.get().is_some())
+}
+
+/// Characters big text takes from any font on the system when the terminal's and the bundled ones lack them, as a
+/// terminal falls back for a character its font lacks: Home's ⌂ in the library (#76). Other text keeps to those
+/// fonts (a character they lack is drawn as terminal text).
+const ANY_FONT: [char; 1] = ['⌂'];
+
+#[cfg(test)]
+thread_local! {
+    /// tests: whether "the system" has the `ANY_FONT` characters (the bundled font stands in: `stand_in`)
+    static SYSTEM_HAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: pretend a system font has the `ANY_FONT` characters (`true`) or none does.
+#[cfg(test)]
+pub fn pretend_system_has(yes: bool) {
+    SYSTEM_HAS.with(|s| s.set(yes));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// tests: the fonts are still being found (`warm`'s scan): asking for them then would wait for it
+    static STILL_FINDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: pretend the system's fonts are still being found (`true`): anything that asks for them panics, as it would
+/// wait for the scan.
+#[cfg(test)]
+pub fn pretend_still_finding(yes: bool) {
+    STILL_FINDING.with(|s| s.set(yes));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// tests: the terminal's font is found, the system font for the `ANY_FONT` characters not yet
+    static STILL_FINDING_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: pretend the system font for the `ANY_FONT` characters is still being looked for (`true`).
+#[cfg(test)]
+pub fn pretend_still_finding_any(yes: bool) {
+    STILL_FINDING_ANY.with(|s| s.set(yes));
+}
+
+/// The character whose glyph draws `c`: `c`, except in tests pretending a system font has the `ANY_FONT` characters,
+/// where the bundled font's "A" stands in for them (its own box for them is empty).
+fn stand_in(c: char) -> char {
+    #[cfg(test)]
+    if SYSTEM_HAS.with(|s| s.get()) && ANY_FONT.contains(&c) {
+        return 'A';
+    }
+    c
+}
+
+/// A system font for `c`, one of `ANY_FONT`, once [`warm`] has found it (drawing never starts the look itself: text
+/// with `c` waits for `ready_for`, other text draws `c` as missing meanwhile).
+fn any_font(c: char) -> Option<&'static Font> {
+    if cfg!(test) {
+        #[cfg(test)]
+        return SYSTEM_HAS.with(|s| s.get()).then(|| &fonts().regular);
+    }
+    FOUND.get()?.iter().find(|(k, _)| *k == c).map(|(_, f)| f)
+}
+
+/// The system fonts for the `ANY_FONT` characters, in the terminal's fallback order.
+fn find_any() -> Vec<(char, Font)> {
+    let family = fonts().family.as_deref();
+    ANY_FONT
+        .iter()
+        .filter_map(|&c| {
+            let f = crate::termfont::with_char(c, family)?;
+            Some((c, Font::from_bytes(f.data, FontSettings { collection_index: f.index, ..FontSettings::default() }).ok()?))
+        })
+        .collect()
 }
 
 /// The main font's ascent, in ems: the baseline's depth in a line.
@@ -68,12 +225,13 @@ pub fn line() -> f32 {
     fonts().line
 }
 
-/// The font that draws `c`: the terminal's, else the bundled one, else the notes'.
+/// The font that draws `c`: the terminal's, else the bundled one, else the notes', else (for `ANY_FONT`) any on the
+/// system.
 fn font_for(c: char, bold: bool) -> Option<&'static Font> {
     let f = fonts();
     let term = f.term.as_ref().map(|t| if bold { &t.1 } else { &t.0 });
     let main = if bold { &f.bold } else { &f.regular };
-    [term, Some(main), Some(&f.notes)].into_iter().flatten().find(|font| font.lookup_glyph_index(c) != 0)
+    [term, Some(main), Some(&f.notes)].into_iter().flatten().find(|font| font.lookup_glyph_index(c) != 0).or_else(|| ANY_FONT.contains(&c).then(|| any_font(c)).flatten())
 }
 
 /// Whether the fonts draw every character of `s` (spaces and invisible marks aside).
@@ -83,7 +241,14 @@ pub fn covers(s: &str) -> bool {
 
 /// How far `c` moves the pen at `px` pixels to the em.
 pub fn advance(c: char, px: f32, bold: bool) -> f32 {
-    font_for(c, bold).map_or(0.0, |f| f.metrics(c, px).advance_width)
+    font_for(c, bold).map_or(0.0, |f| f.metrics(stand_in(c), px).advance_width)
+}
+
+/// The ink of `c` drawn at `px` in the regular face: its left edge from the pen, its bottom over the baseline, its
+/// width and height. None when no font draws it.
+pub fn ink(c: char, px: f32) -> Option<(f32, f32, f32, f32)> {
+    let m = font_for(c, false)?.metrics(stand_in(c), px);
+    Some((m.xmin as f32, m.ymin as f32, m.width as f32, m.height as f32))
 }
 
 /// `s`'s width at `px`.
@@ -203,7 +368,7 @@ fn glyph(c: char, px: f32, bold: bool) -> Option<Glyph> {
             g.entry((c, px.to_bits(), bold))
                 .or_insert_with(|| {
                     RASTERIZED.with(|r| r.set(r.get() + 1));
-                    Rc::new(font.rasterize(c, px))
+                    Rc::new(font.rasterize(stand_in(c), px))
                 })
                 .clone(),
         )
@@ -271,6 +436,47 @@ pub fn render_on(spans: &[Span], w: u32, h: u32, baseline: f32, band: Band) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q243: what the scan has found decides what can be drawn, never waiting for the rest: any text once the
+    /// terminal's font is in, Home's ⌂ once the system font that has it is in too.
+    #[test]
+    fn big_text_waits_only_for_what_it_draws() {
+        let (fonts, found) = (OnceLock::new(), OnceLock::new());
+        assert!(!scanned(&fonts, &found, None) && !scanned(&fonts, &found, Some('⌂')), "nothing found yet");
+        let bundled = |b: &'static [u8]| Font::from_bytes(b, FontSettings::default()).unwrap();
+        let _ = fonts.set(Fonts { term: None, family: None, regular: bundled(REGULAR), bold: bundled(BOLD), notes: bundled(NOTES), ascent: 1.0, line: 1.3 });
+        assert!(scanned(&fonts, &found, None) && scanned(&fonts, &found, Some('a')), "the lyrics and Karaoke can go");
+        assert!(!scanned(&fonts, &found, Some('⌂')), "the ⌂ waits for its system font");
+        let _ = found.set(vec![]);
+        assert!(scanned(&fonts, &found, Some('⌂')), "found (none has it: the dots, not a wait)");
+    }
+
+    /// A panic in the font look is caught and the Client goes on, so the hook must not give the terminal back for it;
+    /// a panic on any other thread still does (`ratatui::init`'s hook, here a recorder standing in for it).
+    #[test]
+    fn only_the_font_looks_panic_keeps_the_terminal() {
+        use std::sync::{Arc, Mutex};
+        assert!(spares(Some(LOOK_THREAD)));
+        assert!(!spares(None) && !spares(Some("main")) && !spares(Some("tokio-runtime-worker")));
+        // the hook as the Client sets it, over a stand-in that notes which threads it restored for (and passes every
+        // panic on to the test harness's own hook, so other tests' messages still show)
+        let before: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> = Arc::from(std::panic::take_hook());
+        let restored = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (seen, chained) = (restored.clone(), before.clone());
+        std::panic::set_hook(sparing_the_look(move |info| {
+            seen.lock().unwrap().push(std::thread::current().name().unwrap_or("").to_string());
+            chained(info);
+        }));
+        for name in [LOOK_THREAD, "q243-other"] {
+            let t = std::thread::Builder::new().name(name.into()).spawn(|| panic!("a test panic")).unwrap();
+            assert!(t.join().is_err());
+        }
+        let back = before.clone();
+        std::panic::set_hook(Box::new(move |info| back(info)));
+        let restored = restored.lock().unwrap();
+        assert!(restored.iter().any(|n| n == "q243-other"), "another thread's panic restores the terminal: {restored:?}");
+        assert!(!restored.iter().any(|n| n == LOOK_THREAD), "the font look's doesn't: {restored:?}");
+    }
 
     #[test]
     fn the_fonts_cover_latin_greek_cyrillic_and_the_note() {

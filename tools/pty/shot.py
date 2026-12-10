@@ -34,6 +34,39 @@ BRAILLE = first_font("/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf"
 FONT = first_font("/usr/share/fonts/nerd-fonts/DejaVuSansMono/DejaVuSansMNerdFontMono-Regular.ttf",
                   "~/Library/Fonts/DejaVuSansMNerdFontMono-Regular.ttf", "~/Library/Fonts/HackNerdFontMono-Regular.ttf",
                   "/System/Library/Fonts/Menlo.ttc")
+
+
+# lyrics in other scripts (#146): (first, last code point, a font that has them). Used only for a character FONT
+# lacks, and only where the file exists (elsewhere it's drawn in FONT, as a box), so other shots stay as they were.
+SCRIPTS = [(0x0900, 0x097F, "/usr/share/fonts/google-noto-vf/NotoSansDevanagari[wght].ttf"),
+           (0x0E00, 0x0E7F, "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf"),
+           (0x3000, 0x9FFF, "/usr/share/fonts/google-noto-sans-mono-cjk-vf-fonts/NotoSansMonoCJK-VF.ttc")]
+LOADED = {}
+
+
+def lacks(ch):
+    """Whether FONT has no glyph for `ch` (it draws the same box as for a code point no font has)."""
+    def drawn(c):
+        im = Image.new("L", (40, 24))
+        ImageDraw.Draw(im).text((0, 0), c, font=FONT, fill=255)
+        return im.tobytes()
+    if "box" not in LOADED:
+        LOADED["box"] = drawn("\U0010FFFD")
+    return drawn(ch) == LOADED["box"]
+
+
+def font_for(ch):
+    o = ord(ch[0])
+    if 0x2800 <= o <= 0x28FF:
+        return BRAILLE
+    for lo, hi, path in SCRIPTS:
+        if lo <= o <= hi and os.path.exists(path) and lacks(ch[0]):
+            if path not in LOADED:
+                LOADED[path] = ImageFont.truetype(path, 16)
+            return LOADED[path]
+    return FONT
+
+
 # test sockets (short paths) go here: $XDG_RUNTIME_DIR on Linux, an owner-only dir in /tmp where there is none (macOS)
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/sgl-{os.getuid()}"
 os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
@@ -49,6 +82,7 @@ class Term:
                 os.execvpe(WRAP[0], [*WRAP, f"{BIN}/singularity"], env)
             os.execve(f"{BIN}/singularity", ["singularity"], env)
         self.pid, self.fd = pid, fd
+        self.first_output = None  # when the Client first wrote anything: its frame log's clock starts about then
         self.pending = b""
         self.images = {}      # kitty image id -> PIL image
         self.placed = {}      # (id, pid) -> (col, row, cols, rows)
@@ -70,6 +104,8 @@ class Term:
                 self.feed(data)
 
     def feed(self, data):
+        if self.first_output is None:
+            self.first_output = time.time()
         self.osc22 += [m.decode() for m in re.findall(rb"\x1b\]22;([^\x1b\x07]*)", data)]
         # pull kitty graphics APCs out before pyte sees them (it would print their payload); each image goes where
         # pyte's cursor is when its APC arrives, as in kitty
@@ -140,7 +176,11 @@ class Term:
         self.pump(wait)
 
     def text(self):
-        return "\n".join(self.screen.display)
+        try:
+            return "\n".join(self.screen.display)
+        except IndexError:
+            # pyte's own trips over an empty cell no wide character covers (a mark drawn over one, #146)
+            return "\n".join("".join(self.screen.buffer[y][x].data for x in range(COLS)) for y in range(ROWS))
 
     def find(self, s):
         for y, line in enumerate(self.screen.display):
@@ -188,7 +228,7 @@ class Term:
                     cells.append((x, y, c.data, fg))
         paste(False)
         for x, y, ch, fg in cells:
-            font = BRAILLE if 0x2800 <= ord(ch[0]) <= 0x28FF else FONT
+            font = font_for(ch)
             try:
                 d.text((x * CW, y * CH + 1), ch, font=font, fill=fg)
             except ValueError:
@@ -354,8 +394,21 @@ def meters(t, out):
     t.send(b"q", 0.5)
 
 
+def audio_permission(t, out):
+    """Q197: the Daemon says the audio Widgets hear nothing for want of macOS's permission
+    (SINGULARITY_FAKE_NO_AUDIO_PERMISSION=1): the popup opens over the Panes; Esc closes it. Never Enter here: that
+    opens System Settings on the screen."""
+    t.send(b" ", 3.0)
+    t.shot(f"{out}/0-popup.png")
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/1-closed.png")
+    t.send(b" ", 0.4)
+    t.send(b"q", 0.5)
+
+
 def wheel(t, out):
-    """#26: the wheel moves the highlight over a track list (also over artist/album names) and in the library."""
+    """#26, Q279: the wheel moves a track list's highlight (also over artist/album names) and the library's, and the
+    list follows it."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -377,8 +430,83 @@ def wheel(t, out):
     t.send(b"q", 0.5)
 
 
+def pane_rows(t, title):
+    """The text inside the Pane titled `title`, row by row between its frame: what it shows, without its neighbours."""
+    at = t.find(f"┌ {title} ")
+    if not at:
+        sys.exit(f"no Pane titled “{title}” on screen")
+    x0, y0 = at
+    d = t.screen.display
+    y1 = next((y for y in range(y0 + 1, len(d)) if d[y][x0] == "└"), len(d))
+    bottom = d[y1][x0 + 1:] if y1 < len(d) else ""
+    w = len(bottom) - len(bottom.lstrip("─"))
+    return [d[y][x0 + 1:x0 + 1 + w] for y in range(y0 + 1, y1)]
+
+
+def search_wheel(t, out):
+    """#176: the wheel over the search results with a song lit by the pointer, at the owner's sizes (PTY_COLS/PTY_ROWS:
+    264×68, 180×54, 90×50). Under All the five songs fit: the wheel over them moves the highlight down them (Q279), then
+    the Shelves below. Then under Songs, where the fake 8 songs don't all fit (a short screen, 120×30): six notches move
+    the highlight and the songs follow it, and the pointer moving onto the row now under it lights it and the view
+    stays. Only the Search Pane's rows are compared; prints each check and the lit song."""
+    def song(name):
+        at = t.find(name)
+        if not at:
+            sys.exit(f"search-wheel: “{name}” isn't on screen (no results?)")
+        return at
+
+    def lit():
+        # the song row whose background isn't the Pane's (the highlight); the Pane's is the one most of its column has
+        rows = [(yy, line) for yy, line in enumerate(t.screen.display) if "mix song " in line]
+        if not rows:
+            return None
+        col = rows[0][1].find("mix song ")
+        column = [t.screen.buffer[yy][col].bg for yy in range(rows[0][0] - 3, min(rows[-1][0] + 4, ROWS))]
+        usual = max(set(column), key=column.count)
+        return next((line[col:col + 11].strip() for yy, line in rows if t.screen.buffer[yy][col].bg != usual), None)
+
+    t.pump(1.0)
+    t.send(b"\x0c", 0.3)  # Ctrl+L
+    t.send(b"mix", 1.2)
+    x, y = song("mix song 2")
+    mouse(t, 35, x + 2, y, wait=0.3)  # the pointer over the second song
+    t.shot(f"{out}/0-highlighted.png")
+    before = pane_rows(t, "search")
+    for _ in range(3):
+        mouse(t, 65, x + 2, y, wait=0.1)  # wheel down, a notch each
+    t.pump(0.4)
+    t.shot(f"{out}/1-wheeled.png")
+    wheeled = pane_rows(t, "search")
+    print("All: three notches over a song moved the results:", wheeled != before, "| lit:", lit())
+    mouse(t, 35, x + 3, y, wait=0.4)  # the pointer a cell on
+    t.shot(f"{out}/2-pointer-moved.png")
+    print("All: the pointer moving a cell left the view where the wheel put it:", pane_rows(t, "search") == wheeled)
+    t.send(b"\t", 0.6)  # Songs
+    if t.find("mix song 8"):
+        print("Songs: all 8 fake songs fit at this size; the Songs step needs a short screen (PTY_COLS=120 PTY_ROWS=30)")
+    else:
+        x, y = song("mix song 2")
+        mouse(t, 35, x + 2, y, wait=0.3)
+        t.shot(f"{out}/3-songs.png")
+        before = pane_rows(t, "search")
+        first = lambda: next((l.split("mix song ")[1].split()[0] for l in pane_rows(t, "search") if "mix song " in l), None)
+        shown, was = first(), lit()
+        for _ in range(6):
+            mouse(t, 65, x + 2, y, wait=0.1)
+        t.pump(0.4)
+        t.shot(f"{out}/4-songs-wheeled.png")
+        wheeled = pane_rows(t, "search")
+        print(f"Songs: six notches moved the songs: {wheeled != before} (first song shown {shown} → {first()}, lit {was} → {lit()})")
+        mouse(t, 35, x + 3, y, wait=0.4)
+        t.shot(f"{out}/5-songs-pointer-moved.png")
+        print(f"Songs: the pointer moving a cell left the view where the wheel put it: {pane_rows(t, 'search') == wheeled} (first song shown {first()})")
+    t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.3)
+    t.send(b"q", 0.5)
+
+
 def wheel_burst(t, out):
-    """Ghostty sends three wheel reports per notch in one write: each burst moves the highlight one row."""
+    """Ghostty sends three wheel reports per notch in one write: each burst moves the highlight one row (Q279), so after
+    two notches Enter plays the third song."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -388,8 +516,65 @@ def wheel_burst(t, out):
         t.send(f"\x1b[<65;{rx + 3};{ry + 1}M".encode() * 3, 0.1)  # one notch
     t.pump(0.4)
     t.shot(f"{out}/0-two-notches.png")
-    t.send(b"\r", 1.0)  # play the highlighted song: the third
+    t.send(b"\r", 1.0)  # Enter plays the row the wheel went to
     t.shot(f"{out}/1-playing.png")
+    print("playing (♪ in the list):", next((l[l.find("Fake Track"):][:14] for l in t.screen.display if "♪" in l and "Fake Track" in l), None))
+    t.send(b" ", 0.3)
+    t.send(b"q", 0.5)
+
+
+def touchpad(t, out):
+    """D86 (#32), Q279: touchpad-like bursts of wheel reports against single mouse-wheel notches over Liked Songs, each
+    step moving the highlight a row. The reports go as Ghostty sends them (the owner's recording,
+    `crates/client/tests/fixtures/wheel-touchpad-ghostty.txt`): five wheel notches (three reports in one write each:
+    five rows), a fast flick (eleven reports in 44 ms, some in one write: eleven rows), a slow drag back up (ten
+    reports 30 to 400 ms apart: ten rows); then the pointer over a row highlights it and a click picks it. Prints the
+    first song shown and the highlighted one after each; `<n>-<what>.png`."""
+    t.pump(1.0)
+    x, y = t.find("♥  Liked Songs")
+    mouse(t, 0, x + 2, y)
+    mouse(t, 0, x + 2, y, release=True, wait=0.8)
+    rx, ry = t.find("Fake Track 001")
+
+    def report(code, k=1):
+        return f"\x1b[<{code};{rx + 3};{ry + 4}M".encode() * k
+
+    def rows():
+        # the songs on screen, top to bottom, and the one whose background differs from the others' (the highlight)
+        shown = [(yy, line) for yy, line in enumerate(t.screen.display) if "Fake Track" in line]
+        bgs = [t.screen.buffer[yy][rx + 2].bg for yy, _ in shown]
+        lit = [line for (yy, line), bg in zip(shown, bgs) if bgs.count(bg) == 1]
+        name = lambda line: line[line.find("Fake Track"):][:14]
+        return name(shown[0][1]) if shown else None, name(lit[0]) if lit else None
+
+    def step(i, what):
+        t.pump(0.4)
+        t.shot(f"{out}/{i}-{what}.png")
+        first, lit = rows()
+        print(f"{i} {what}: first shown {first!r}, highlighted {lit!r}")
+
+    step(0, "start")
+    for _ in range(5):
+        t.send(report(65, 3), 0.04)  # a wheel notch
+    step(1, "five-wheel-notches")
+    # the flick, with its gaps (ms): two at once, three at once, two close together, then four
+    for k, gap in [(2, 23.7), (3, 6.7), (1, 0.1), (1, 12.8), (1, 0.4), (1, 0.1), (2, 0)]:
+        t.send(report(65, k), gap / 1000)
+    step(2, "fast-flick")
+    for gap in [66.9, 49.7, 133.7, 49.6, 34.2, 50.0, 83.3, 116.7, 100.1, 0]:
+        t.send(report(64), gap / 1000)
+    step(3, "slow-drag-up")
+    # the pointer over the sixth row: it lights; a click there picks it (a second click plays it)
+    shown = [yy for yy, line in enumerate(t.screen.display) if "Fake Track" in line]
+    hy = shown[5]
+    t.send(f"\x1b[<35;{rx + 3};{hy + 1}M".encode(), 0.3)
+    step(4, "hover-sixth-row")
+    mouse(t, 0, rx + 2, hy)
+    mouse(t, 0, rx + 2, hy, release=True, wait=0.05)  # (well inside the 400 ms double-click window)
+    mouse(t, 0, rx + 2, hy)
+    mouse(t, 0, rx + 2, hy, release=True, wait=1.0)
+    step(5, "double-click-plays-it")
+    print("playing:", next((l.strip()[:60] for l in t.screen.display[-4:] if "Fake Track" in l), None))
     t.send(b" ", 0.3)
     t.send(b"q", 0.5)
 
@@ -403,10 +588,14 @@ tree = { split = { axis = "horizontal", first = { cells = 28 }, a = { slot = "li
 
 def wheel_all(t, out):
     """The wheel over everything that holds more than fits, on a short screen (120×26 by default): Home's Shelves, the
-    library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All, Songs,
-    Artists, Podcasts and Audiobooks), a Show page, Stats, Settings, synced lyrics (held, then following again), the
-    queue, Karaoke (nothing: the line being sung) and top this week. Each place: a shot before and after a few notches,
-    each notch three reports as Ghostty sends them; `<n>-<place>-0.png` / `-1.png`."""
+    library, a track list, an artist page (popular tracks, then its Shelves), search (recent searches, then All's songs
+    and Shelves, Songs, Albums, Playlists and Podcasts' episodes), a Show page, Stats, Settings, synced lyrics (held, then following again), the
+    queue, Karaoke (nothing: the line being sung) and top this week; then the popups, paused (Q279: the wheel moves a
+    list's highlight, which the list follows, over a Pane and in a popup alike): the palette, the Design picker (with
+    more saved Designs than fit; each step previews the Design, as ↓ does), a song's menu, Add to playlist, and the
+    library and queue popups (their Panes closed, more songs queued than fit). Each place: a shot before and after a
+    few notches, each notch three reports as Ghostty sends them; `<n>-<place>-0.png` / `-1.png`. A list moves under
+    the wheel even where it all fits (its highlight does); the recent searches are seeded past the Client's own 12."""
     # where the Panes are (WHEEL_LAYOUT): the body runs from row 1 to five rows above the bottom
     top, bottom = 1, ROWS - 5
     lib, home, right = (2, 26), (30, 81), (85, COLS - 2)
@@ -447,6 +636,8 @@ def wheel_all(t, out):
     t.pump(1.0)
     place("home-shelves", home[0] + 10, mid, 4)
     place("library", lib[0] + 4, mid, 6)
+    # (the library back to its top, where Liked Songs is on a short screen)
+    notches(lib[0] + 4, mid, 6, down=False)
     # Liked Songs: play its first song (lyrics and a queue for the Panes on the right), wheel down the list
     x, y = t.find("♥  Liked Songs")
     click(x + 2, y)
@@ -498,13 +689,226 @@ def wheel_all(t, out):
     click(x + 1, y)  # its tracks: more of them than fit
     place("top-this-week", *lyr, 4, settle=0.5)
     t.send(b" ", 0.3)
+    # the popups (Q279): the wheel moves each one's highlight and the list follows; paused, so only the popup moves
+    t.pump(0.5)
+
+    def screen():
+        return [(c.data, c.fg, c.bg) for y in range(top - 1, bottom) for x in range(COLS) for c in [t.screen.buffer[y][x]]]
+
+    def popup(name, k, down=True, close=True):
+        t.shot(f"{out}/{n[0]:02}-{name}-0.png")
+        before = screen()
+        notches(COLS // 2, ROWS // 2, k, down)
+        t.shot(f"{out}/{n[0]:02}-{name}-1.png")
+        print(f"{n[0]:02} {name}: {'moved' if screen() != before else 'nothing moved'}")
+        n[0] += 1
+        if close:
+            t.send(b"\x1b", 0.6)
+
+    def palette(word):
+        t.send(b"\x0b", 0.4); t.send(word.encode(), 0.4); t.send(b"\r", 0.8)
+
+    t.send(b"\x0b", 0.6)
+    popup("palette", 6)
+    palette("pick a design")
+    popup("design-picker", 4)
+    # a song's menu in Liked Songs, then Add to playlist… from it
+    x, y = t.find("♥  Liked Songs")
+    click(x + 2, y)
+    rx, ry = find_in("Fake Track", home) or (home[0] + 6, top + 5)
+    mouse(t, 2, rx + 2, ry); mouse(t, 2, rx + 2, ry, release=True, wait=0.5)
+    popup("menu", 4)
+    mouse(t, 2, rx + 2, ry); mouse(t, 2, rx + 2, ry, release=True, wait=0.5)
+    at = t.find("Add to playlist")
+    if at:
+        click(at[0] + 1, at[1])
+        popup("add-to-playlist", 4)
+    # more queued songs than the queue popup shows: Add to queue from a few rows' menus
+    for i in range(24):
+        mouse(t, 2, rx + 2, ry + i % 6); mouse(t, 2, rx + 2, ry + i % 6, release=True, wait=0.4)
+        at = t.find("Add to queue")
+        if at:
+            click(at[0] + 1, at[1], 0.4)
+    # the library and the queue without their Panes: their popups (D87)
+    for title in ("~/library", "queue ─"):
+        at = t.find(title)
+        if at:
+            cx = t.screen.display[at[1]].find("×", at[0])
+            click(cx, at[1])
+            if t.find("Keep your changes"):
+                t.send(b"\x1b", 0.5)
+    palette("your library")
+    popup("library-popup", 6)
+    palette("queue")
+    # (its highlight is where the wheel over the queue Pane left it, at the end: up, then back down)
+    popup("queue-popup", 12, down=False, close=False)
+    popup("queue-popup-down", 4)
+    t.send(b"q", 0.5)
+
+
+# the fake account's made-up personal values (SINGULARITY_FAKE_PERSONAL=1, crates/daemon/src/catalogue/fake.rs), a
+# recent search and a play in the real listening log, and an engine.device of the owner's choosing: demo mode must
+# draw none of them (D90)
+DEMO_SECRETS = ["zq-fakeuser", "Zara Quillfeather", "Quillfeather", "Bodhi Friendly", "zarabox", "Zara's Pixel", "Zara's Kitchen",
+                "Zara's Secret Diary", "Private Stuff", "ZqSecretJamToken42", "socialsession", "zara secret search",
+                "Secretartist Zq", "Zara's Desk", "Zara's Secret Song", "Zara's Queued Secret", "Secret Album"]
+
+
+def demo_secrets():
+    """DEMO_SECRETS, plus this computer's and user's own names (looked up here, never written down)."""
+    found = {s: s for s in DEMO_SECRETS}
+    for label, value in (("the computer's name", open("/etc/hostname").read().strip() if os.path.exists("/etc/hostname") else ""),
+                         ("the user's name", os.environ.get("USER", "")), ("the home folder", os.environ.get("HOME", ""))):
+        if len(value) > 2:
+            found[label] = value
+    return found
+
+
+def demo_check(out):
+    """In demo mode, every screen dump in `out` searched for each secret: prints what showed, and fails if anything did."""
+    if os.environ.get("SINGULARITY_DEMO") != "1" and os.environ.get("PTY_DEMO") != "1":
+        return
+    seen = {}
+    for f in sorted(os.listdir(out)):
+        if f.endswith(".txt"):
+            text = open(f"{out}/{f}").read().lower()
+            for label, s in demo_secrets().items():
+                if s.lower() in text:
+                    seen.setdefault(label, []).append(f)
+    print("demo check:", {k: v[:3] for k, v in seen.items()} or "no secret in any screen")
+    if seen:
+        sys.exit(f"demo mode drew personal values: {sorted(seen)}")
+
+
+def demo_setup(env, out):
+    """The scratch files the demo walk needs: a real recent search, a play by a secret artist in the real log, a
+    device name of the owner's own choosing."""
+    os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)
+    open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps(["zara secret search"]))
+    os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
+    open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write("schema = 6\n[engine]\ndevice = \"Zara's Desk\"\n")
+    env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
+    seed_listening(env["SINGULARITY_DATA"])
+    import sqlite3
+    db = sqlite3.connect(f"{env['SINGULARITY_DATA']}/listening.db")
+    now = int(time.time() * 1000)
+    db.execute("INSERT INTO plays (started_ms, day, track_uri, name, artists, album, context_uri, duration_ms, played_ms, device) VALUES (?,?,?,?,?,?,?,?,?,?)",
+               (now - 3_600_000, (now - 3_600_000) // 86_400_000, "spotify:track:secret", "Secret Song", json.dumps(["Secretartist Zq"]), "Secret Album", None, 200_000, 9_000_000, "Zara's Pixel"))
+    db.commit()
+    db.close()
+
+
+def demo(t, out, env):
+    """D90: demo mode on the fake account with personal values (`SINGULARITY_FAKE_PERSONAL=1`) and a personal song left
+    playing (`SINGULARITY_FAKE_CARRYOVER=1`, #128): Home, the library, a playlist and one of its songs played, Search
+    (recent searches, results), the device picker and a Jam, Stats, Settings, the health check, Cockpit's stream
+    Widget, a toast from a refused playlist. Every drawn screen is searched for each secret; prints what showed.
+    `PTY_DEMO=0` runs the same walk without the switch (the secrets must show there)."""
+    secrets = demo_secrets()
+    on = env.get("SINGULARITY_DEMO") == "1"
+    seen = {}
+    n = [0]
+
+    def look(name, wait=0.0):
+        t.pump(wait)
+        t.shot(f"{out}/{n[0]:02}-{name}.png")
+        screen = t.text()
+        for label, s in secrets.items():
+            if s.lower() in screen.lower():
+                seen.setdefault(label, []).append(name)
+        marks = [m for m in ("DEMO", "Premium", "Invite link hidden in demo mode", "Make a folder called Demo", "Guest 1", "you", "a friend") if m in screen]
+        print(f"{n[0]:02} {name}: {', '.join(marks) or '-'}")
+        n[0] += 1
+
+    def palette(what, wait=1.0):
+        t.send(b"\x0b", 0.3)
+        t.send(what.encode(), 0.3)
+        t.send(b"\r", wait)
+
+    t.pump(2.5)
+    look("home")
+    if on == any("Secret Song" in l for l in t.screen.display):
+        sys.exit(f"the carried-over song is {'drawn' if on else 'missing'}")
+    t.send(b"\x1b[B", 0.2)  # a key, so the Home view has a selection; then the shelves below
+    for _ in range(6):
+        t.send(b"\x1b[B", 0.1)
+    look("home-scrolled", 0.5)
+    at = t.find("Fake Mixtape")
+    if at:
+        mouse(t, 0, at[0] + 2, at[1]); mouse(t, 0, at[0] + 2, at[1], release=True, wait=1.0)
+        look("playlist")
+        # (#128) a Demo playlist's song played from here: the player shows it (the carried-over one it didn't)
+        sx = t.find("Fake Track 003")
+        if sx:
+            for _ in range(2):  # double-click plays it
+                mouse(t, 0, sx[0] + 2, sx[1], wait=0.03); mouse(t, 0, sx[0] + 2, sx[1], release=True, wait=0.05)
+            look("playing-demo-song", 1.5)
+            if not any("Track 2" in l and "—" in l for l in t.screen.display):
+                sys.exit("the Demo playlist's song played from here isn't shown")
+            # next: the song queued in the normal session plays, under the Demo playlist; demo mode still hides it
+            t.send(b"n", 0.2)
+            look("queued-secret-plays", 1.0)
+            if on and not any("now-playing --follow  # nothing playing" in l for l in t.screen.display):
+                sys.exit("the song queued in the normal session is shown")
+            t.send(b"n", 0.2)
+            look("next-demo-song", 1.0)
+            if not any("Track 1" in l and "—" in l for l in t.screen.display):
+                sys.exit("the Demo playlist's next song isn't shown")
+        mouse(t, 2, at[0] + 2, at[1], wait=0.4)
+        look("library-menu")
+        t.send(b"\x1b", 0.2)
+        # an artist page from a row's artist link: its Shelves hold the private playlist too
+        ax = t.find("Nova Drift")
+        if ax:
+            mouse(t, 0, ax[0] + 1, ax[1]); mouse(t, 0, ax[0] + 1, ax[1], release=True, wait=1.2)
+            look("artist")
+            for _ in range(8):
+                t.send(f"\x1b[<65;{ax[0] + 2};{ax[1] + 4}M".encode() * 3, 0.1)
+            look("artist-shelves", 0.4)
+    at = t.find("Road Trip")
+    if at:
+        mouse(t, 0, at[0] + 2, at[1]); mouse(t, 0, at[0] + 2, at[1], release=True, wait=1.0)
+        look("friends-playlist")
+    t.send(b"\x0c", 0.8)  # Ctrl+L: Search, empty
+    look("search-recent")
+    t.send(b"mix", 1.5)
+    look("search-results")
+    t.send(b"\x1b", 0.3); t.send(b"\x1b", 0.3)
+    t.send(b"d", 0.8)
+    look("devices")
+    t.send(b"j", 1.0)
+    look("jam")
+    t.send(b"\x1b", 0.4)
+    look("jam-chip")
+    palette("stats", 2.0)
+    look("stats")
+    palette("settings")
+    look("settings")
+    t.send(b"\x1b", 0.4)
+    palette("health check")
+    look("health", 0.5)
+    t.send(b"\x1b", 0.4)
+    palette("new playlist")
+    t.send(b"failing list", 0.3)
+    t.send(b"\r", 1.0)
+    look("toast")
+    palette("design", 0.6)
+    for _ in range(3):
+        t.send(b"\x1b[B", 0.3)  # Cockpit: the stream and listening Widgets
+    t.send(b"\r", 1.0)
+    # (a song plays already: the Demo playlist's, or without the switch the carried-over one)
+    look("cockpit-playing", 2.0)
+    print("demo mode" if on else "without the switch", "· secrets drawn:", {k: v[:3] for k, v in seen.items()} or "none")
+    if on and seen:
+        sys.exit(f"demo mode drew personal values: {sorted(seen)}")
     t.send(b"q", 0.5)
 
 
 def popup_wheel(t, out):
     """Wheel events never reach the Panes behind a popup: Devices and Settings are opened over an open list, and a
     notch (three reports, as Ghostty sends) goes inside the popup, on its border and outside it, over the library,
-    the list, the queue and the bars. The highlights behind must not move; the popup's own must."""
+    the list, the queue and the bars. The highlights behind must not move; the popup's highlight must, a row a notch,
+    its list following it (Q279: as over a Pane)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y)
@@ -544,7 +948,7 @@ def popup_wheel(t, out):
             notch(sx, sy, down)
     t.shot(f"{out}/4-settings-wheeled.png")
     lib1 = [r[:3] for r in look()]
-    print("settings: library unchanged:", lib0 == lib1, "| page scrolled:", page0 != list(t.screen.display[3:ROWS - 4]))
+    print("settings: library unchanged:", lib0 == lib1, "| page moved:", page0 != list(t.screen.display[3:ROWS - 4]))
     t.send(b"\x1b", 0.6)
 
     def chosen(title):
@@ -556,18 +960,23 @@ def popup_wheel(t, out):
         usual = max(set(bgs), key=bgs.count)
         return next((t.screen.display[yy][tx:tx + 28].strip(" ›") for yy, c in zip(rows, bgs) if c != usual), None)
 
+    def top_row(title):
+        # the popup's first list row: below its title and the typed line
+        tx, ty = t.find(title)
+        return t.screen.display[ty + 2][tx:tx + 28].strip(" ›")
+
     def wheel_popup(title, shot, spots_down, spots_up):
         px, py = t.find(title)
-        first = chosen(title)
+        first, top = chosen(title), top_row(title)
         bg = look()
         for sx, sy in spots_down(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1))
         t.shot(f"{out}/{shot}-down.png")
-        down = chosen(title)
+        down, top_down = chosen(title), top_row(title)
         for sx, sy in spots_up(px, py):
             notch(min(sx, COLS - 1), min(sy, ROWS - 1), down=False)
         t.shot(f"{out}/{shot}-up.png")
-        print(f"{title}: {first!r} → wheel down → {down!r} → up → {chosen(title)!r} | background unchanged:", look() == bg)
+        print(f"{title}: first row {top!r} → wheel down → {top_down!r} → up → {top_row(title)!r} | highlight {first!r} → {down!r} → {chosen(title)!r} | background unchanged:", look() == bg)
 
     # "add a pane": right-click a Pane's title → the Split row (→ lit) → an empty Pane and the Widget picker on it
     at = t.find("┌ ~/library") or t.find("~/library")
@@ -693,7 +1102,7 @@ def idle(t, out):
     """#17: the palette's preview, at 0.5 s (breaking out) and 5 s (drifting); a key wakes it and is swallowed."""
     t.send(b" ", 1.5)  # play, so the disk and the meters move
     t.apc_log.clear()
-    t.send(b"\x0b", 0.3); t.send(b"show it now", 0.3); t.send(b"\r", 0.5)
+    t.send(b"\x0b", 0.3); t.send(b"idle takeover now", 0.3); t.send(b"\r", 0.5)
     t.shot(f"{out}/0-half-second.png")
     t.pump(4.5)
     t.shot(f"{out}/1-five-seconds.png")
@@ -745,7 +1154,7 @@ def stats(t, out):
     t.shot(f"{out}/3-opened.png")
     print("opened:", [l.strip() for l in t.screen.display if "Nova Drift" in l or "Mira Vale" in l or "Lumen Fields" in l][:1])
     t.send(b"\x1b", 1.0)  # back to Stats
-    print("back on stats:", any("Week" in l and "Month" in l for l in t.screen.display))
+    print("back on stats:", any("This week" in l and "This month" in l for l in t.screen.display))
     t.send(b"q", 0.5)
 
 
@@ -758,7 +1167,9 @@ def swap_in(t, out, title_now, want):
     x, y = at
     for _ in range(14):
         row = t.screen.display[y]
-        if want in row[x - 2:]:
+        # (a narrow Pane cuts its title short: "starfield" shows as "sta…")
+        name = row[x:].split("─")[0].split("◂")[0].strip()
+        if want in row[x - 2:] or (name.endswith("…") and len(name) > 3 and want.startswith(name[:-1])):
             return
         sx = row.find("▸", x)
         mouse(t, 0, sx, y); mouse(t, 0, sx, y, release=True, wait=0.4)
@@ -794,6 +1205,29 @@ def stalls(t, out):
     print("stream Pane:", [l.split("││")[0].strip("│ ").strip() for l in t.screen.display if "kB/s" in l or "60s" in l])
     print("shown once, not per stall:", toasts < 0)
     t.send(b" ", 0.3)
+    t.send(b"q", 0.5)
+
+
+def seed_backup(data, short, account="fake"):
+    """A scratch library backup dated today, the fake Catalogue's account's (`account`): whole, or (#144) with Liked
+    Songs short beside its whole copy and a playlist saved marked incomplete."""
+    os.makedirs(f"{data}/backups", exist_ok=True)
+    b = {"schema": 1, "taken_ms": int(time.time() * 1000), "account": account, "liked": [], "liked_total": 0, "followed": [],
+         "playlists": [{"uri": "spotify:playlist:fake", "name": "Fake List", "tracks": [], "total": 0}]}
+    if short:
+        b["liked_short"] = {"taken_ms": b["taken_ms"], "incomplete": "only 0 of its 3 tracks came back", "total": 3, "tracks": []}
+        b["playlists"][0]["incomplete"] = "the page at 0 came back without its tracks (Something went wrong)"
+    open(f"{data}/backups/library-{time.strftime('%Y-%m-%d')}.json", "w").write(json.dumps(b))
+
+
+def backup_notice(t, out):
+    """#144: Settings with the newest backup short (PTY_BACKUP=whole: whole; =other: another account's); the screen's
+    text goes beside the shot. The backup task reads the backup a couple of seconds after start."""
+    t.pump(3.5)
+    t.send(b"\x0b", 0.3); t.send(b"settings", 0.3); t.send(b"\r", 1.0)
+    t.shot(f"{out}/settings.png")
+    open(f"{out}/screen.txt", "w").write("\n".join(t.screen.display))
+    print("backup line:", [l.strip() for l in t.screen.display if "backup" in l.lower()])
     t.send(b"q", 0.5)
 
 
@@ -898,7 +1332,8 @@ def book(t, out):
 
 
 def queue_wheel(t, out):
-    """The wheel over the queue moves its highlight one song at a time and the list follows (as in the lists, #26)."""
+    """The wheel over the queue moves its highlight one song a notch and the list follows it (Q279; as in the lists,
+    #26)."""
     t.pump(1.0)
     x, y = t.find("♥  Liked Songs")
     mouse(t, 0, x + 2, y); mouse(t, 0, x + 2, y, release=True, wait=0.8)
@@ -974,15 +1409,15 @@ def playlists(t, out):
     t.shot(f"{out}/3-created.png")
     print("opened:", any("Road trip" in l for l in t.screen.display[:6]), "| toast:", [l.strip() for l in t.screen.display if "Created" in l][:1])
     t.send(b"\x0b", 0.3)
-    t.send(b"delete this playlist", 0.3)
+    t.send(b"delete playlist", 0.3)
     t.send(b"\r", 0.4)
     t.shot(f"{out}/4-asks.png")
     print("asks:", [l.strip() for l in t.screen.display if "again within" in l][:1])
     t.send(b"\x0b", 0.3)
-    t.send(b"delete this playlist", 0.3)
+    t.send(b"delete playlist", 0.3)
     t.send(b"\r", 1.0)
     t.shot(f"{out}/5-deleted.png")
-    print("still listed:", any("Road trip" in l for l in t.screen.display))
+    print("still listed:", any("Road trip" in l for l in t.screen.display[:-5]), "| toast:", [l.strip()[-30:] for l in t.screen.display if "Deleted" in l][:1])
     t.send(b"q", 0.5)
 
 
@@ -1007,7 +1442,7 @@ def playlist_details(t, out):
     d = t.screen.display
     print("sidebar renamed:", any("Mixtape II" in l[:30] for l in d), "| title:", any("Mixtape II" in l for l in d[:4]), "| header:", any("Songs for night" in l for l in d[:8]))
     t.send(b"\x0b", 0.3)
-    t.send(b"edit this playlist", 0.3)
+    t.send(b"edit playlist", 0.3)
     t.send(b"\r", 0.4)
     t.send(b"\x15fail", 0.2)
     t.send(b"\r", 1.0)
@@ -1033,9 +1468,11 @@ def playlist_add(t, out):
     add_from_first_row()
     t.shot(f"{out}/0-picker.png")
     px, py = t.find("New playlist")
-    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker
+    lit = lambda: [l.split("›")[-1].strip()[:20] for l in t.screen.display if "› " in l and ("Mixtape" in l or "New playlist" in l)][:1]
+    before = lit()
+    mouse(t, 65, px, py, wait=0.3)  # wheel down over the picker: its highlight moves a row (Q279)
     t.shot(f"{out}/0b-wheeled.png")
-    print("wheel picks:", [l.split("›")[-1].strip()[:20] for l in t.screen.display if "› " in l and "Mixtape" in l][:1], "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
+    print("wheel moves the highlight:", lit() != before, before, "→", lit(), "| list behind still on row 1:", any("› " not in l and " 1  Fake Track 001" in l for l in t.screen.display))
     mouse(t, 64, px, py, wait=0.3)  # and back up
     t.send(b"mix", 0.3)
     t.shot(f"{out}/1-filtered.png")
@@ -1262,8 +1699,9 @@ tree = { split = { axis = "vertical", first = { ratio = 0.43548387 },
 def resize(t, out):
     """The owner's 2026-11-02 report: Home can't be made narrower. A full-screen-sized Cockpit edit (Home | lyrics |
     library along the bottom): drag the Home | lyrics border left, then the border above Home up; a shot after each,
-    and Home's size printed. Also the lyrics Pane dragged by its title onto Home's right edge (a size-only drop: refused,
-    and the bar should say how to resize). Run at PTY_COLS=264 PTY_ROWS=68."""
+    and Home's size printed. Also the lyrics Pane dragged by its title onto Home's right edge: a title dropped on another
+    Pane swaps the two (D87), and Arrange mode stays on (Q70), so Esc twice (Done, then the name prompt). Run at
+    PTY_COLS=264 PTY_ROWS=68."""
     t.pump(1.5)
     t.shot(f"{out}/0-start.png")
     def home_rect():
@@ -1302,15 +1740,25 @@ def resize(t, out):
     t.shot(f"{out}/2-taller.png")
     x, y, right, bottom = home_rect()
     print("home after the top border:", right - x + 1, "x", bottom - y + 1)
-    # the lyrics Pane by its title onto Home's right edge: the same arrangement, only sizes: refused
+    # the lyrics Pane by its title onto Home's right edge: dropped on Home, it swaps with it (D87)
+    home_x = x
     lx, ly = t.find("lyrics")
+    row = t.screen.display[ly]
+    lyrics_x = max(row.rfind("\u250c", 0, lx), row.rfind("\u256d", 0, lx))
     mouse(t, 0, lx + 1, ly)
     for i in range(1, 7):
         mouse(t, 32, lx + 1 - (lx - right + 3) * i // 6, ly + 6 * i // 6, wait=0.15)
     t.pump(0.4)
     mouse(t, 0, right - 2, ly + 6, release=True, wait=0.8)
     t.shot(f"{out}/3-title-drop.png")
-    print("hint shown:", bool(t.find("drag the border between two Panes")))
+    t.send(b"\x1b", 0.6)  # Done: asks for a name
+    t.send(b"\x1b", 0.6)  # kept unnamed
+    t.shot(f"{out}/4-after-arrange.png")
+    lx2, ly2 = t.find("lyrics")
+    row = t.screen.display[ly2]
+    lyrics_now = max(row.rfind("\u250c", 0, lx2), row.rfind("\u256d", 0, lx2))
+    print("title drop swapped lyrics and Home:", lyrics_now == home_x and home_rect()[0] == lyrics_x,
+          f"(lyrics' column {lyrics_x} -> {lyrics_now}, Home's {home_x} -> {home_rect()[0]})")
     # (Ghostty ignores an empty OSC 22: a reset names `text` first)
     print("pointer shapes asked for:", t.osc22)
     t.send(b"q", 0.5)
@@ -1775,8 +2223,8 @@ def widgets_large(t, out):
     about 80×32) and 140×40 (about 46×17)."""
     t.send(b" ", 0.5)  # play: the stream and the processes have something to show
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for _ in range(5):
-        t.send(b"\x1b[B", 0.3)  # past the five designs to the saved layout
+    for _ in range(6):
+        t.send(b"\x1b[B", 0.3)  # past the six built-in designs to the saved layout
     t.send(b"\r", 1.0)
     t.pump(20.0)  # a graph's worth of seconds
     t.shot(f"{out}/0-widgets.png")
@@ -1840,8 +2288,8 @@ def designs(t, out):
 
 
 def karaoke(t, out):
-    """The Karaoke design and Widget: track 2 of the fake Catalogue sings (timed and estimated lines, an instrumental
-    gap, a wrapping line). Shots at moments of the song: the count-in, the ball mid-hop, a line sung out, an estimated
+    """The Karaoke design and Widget: track 2 of the fake Catalogue sings (word-timed and line-only lines, an instrumental
+    gap, a wrapping line). Shots at moments of the song: the count-in, the ball mid-hop, a line sung out, a line-only
     line, the gap, its count-in, the long line. Run it at a few sizes (PTY_COLS/PTY_ROWS); `karaoke-cells` has no
     pixel tier (the ball is a `●` in cells)."""
     t.pump(1.0)
@@ -1857,7 +2305,7 @@ def karaoke(t, out):
     at(3.62, "2-mid-hop")
     at(4.1, "3-mid-hop-2")
     at(6.2, "4-sung-out")
-    at(8.0, "5-estimated")
+    at(8.0, "5-line-only")
     t.send(b"\x1b[1;2C", 0.0)  # Shift+→: seek 5 s on, ~13 s (a bare → moves Home's highlight)
     t0 -= 5
     at(16.5, "6-gap")
@@ -1936,6 +2384,58 @@ def mini(t, out):
     t.send(b"q", 0.5)
 
 
+def gesture(t, out):
+    """D89/#104: a seek-bar drag whose release is never heard (a bare move: it lets go, seeking where it was let go of),
+    a divider held while Ctrl+K opens the palette (the move is kept: Ctrl+Z takes it back, Q103 a), and Ctrl+Z while a
+    divider is held (it takes back that drag, not the edit before it, Q103 b)."""
+    t.pump(1.0)
+    t.send(b" ", 1.0)
+
+    def dump(name):
+        t.shot(f"{out}/{name}.png")
+        with open(f"{out}/{name}.txt", "w") as f:
+            f.write("\n".join(t.screen.display))
+
+    def grip():
+        return t.screen.display[5].index("││") + 1
+
+    # Q103 (a): Ctrl+K while a divider is held, the release in the palette, Esc, Ctrl+Z
+    gx = grip()
+    mouse(t, 0, gx, 12); mouse(t, 32, gx + 4, 12); mouse(t, 32, gx + 8, 12, wait=0.3)
+    t.send(b"\x0b", 0.5)
+    dump("02-palette-over-held-divider")
+    mouse(t, 0, gx + 8, 12, release=True, wait=0.3)
+    t.send(b"\x1b", 0.5)
+    dump("03-palette-closed")
+    t.send(b"\x1a", 0.6)
+    dump("04-ctrl-z")
+    # Q103 (b): one divider move let go, then a second held while Ctrl+Z, then its release
+    gx = grip()
+    mouse(t, 0, gx, 12); mouse(t, 32, gx + 6, 12); mouse(t, 0, gx + 6, 12, release=True, wait=0.5)
+    dump("05-first-move")
+    gx = grip()
+    mouse(t, 0, gx, 12); mouse(t, 32, gx + 5, 12); mouse(t, 32, gx + 10, 12, wait=0.3)
+    dump("06-second-held")
+    t.send(b"\x1a", 0.6)
+    dump("07-ctrl-z-while-held")
+    mouse(t, 0, gx + 10, 12, release=True, wait=0.5)
+    dump("08-released")
+    t.send(b"\x1a", 0.6)
+    dump("09-ctrl-z-again")
+    # last (on main a seek drag left held swallows the next press): the seek bar, the player row's run of ━╸─
+    y = max(i for i, l in enumerate(t.screen.display) if re.search(r"\d:\d\d  [━╸─]", l))
+    x = re.search(r"\d:\d\d  ([━╸─])", t.screen.display[y]).start(1)
+    mouse(t, 0, x + 6, y); mouse(t, 32, x + 20, y); mouse(t, 32, x + 40, y, wait=0.4)
+    dump("10-seek-mid-drag")
+    # the release went to another window: the next we hear is a bare move
+    mouse(t, 35, x + 10, y - 12, wait=0.8)
+    dump("11-seek-unheard-move")
+    # a click on a Pane's body afterwards
+    mouse(t, 0, x + 10, y - 12); mouse(t, 0, x + 10, y - 12, release=True, wait=0.8)
+    dump("12-click-after")
+    t.send(b"q", 0.5)
+
+
 def layouts(t, out, env):
     """#19: swap Widgets (v, ◂ ▸), drag a divider, save the layout, and find it again in a new Client."""
     t.pump(1.0)
@@ -1943,7 +2443,7 @@ def layouts(t, out, env):
     x, y = t.find("fft")
     mouse(t, 0, x + 1, y + 3); mouse(t, 0, x + 1, y + 3, release=True, wait=0.3)  # focus the fft Pane
     t.send(b"v", 0.6)  # fft → levels
-    lx, ly = t.find("loudne")  # the title is cut short ("loudne…") since the arrows moved into it (#43)
+    lx, ly = t.find("┌ lou")  # the title is cut short ("lou…") since the arrows moved into it (#43)
     row = t.screen.display[ly]
     sx = row.index("▸", lx)
     mouse(t, 0, sx, ly); mouse(t, 0, sx, ly, release=True, wait=0.6)  # loudness → next free one
@@ -1973,13 +2473,60 @@ def layouts(t, out, env):
     t2.send(b"\x1b", 0.3); t2.send(b"q", 0.5)
 
 
+def delete_design(t, out, env):
+    """#80, Q151: two Designs of your own saved; in the Design picker, Delete on the one on screen deletes it at once
+    (the picker stays, without it, on "Mine", the Design shown before it, saying `Deleted "Other" · u Undo`), `u` brings
+    it back, Delete again and a click on Undo too; Esc. Ctrl+K → Delete design… deletes "Other" at once, back to "Mine"
+    (the bar offers Ctrl+Z), Ctrl+Z brings it back. Then the picker on a built-in row (its hint without Del). Prints the
+    layouts folder after each step, and the Design on screen (config.toml's ui.layout)."""
+    layouts = lambda: sorted(os.listdir(f"{env['XDG_CONFIG_HOME']}/singularity/layouts"))
+
+    def files():
+        conf = open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml").read()
+        shown = next((l.split("=", 1)[1].strip() for l in conf.splitlines() if l.startswith("layout")), '""')
+        return f"{layouts()} · on screen: {shown}"
+    t.pump(1.0)
+    for name in (b"Mine", b"Other"):
+        t.send(b"\x0b", 0.3); t.send(b"save design", 0.3); t.send(b"\r", 0.4)
+        t.send(name, 0.3); t.send(b"\r", 0.6)
+    print("saved:", files())
+    t.send(b"\x0b", 0.3); t.send(b"pick a design", 0.3); t.send(b"\r", 0.6)
+    t.shot(f"{out}/0-picker-on-own.png")
+    t.send(b"\x1b[3~", 0.8)
+    t.shot(f"{out}/1-deleted-undo-line.png")
+    print("after Del:", files())
+    t.send(b"u", 0.8)
+    t.shot(f"{out}/2-undone.png")
+    print("after u:", files())
+    t.send(b"\x7f", 0.8)  # Backspace, a Mac's delete key
+    x, y = t.find("· u Undo")
+    mouse(t, 0, x + 2, y); mouse(t, 0, x + 2, y, release=True, wait=0.8)
+    t.shot(f"{out}/3-clicked-undo.png")
+    print("after Backspace and a click on Undo:", files())
+    t.send(b"\x1b", 0.6)
+    t.send(b"\x0b", 0.3); t.send(b"delete design", 0.3)
+    t.shot(f"{out}/4-palette.png")
+    t.send(b"\r", 0.8)
+    t.shot(f"{out}/5-deleted-bar.png")
+    print("after the palette's:", files())
+    t.send(b"\x1a", 0.8)  # Ctrl+Z
+    t.shot(f"{out}/6-ctrl-z-back.png")
+    print("after Ctrl+Z:", files())
+    t.send(b"\x0b", 0.3); t.send(b"pick a design", 0.3); t.send(b"\r", 0.6)
+    t.send(b"\x1b[H", 0.6)  # Home: Singularity, built in
+    t.shot(f"{out}/7-picker-built-in.png")
+    t.send(b"\x1b", 0.6)
+    print("at the end:", files())
+    t.send(b"q", 0.5)
+
+
 def tiling(t, out, env):
     """D87, a drag moves contents: drag a Pane's title onto another Pane (a shot while the pointer is still down:
     nothing has moved, the Pane under the pointer is lit with "swap with …" and the Widget's chip follows the pointer;
     another after the release: the two Widgets swapped, every outline where it was), a release on its own Pane and over the top bar (nothing happens), Esc cancelling a drag, a close with the x,
-    a split from the right-click menu with the Widget list, and Arrange mode's keys (Enter picks up, ↑ aims, Enter swaps,
-    + - size). Run it at
-    PTY_COLS=160 PTY_ROWS=48 (the default here)."""
+    a split from the right-click menu with the Widget list, Arrange mode's keys (the first drag left it on: Enter picks
+    up, ↑ aims, Enter swaps, + + size, Esc is Done and its name prompt), the Design picker, and Delete design… on the
+    "(edited)" copy answered yes. Run it at PTY_COLS=160 PTY_ROWS=48 (the default here)."""
     # (the pixel tier's first frames and the fake Catalogue take a while: start once they're there)
     t.pump(6.0)
     t.send(b" ", 0.5)
@@ -1993,22 +2540,31 @@ def tiling(t, out, env):
         x, y = t.find(title)
         return x + 2, y
 
-    def pull(title, to, shot=None, steps=6, hold=False):
+    def until(seen, secs=3.0):
+        # the pixel tier's debug build can lag a few frames behind the pointer: wait for what the step shows
+        end = time.time() + secs
+        while not seen() and time.time() < end:
+            t.pump(0.1)
+
+    def pull(title, to, shot=None, steps=6, hold=False, seen=lambda: False):
         x0, y0 = title_at(title)
         mouse(t, 0, x0, y0)
         for i in range(1, steps + 1):
             mouse(t, 32, x0 + (to[0] - x0) * i // steps, y0 + (to[1] - y0) * i // steps, wait=0.12)
         t.pump(0.3)
+        until(seen)
         if shot:
             t.shot(f"{out}/{shot}")
         if not hold:
             mouse(t, 0, to[0], to[1], release=True, wait=0.5)
 
     t.shot(f"{out}/00-start.png")
-    # 1. onto the queue: the queue lit, "swap with queue", the chip by the pointer; released, the two swap
+    # 1. onto the queue: the queue lit, "swap with queue", the chip by the pointer; released, the two swap. The drag
+    # enters Arrange mode, which makes room for the Tray once (Q47): the queue's title moves up a line meanwhile
     qx, qy = t.find("\u250c queue")
-    pull("stream", (qx + 25, qy + 6), "01-swap-drag.png", hold=True)
+    pull("stream", (qx + 25, qy + 6), "01-swap-drag.png", hold=True, seen=lambda: t.find("swap with queue"))
     print("mid-drag:", "label shown" if t.find("swap with queue") else "NO LABEL", "·", "chip shown" if t.find("\u283f stream") else "NO CHIP")
+    qx, qy = t.find("\u250c queue")
     mouse(t, 0, qx + 25, qy + 6, release=True, wait=0.5)
     t.shot(f"{out}/02-swap-done.png")
     print("after the swap: stream where the queue was" if t.find("\u250c stream") == (qx, qy) else f"stream at {t.find(chr(0x250c) + ' stream')}, the queue was at {(qx, qy)}")
@@ -2038,7 +2594,8 @@ def tiling(t, out, env):
     t.shot(f"{out}/11-before-close.png")
     mouse(t, 0, cx, ly); mouse(t, 0, cx, ly, release=True, wait=0.6)
     t.shot(f"{out}/12-closed.png")
-    # 6. split: right-click a title, the Split row (the second; → lit), pick a Widget for the new empty Pane
+    # 6. split: right-click a title, the Split row (the second; its arrow along the longer side lit, Q30), pick a
+    # Widget (the second) for the new empty Pane
     x0, y0 = title_at("~/library")
     mouse(t, 2, x0, y0); mouse(t, 2, x0, y0, release=True, wait=0.4)
     t.shot(f"{out}/13-title-menu.png")
@@ -2048,33 +2605,50 @@ def tiling(t, out, env):
     t.send(b"\x1b[B", 0.2)
     t.send(b"\r", 0.6)
     t.shot(f"{out}/15-split-done.png")
-    # 7. Arrange mode's keys: the queue (where stream was, bottom left) focused with a click on its body; Enter picks it
-    # up, ↑ aims at the Pane above it, Enter swaps; + + grow its Pane; Esc is Done (its name prompt kept unnamed)
-    t.send(b"m", 0.4)
+    # 7. Arrange mode's keys (still on since the first drag; `m` would leave it, Q70): the queue (bottom left)
+    # focused with a click on its body; Enter picks it up, ↑ aims at the Pane above it, Enter swaps; + + grow its
+    # Pane; Esc is Done: something changed, so it asks for a name
+    print("still arranging:", "ARRANGE" in t.screen.display[ROWS - 1])
     qx, qy = t.find("\u250c queue")
     mouse(t, 0, qx + 6, qy + 3); mouse(t, 0, qx + 6, qy + 3, release=True, wait=0.4)
     t.send(b"\r", 0.3)
     t.send(b"\x1b[A", 0.4)
+    until(lambda: t.find("swap with "))
     t.shot(f"{out}/16-picked-up-aimed.png")
     lab = t.find("swap with ")
-    print("aimed:", t.screen.display[lab[1]][lab[0]:lab[0] + 24].strip() if lab else "NO LABEL", "·", "chip shown" if t.find("\u283f queue") else "NO CHIP")
+    print("aimed:", re.match(r"swap with \w+", t.screen.display[lab[1]][lab[0]:]).group(0) if lab else "NO LABEL", "·", "chip shown" if t.find("\u283f queue") else "NO CHIP")
     t.send(b"\r", 0.4)
     t.shot(f"{out}/17-swapped-up.png")
     print("swapped: the queue moved up from", (qx, qy), "to", t.find("\u250c queue"))
+    def queue_width():
+        x, y = t.find("\u250c queue")
+        return t.screen.display[y].find("\u2510", x) - x + 1
+    before = queue_width()
     t.send(b"+", 0.3); t.send(b"+", 0.3)
     t.shot(f"{out}/18-grown.png")
-    t.send(b"\x1b", 0.5)
-    t.send(b"\x1b", 0.5)
-    # 8. the design list has your design, and the file is on disk
-    t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    t.shot(f"{out}/19-picker.png")
+    print("grown: the queue's Pane", before, "->", queue_width(), "cells wide")
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/19-done-asks.png")
+    print("Done asks for a name:", bool(t.find("Keep your changes as a design")))
+    # Esc on the prompt keeps the edit unnamed, as "Singularity (edited)"
+    t.send(b"\x1b", 0.6)
+    t.shot(f"{out}/20-kept.png")
+    print("after Done: arranging:", "ARRANGE" in t.screen.display[ROWS - 1])
+    # 8. the Design picker lists the "(edited)" copy, and the file is on disk
+    t.send(b"\x0b", 0.3); t.send(b"pick a design", 0.3); t.send(b"\r", 0.6)
+    t.shot(f"{out}/21-picker.png")
+    print("picker lists the copy:", bool(t.find("(edited)")))
     t.send(b"\x1b", 0.3)
     import glob
     files = sorted(glob.glob(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/*.toml"))
     print("layout files:", [os.path.basename(f) for f in files])
-    # 9. Reset design
-    t.send(b"\x0b", 0.3); t.send(b"reset design", 0.3); t.send(b"\r", 0.6)
-    t.shot(f"{out}/20-reset.png")
+    # 9. Delete design… on the "(edited)" copy: asked yes/no, y goes back to the built-in Design (#80)
+    t.send(b"\x0b", 0.3); t.send(b"delete design", 0.3); t.send(b"\r", 0.6)
+    t.shot(f"{out}/22-delete-ask.png")
+    t.send(b"y", 0.6)
+    t.shot(f"{out}/23-deleted.png")
+    files = sorted(glob.glob(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/*.toml"))
+    print("layout files after Delete design:", [os.path.basename(f) for f in files])
     t.send(b"q", 0.5)
 
 
@@ -2450,10 +3024,8 @@ def pane_menu(t, out):
     t.send(b"star", 0.4)
     t.shot(f"{out}/03-picker-typed.png")
     t.send(b"\r", 0.6)
-    # the first edit of a built-in Design asks for a name: Esc keeps it unnamed
-    t.shot(f"{out}/04-replaced-naming.png")
-    t.send(b"\x1b", 0.5)
-    t.shot(f"{out}/05-replaced.png")
+    # (no name prompt after a replace any more: an Esc here would quit the Client)
+    t.shot(f"{out}/04-replaced.png")
     print("after replacing fft:", titles())
     # 4. right-click the lyrics' body: the same menu
     lx, ly = title_at("tail -f lyrics.log")
@@ -2470,8 +3042,9 @@ def pane_menu(t, out):
         t.send(f"\x1b[<65;{px + 6};{py + 4}M".encode(), 0.03)
     t.pump(0.4)
     t.shot(f"{out}/08-picker-on-screen.png")
-    t.send(b"\x1b[A" * 3, 0.4)
-    t.shot(f"{out}/09-picker-on-screen-up.png")
+    # the wheel moves the picker's highlight down into the on-screen part (Q279); typing picks an on-screen Widget
+    t.send(b"loudness", 0.4)
+    t.shot(f"{out}/09-picker-on-screen-typed.png")
     t.send(b"\r", 0.6)
     t.shot(f"{out}/10-swapped.png")
     print("after the swap:", titles())
@@ -2615,6 +3188,41 @@ def paneless(t, out):
     t.send(b"q", 0.5)
 
 
+def quiet(t, out, env):
+    """#187: a screen that stands still while nothing plays is drawn 10 times a second, and a key, playing and a change
+    bring the full rate back. Classic+ (nothing on it moves); the Client logs every frame (`frames.log`). Prints the
+    rates asked for in each stretch and fails if one is wrong."""
+    marks = {}
+    t0 = t.first_output
+    t.pump(4.0)
+    marks["key"] = time.time() - t0
+    t.send(b"\x1b[B", 0.6)  # a key
+    marks["play"] = time.time() - t0
+    t.send(b" ", 2.5)  # a song plays: its clock moves
+    marks["pause"] = time.time() - t0
+    t.send(b" ", 3.0)
+    marks["end"] = time.time() - t0
+    t.send(b"q", 1.0)
+    log = f"{out}/frames.log"
+    # (the log counts from the frame loop's start, a few ms after the Client's first output)
+    frames = [(int(l.split()[0]) / 1e6, int(l.split()[1])) for l in open(log)]
+    def rates(a, b):
+        return sorted({f for at, f in frames if a <= at < b})
+    # (each stretch kept 0.2 s clear of the keys around it)
+    stretches = [("still, nothing playing", marks["key"] - 1.5, marks["key"] - 0.2, [10]),
+                 ("just after the key", marks["key"] + 0.1, marks["key"] + 0.5, [30]),
+                 ("playing", marks["play"] + 0.5, marks["pause"] - 0.2, [30]),
+                 ("paused, still again", marks["end"] - 1.5, marks["end"] - 0.2, [10])]
+    ok = True
+    for name, a, b, want in stretches:
+        got = rates(a, b)
+        print(f"{name}: {got} frames/s asked")
+        ok &= got == want
+    print("quiet rates:", "ok" if ok else "WRONG")
+    if not ok:
+        sys.exit(1)
+
+
 def tiling_fast(t, out, env):
     """Fast drags at `visuals.motion_fps = 240`: a fast sweep across ~5 Panes moves nothing but the highlight (on the
     Pane under the pointer at once) and the chip; Esc ends it; a drop on a short wide Pane swaps. The Client logs every
@@ -2689,7 +3297,8 @@ def tiling_paths(t, out, env):
     mouse(t, 0, lx + 5, ly + 5, release=True, wait=0.6)
     t.shot(f"{out}/02-fling-dropped.png")
     print("fling: home", "in the library's Pane" if t.find("┌ home") == (lx, ly) else f"at {t.find('┌ home')}, the library's Pane is at {(lx, ly)}")
-    t.send(b"\x1b", 0.4)  # the naming prompt: keep it unnamed
+    t.send(b"\x1b", 0.4)  # the drop left Arrange mode on (Q70): Esc is Done, which asks for a name
+    t.send(b"\x1b", 0.4)  # Esc on the name prompt: keep it unnamed
     # 2. rest over the queue (lit, "swap with queue"), then a flick back to Home's old Pane let go at once: it drops
     # where the pointer comes up, not where it rested
     hx2, hy2 = t.find("┌ home")
@@ -2738,7 +3347,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("library", "queue", "lyrics", "artist", "search", "search-recent", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "wheel-burst", "popup-wheel", "wheel-all", "settings", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "arrange-fixes") else "0"
@@ -2755,8 +3364,14 @@ def main():
         env["SINGULARITY_BACKUP_CHECK_SECS"] = "2"
         os.makedirs(env["XDG_DOWNLOAD_DIR"], exist_ok=True)
         seed_listening(env["SINGULARITY_DATA"])
+    if scenario == "backup-notice":
+        env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
+        seed_backup(env["SINGULARITY_DATA"], os.environ.get("PTY_BACKUP") != "whole", "someone" if os.environ.get("PTY_BACKUP") == "other" else "fake")
+        env["SINGULARITY_BACKUP_CHECK_SECS"] = "2"
     if scenario == "stalls":
         env["SINGULARITY_FAKE_STALLS"] = "1"
+    if scenario == "audio-permission":
+        env["SINGULARITY_FAKE_NO_AUDIO_PERMISSION"] = "1"
     if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet"):
         env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
         seed_listening(env["SINGULARITY_DATA"])
@@ -2769,10 +3384,13 @@ def main():
     if scenario == "wheel-all":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity/layouts", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel.toml", "w").write(WHEEL_LAYOUT)
+        # more saved Designs than the Design picker shows
+        for i in range(2, 40):
+            open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wheel-{i}.toml", "w").write(WHEEL_LAYOUT.replace('name = "Wheel"', f'name = "Wheel {i}"'))
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "wheel"\n')
-        # recent searches, more than a short Pane shows
+        # recent searches, more than a short Pane shows (the Client keeps 12 itself, which fit at 120×26)
         os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)
-        open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps([f"recent query {i}" for i in range(12)]))
+        open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps([f"recent query {i}" for i in range(30)]))
     if scenario == "search-recent":
         os.makedirs(f"{env['XDG_STATE_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json", "w").write(json.dumps(["mix", "orbit"]))
@@ -2783,10 +3401,34 @@ def main():
     if scenario.startswith("karaoke"):
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "karaoke"\n')
+    if scenario == "quiet":
+        os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
+        open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "classic"\n')
+        env["SINGULARITY_FRAME_LOG"] = f"{os.path.abspath(out)}/frames.log"
     if scenario == "tiling-fast":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write("schema = 6\n[visuals]\nmotion_fps = 240\n")
         env["SINGULARITY_FRAME_LOG"] = f"{os.path.abspath(out)}/frames.log"
+    # demo mode (D90): `demo` walks every page with the switch on (PTY_DEMO=0: off); PTY_DEMO=1 turns it on for any
+    # other scenario (`wheel-all`), both on the fake account with made-up personal values
+    if scenario == "demo" or os.environ.get("PTY_DEMO") == "1":
+        env["SINGULARITY_FAKE_PERSONAL"] = "1"
+        # (PTY_DEMO=0: no switch at all; the Client refuses a "0" since #167)
+        if os.environ.get("PTY_DEMO") == "0":
+            env.pop("SINGULARITY_DEMO", None)
+        else:
+            env["SINGULARITY_DEMO"] = "1"
+    if scenario == "demo":
+        # the song left playing from a normal session (#128): hidden until a Demo playlist plays
+        env["SINGULARITY_FAKE_CARRYOVER"] = "1"
+        demo_setup(env, out)
+    elif os.environ.get("PTY_DEMO") == "1":
+        # another scenario in demo mode: Liked Songs in the Demo set, and the seeded recent searches in demo mode's file
+        os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
+        open(f"{env['XDG_CONFIG_HOME']}/singularity/demo.toml", "w").write("liked = true\n")
+        recent = f"{env['XDG_STATE_HOME']}/singularity/recent-searches.json"
+        if os.path.exists(recent):
+            shutil.copy(recent, recent.replace(".json", "-demo.json"))
     bus = None
     if scenario == "mpris":
         bus, addr = private_bus(out)
@@ -2825,6 +3467,8 @@ def main():
             return idle(t, out)
         if scenario == "listening":
             return listening(t, out, env)
+        if scenario == "backup-notice":
+            return backup_notice(t, out)
         if scenario == "stats":
             return stats(t, out)
         if scenario == "stats-widgets":
@@ -2855,6 +3499,8 @@ def main():
             return queue_wheel(t, out)
         if scenario == "queue-lift":
             return queue_lift(t, out)
+        if scenario == "gesture":
+            return gesture(t, out)
         if scenario == "playlists":
             return playlists(t, out)
         if scenario == "playlist-cover":
@@ -2871,16 +3517,25 @@ def main():
             return mini(t, out)
         if scenario == "wheel":
             return wheel(t, out)
+        if scenario == "search-wheel":
+            return search_wheel(t, out)
         if scenario == "wheel-burst":
             return wheel_burst(t, out)
+        if scenario == "touchpad":
+            return touchpad(t, out)
         if scenario == "popup-wheel":
             return popup_wheel(t, out)
         if scenario == "wheel-all":
-            return wheel_all(t, out)
+            wheel_all(t, out)
+            return demo_check(out)
+        if scenario == "demo":
+            return demo(t, out, env)
         if scenario == "history":
             return history(t, out)
         if scenario == "meters":
             return meters(t, out)
+        if scenario == "audio-permission":
+            return audio_permission(t, out)
         if scenario == "jam":
             return jam(t, out)
         if scenario == "config":
@@ -2891,6 +3546,8 @@ def main():
             return readme(t, out)
         if scenario == "layouts":
             return layouts(t, out, env)
+        if scenario == "delete-design":
+            return delete_design(t, out, env)
         if scenario == "tiling":
             return tiling(t, out, env)
         if scenario == "paneless":
@@ -2907,6 +3564,8 @@ def main():
             return new_design(t, out, env)
         if scenario == "tiling-fast":
             return tiling_fast(t, out, env)
+        if scenario == "quiet":
+            return quiet(t, out, env)
         if scenario == "tiling-paths":
             return tiling_paths(t, out, env)
         if scenario == "artist":
@@ -2926,6 +3585,27 @@ def main():
             t.send(b"mix", 1.2)
             t.shot(f"{out}/0-search.png")
             t.send(b"q", 0.1)
+            t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.3)
+            t.send(b"q", 0.5)
+            return
+        if scenario == "search-timing":
+            # #126: the Client's share of a search (the fake Catalogue answers at once): last key to results drawn
+            t.pump(1.0)
+            t.send(b"\x0c", 0.3)  # Ctrl+L
+            times = []
+            for i, q in enumerate((b"mix", b"orbit", b"nova")):
+                if i:
+                    t.send(b"\x1b", 0.5)  # Esc: an empty query
+                for c in q[:-1]:
+                    t.send(bytes([c]), 0.08)
+                began = time.time()
+                t.send(q[-1:], 0)
+                want = f"{q.decode()} song 1"
+                while not t.find(want) and time.time() - began < 5:
+                    t.pump(0.005)
+                times.append(round((time.time() - began) * 1000))
+                print(f"“{q.decode()}”: results on screen {times[-1]} ms after the last key")
+            t.shot(f"{out}/0-search.png")
             t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.2); t.send(b"\x1b", 0.3)
             t.send(b"q", 0.5)
             return
@@ -3012,7 +3692,7 @@ def main():
             t.send(b" ", 2.0)  # pause: bars fall and stop
             t.shot(f"{out}/1-paused.png")
             # and stay still: the meters 2 s later (the black hole turns and the rain drifts by design: not compared)
-            top = next(i for i, l in enumerate(t.screen.display) if "loudne" in l)
+            top = next(i for i, l in enumerate(t.screen.display) if "┌ lou" in l)  # (its title is cut short: "lou…")
             still = t.screen.display[top:]
             t.pump(2.0)
             print("paused loudness/fft still:", still == t.screen.display[top:])
@@ -3054,7 +3734,7 @@ def main():
                 mouse(t, 64, bx + 5, y)  # wheel up: +1 s each
             t.pump(0.6)
             t.shot(f"{out}/3-wheel.png")
-            t.send(b"\x1b[1;2D", 0.6)  # Shift+Left: -1 s
+            t.send(b"\x1b[1;2D", 0.6)  # Shift+Left: -5 s
             t.shot(f"{out}/4-shift-left.png")
         else:
             # pixel mode: aim for 1:37 of the 3:20 fake track with a sub-cell pointer

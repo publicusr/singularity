@@ -3,9 +3,10 @@
 //! with no catch-all arm. A new Widget or page can't be added without saying what the wheel does over it, and the test
 //! in `wheel/tests.rs` wheels every one of them at a size where it holds more than fits and checks that it moved.
 //!
-//! Lists move their highlight (`scroll::moved`; Shift: a page) and show a window that follows it (`scroll::window`),
-//! text scrolls (`scroll::TextScroll`), a view that follows the song is held for a while (`scroll::Follow`). Wheeling a
-//! Pane that scrolls focuses it, as a click does, so its highlight shows.
+//! The wheel and the touchpad move a list's highlight a row a step, as ↑ and ↓ do (Q279; Shift: a page), and the view
+//! follows it (`scroll::moved`, `scroll::window`); the pointer moving over a row of a focused list highlights it, a
+//! click picks it. Text scrolls (`scroll::TextScroll`), a view that follows the song is held for a while
+//! (`scroll::Follow`). Wheeling a Pane that scrolls focuses it, as a click does, so its highlight shows.
 
 use crate::app::{App, Hit, Page};
 use crate::scroll::moved;
@@ -17,7 +18,7 @@ impl App {
     /// Widget decides here: no catch-all arm.
     pub(crate) fn pane_wheel(&mut self, w: Widget, x: u16, y: u16, rows: i32, coarse: bool) {
         // a Pane showing its needs line: nothing it hides moves (#36)
-        if self.layout.pane_of(w).is_some_and(|p| self.short_panes.contains(&p)) {
+        if self.layout.pane_of(w).is_some_and(|p| self.pane_is_short(p)) {
             return;
         }
         match w {
@@ -82,9 +83,13 @@ impl App {
             // popular tracks on top, Shelves below: over a track (or with no Shelves) the highlight, else the Shelves
             Page::Artist(a) => {
                 let n = a.page.as_ref().map_or(0, |p| p.top_tracks.len());
-                if n > 0 && (on_song || a.feed.shelves.is_empty()) {
-                    a.top_sel = moved(a.top_sel, rows * if coarse { 5 } else { 1 }, n);
+                let step = rows * if coarse { 5 } else { 1 };
+                if n > 0 && (on_song || a.feed.shelves.is_empty()) && (a.feed.shelves.is_empty() || !a.top_stop(step)) {
+                    a.top_sel = moved(a.top_sel, step, n);
+                    a.top_lit = true;
                 } else {
+                    // (over the tracks with the highlight on the last one, or on the first going up, the Shelves below
+                    // move, as under Search's songs: #181)
                     self.shelves_wheel(x, y, rows, coarse);
                 }
             }
@@ -99,18 +104,23 @@ impl App {
                 }
                 let n = s.songs();
                 // a short Pane shows the songs or the Shelves: the wheel goes on from the last song into the Shelves,
-                // and back up from their top
+                // and back up from their top row to the last song, as ↓ and ↑ do
                 let shelves = !s.feed.shelves.is_empty();
                 if s.short && shelves && step > 0 && on_song && s.track_sel.is_some_and(|i| i + 1 >= n) {
                     s.track_sel = None;
-                    s.shelves.move_sel(0, 0);
-                } else if s.short && n > 0 && step < 0 && s.shelves.sel.is_some() && s.shelves.offset == 0 {
+                    s.shelves.enter_from_above();
+                } else if s.short && n > 0 && step < 0 && s.shelves.on_top_row() {
                     s.shelves.sel = None;
                     s.track_sel = Some(n - 1);
-                } else if n > 0 && (on_song || s.feed.shelves.is_empty()) {
+                } else if s.short && n > 0 && step < 0 && s.shelves.sel.is_some() && s.shelves.offset == 0 {
+                    // the Shelves at their top, the highlight lower down: it climbs a row a step to the top row
+                    s.shelves.move_sel(0, -1);
+                } else if n > 0 && (on_song || s.feed.shelves.is_empty()) && (s.short || !shelves || !s.songs_stop(step)) {
                     s.track_sel = Some(s.track_sel.map_or(0, |i| moved(i, step, n)));
                     s.shelves.sel = None;
                 } else {
+                    // (over the songs with the highlight on the last one, or on the first going up, the Shelves below
+                    // move: #176)
                     self.shelves_wheel(x, y, rows, coarse);
                 }
             }
@@ -124,11 +134,18 @@ impl App {
     }
 
     /// The Shelves of the page on show (Home, an artist's, the search results'): by lines, or with Shift over a Shelf
-    /// sideways.
+    /// sideways. A highlighted Card the view leaves behind goes to the nearest one on show (D93); on an artist's page
+    /// the Shelves then hold the keys again.
     fn shelves_wheel(&mut self, x: u16, y: u16, rows: i32, coarse: bool) {
-        match self.home_row_at(x, y) {
-            Some(row) if coarse => self.feed_view().scroll_shelf(row, rows),
-            _ => self.feed_view().scroll_lines(rows * 2),
+        let at = self.home_row_at(x, y);
+        let v = self.feed_view();
+        match at {
+            Some(row) if coarse => v.scroll_shelf(row, rows),
+            _ => v.scroll_lines(rows * 2),
+        }
+        v.keep_in_view();
+        if let Some(a) = self.page.artist_mut() {
+            a.top_lit = false;
         }
     }
 }

@@ -8,35 +8,36 @@ through Spotify Soloist, and built-in audio-reactive visuals.
 ### Backends
 
 **Engine**:
-The thing that actually decodes and plays audio: Spotify Soloist (SoloistEngine: on Linux, or on macOS in the
-Soloist VM, D55), librespot inside the Daemon (LibrespotEngine, D52; the macOS default since D54), or the official
-Spotify app, started hidden (AppEngine, D51), each on either OS. Whichever runs is "this computer" in the device list;
-`[engine] kind` picks it (`auto`: Soloist on Linux, librespot on macOS).
+The thing that actually decodes and plays audio: Spotify Soloist (SoloistEngine: on Linux and Apple Silicon Macs,
+Q188), librespot inside the Daemon (LibrespotEngine, D52), or the official Spotify app, started hidden (AppEngine,
+D51), each on either OS. Whichever runs is "this computer" in the device list; `[engine] kind` picks it (`auto`:
+Soloist where Spotify ships it, librespot elsewhere, such as an Intel Mac: Q190).
 _Avoid_: player backend, daemon, streamer
 
 **AppEngine**:
 The Engine that is the official Spotify desktop app, started hidden and driven over Connect; what it plays is read
-from the Connect cluster. The lossless choice on macOS.
+from the Connect cluster. The lossless choice on an Intel Mac.
 _Avoid_: DesktopAppEngine (its old name), Spotify engine
 
 **LibrespotEngine**:
 The Engine that is librespot (a Connect receiver and player) running inside the Daemon, on Linux and macOS alike: the
-light choice and the macOS default (D54), at most 320 kbps, never lossless. Driven over Connect like the AppEngine; its samples feed the AudioTap
+light choice and the default where Soloist has no build (an Intel Mac), at most 320 kbps, never lossless. Driven over Connect like the AppEngine; its samples feed the AudioTap
 directly (the tap's *Feed*).
 _Avoid_: built-in player (fine in UI text, not as a term), spotifyd
 
-**Soloist VM**:
-Soloist (Linux-only) run on macOS inside a small Linux VM the Daemon manages (`kind = "soloist"` there, D55): the
-SoloistEngine behind the VM's Soloist runner. Its audio comes to the Daemon over vsock and plays from there.
-_Avoid_: Linux VM engine, "the VM Engine" (the Engine is still Soloist)
+**Soloist VM** (retired, Q189):
+Soloist's Linux build run on macOS inside a small Linux VM the Daemon managed (D55), until Spotify's Mac build
+replaced it (Q188). Only history refers to it.
+_Avoid_: using it for the native Mac Soloist
 
 **Process tap**:
-The macOS AudioTap source for the Spotify app as Engine (#67): Core Audio's per-process capture, which needs the
-"System Audio Recording Only" permission for the terminal Singularity runs in.
+The macOS AudioTap source for an Engine that is another process, the Spotify app (#67) or Soloist (Q191): Core
+Audio's per-process capture, which needs the "System Audio Recording Only" permission for the terminal Singularity
+runs in.
 _Avoid_: screen recording, loopback
 
 **Feed**:
-The AudioTap's in-process input: an Engine that plays from the Daemon (librespot, the Soloist VM) or the process tap
+The AudioTap's in-process input: an Engine that plays from the Daemon (librespot) or the process tap
 hands it samples, only while a Client shows audio Widgets.
 
 **Platform seam**:
@@ -50,8 +51,8 @@ programs the Daemon runs, the audio output's name, and the socket's folder (App 
 _Avoid_: port, backend
 
 **Soloist runner**:
-Where Soloist runs and how it is kept alive: on Linux a local process that dies with the Daemon, on macOS the Soloist
-VM. It starts Soloist, says its version and WebSocket address, keeps its build current, announces it for pairing, and
+Where Soloist runs and how it is kept alive: a local process that dies with the Daemon (on macOS, one left behind by
+a killed Daemon is stopped at the next start). It starts Soloist, says its version and WebSocket address, keeps its build current, announces it for pairing, and
 stops it with the Daemon. The Soloist session (one run's state machine) talks to Soloist through it (D89).
 _Avoid_: VM host, launcher
 
@@ -75,8 +76,9 @@ says so (D89).
 _Avoid_: dirs, paths (in prose)
 
 **Shown Design**:
-The Design on screen: a built-in one or one of yours, its saved file, its "(edited)" copy, and what undo and Reset
-bring back. Editing a built-in Design keeps the edit as "<Design> (edited)"; the built-in never changes (D87 Q33, D89).
+The Design on screen: a built-in one or one of yours, its saved file, its "(edited)" copy, what undo brings back and
+what Delete design leaves. Editing a built-in Design keeps the edit as "<Design> (edited)"; the built-in never changes
+(D87 Q33, D89).
 _Avoid_: current layout, active design
 
 **Screen plan**:
@@ -87,7 +89,8 @@ _Avoid_: hit map, layout (that's the Arrangement)
 
 **Widget catalogue**:
 Every Widget's fixed facts in one place: its title, smallest size, swap group, whether the Widget picker offers it,
-whether it is Required, whether it is the black hole, whether it draws its own frame, and how it is drawn (D89).
+whether it is Required, whether it is the black hole, whether it draws its own frame, whether it moves with the music
+(needs its spectrum), and how it is drawn (D89).
 _Avoid_: registry
 
 **Gesture**:
@@ -125,6 +128,19 @@ _Avoid_: server, backend, service
 `singularity`, a terminal window that connects to the Daemon and draws the interface. Several can run at once.
 _Avoid_: frontend, TUI (as a noun for the process)
 
+**Demo mode**:
+A Client started with `--demo` (or `SINGULARITY_DEMO=1`) for recording videos on the owner's own account: it shows a
+DEMO chip and hides or replaces anything personal (account and friends' names, device names, the Jam link, paths,
+the library outside the Demo set, Home beyond the Demo set, the song playing until it's from the Demo set or played
+from that Client, real stats, recent searches) while music, Widgets and Designs work as usual. Only that Client changes; the Daemon and other Clients don't (D90).
+_Avoid_: privacy mode, streamer mode, incognito
+
+**Demo set**:
+What the library shows in Demo mode: the playlists in a Spotify folder called "Demo", plus the albums, artists,
+podcasts and audiobooks (and Liked Songs, if turned on) listed in `demo.toml` in the config folder (D90). Home in Demo
+mode is built from it alone: its playlists, the albums and artists their songs are on, Liked Songs (Q155, Q157).
+_Avoid_: demo library, allow-list (that's only the `demo.toml` half)
+
 **Now playing**:
 What is playing and on which device (this computer's Engine, or another device Singularity follows over Connect),
 the same for every Client. The Now playing Widget shows it.
@@ -144,12 +160,17 @@ _Avoid_: external event, override
 **Quiet moment**:
 When the SoloistEngine may restart Soloist into a staged build: at once while paused or idle, and otherwise only
 between tracks when the Daemon's own command (Play, Next, Previous, TogglePlay) caused the change — a remote change is
-not an invitation to restart (D63).
+not an invitation to restart (D63). Never in the first 60 s from the SoloistEngine's start, nor within 10 s of a play,
+play/pause toggle, skip or seek of ours that its own track change hasn't confirmed (#205); the build then waits for
+the next one.
 _Avoid_: safe restart, idle window
 
 **Handover**:
 What one Soloist run leaves for the next when the Daemon restarts it (into a new Build, or for a stuck stream): where
-playback was, so it carries on there, and when the last stuck-stream restart was.
+playback was (playing or paused as the user last asked, if that's under 10 s old and Soloist hasn't reported any
+status since: a reported status ends it, D63), so it carries on there, and when the last stuck-stream restart was.
+Connect handing the same track back paused after the restart is our old state: the resume goes ahead only to play it
+again. Another track, the track playing, or any change after that first report cancels it (#205).
 _Avoid_: restart state, carry-over
 
 **Jam**:
@@ -188,7 +209,9 @@ _Avoid_: search box, search field, omnibox
 
 **Recent search**:
 A query run before, kept on this computer only and listed newest first under the Search bar while it's empty.
-Picking one runs it again at once (D74).
+Picking one runs it again at once (D74). A search is kept once one of its results is used (played, opened, its artist
+link, its menu, its ♥), or when Esc clears it or Search is left while its results show: one entry per search, never
+one per typing pause (Q210).
 _Avoid_: history, search history
 
 **Track list**:
@@ -213,7 +236,9 @@ _Avoid_: history (Spotify's own "recently played" is something else), stats
 
 **Library backup**:
 The nightly JSON copy of Liked Songs and every playlist the account owns (followed playlists by name and link only),
-kept in the LocalStore: the last 14 days plus the first of each month for a year.
+kept in the LocalStore: the last 14 days plus the first of each month for a year. A list that doesn't come back whole
+keeps its last whole copy (the same account's) with the newest short one beside it, or is saved marked incomplete;
+Settings then shows one line about it while that account is logged in, until a backup comes out whole.
 _Avoid_: export (that's the one-file copy the owner asks for), snapshot
 
 **LocalStore**:
@@ -263,7 +288,9 @@ _Avoid_: module, applet, panel
 
 **Karaoke Widget**:
 A Widget that shows the line being sung big, fills its words with the accent as they are sung and bounces a ball from
-word to word, landing on each as it starts; dots count a line in after an instrumental. It scales from one row to
+word to word, landing on each as it starts (a word followed by a pause fills as long as it is sung, and the ball waits at
+its end); a line without *word timing* lights whole at its time, the ball resting. Dots count a line in after an
+instrumental. It scales from one row to
 *big text* on the pixel tier (the marquee's pixel font on the cell tier).
 _Avoid_: sing-along view, karaoke mode
 
@@ -276,9 +303,14 @@ the Pane, or the cell tier keeps terminal text.
 _Avoid_: pixel font (the marquee's 3×5 blocks), big font
 
 **Word timing**:
-When each word of a lyrics line is sung. *Exact* when the lyrics come with it (LRCLIB's word-synced Lyricsfile,
-enhanced LRC), else *estimated*: the song's syllables at one *pace* fitted over all its lines, each line's words
-from its start, its last word held; the Karaoke Widget says which.
+When each word of a lyrics line is sung: the lyrics come with it (LRCLIB's word-synced Lyricsfile, enhanced LRC) or
+not, and the Karaoke Widget says which ("no word timing"). LRCLIB times word starts; in a quick song (its *pace*, the
+median time a syllable between word starts, under 200 ms: rap) a word's sung length is its syllables at a generous
+multiple of the pace, the rest until the next word a pause (a script whose syllables can't be counted, such as Thai or
+CJK, never pauses so); a slower song's words fill to the next. A line whose word times bunched up quicker than anyone
+sings (half its words under 40 ms a syllable apart) counts as without word timing. Without word timing a line is lit
+whole when its first word would be sung; when it is sung out is still estimated (its syllables at one pace fitted over
+all the song's lines), for staging the next line.
 _Avoid_: syllable sync (Spotify's unused `SYLLABLE_SYNCED`), word sync
 
 **Lyrics delay**:
@@ -341,6 +373,13 @@ A Layout preset shipped together with the Themes made for it: Singularity (defau
 Terminal, Karaoke. Picking a Design sets the layout, its own Theme and its Disk look; its Palette variants are a `t` away.
 A layout you saved ("Save design as…") is a Design of your own: it remembers the Theme it was saved with.
 _Avoid_: skin, mode, look (that's the Disk look)
+
+**Delete design**:
+Deleting the Design on screen (Ctrl+K, or Delete in the Design picker): a Design of your own goes at once, to the
+Design picked before it (its built-in Design if that file has gone too; none, the default Singularity), and can be undone (Ctrl+Z, or the picker's Undo while it is open; Q151); "<Design> (edited)" is
+asked about first (yes/no) and gives way to its built-in Design. Built-in Designs have none. It replaced "Reset
+design" (#80, Q72/Q75).
+_Avoid_: reset design, remove layout
 
 **Free tiling**:
 Rearranging a Design by hand, in two separate kinds of edit: the *contents* (drag a Pane's title onto another Pane to

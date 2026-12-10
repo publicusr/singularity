@@ -51,7 +51,7 @@ const ROWS: usize = 16;
 impl App {
     /// Whether Pane `id` offers Replace widget… (Home's doesn't: the main Pane keeps Home).
     pub fn can_replace(&self, id: PaneId) -> bool {
-        self.layout.get(id).is_some_and(|p| p.widget != Some(Widget::Home))
+        self.layout.get(id).is_some_and(|p| !crate::arrangement::required(p.widget))
     }
 
     /// Open the Widget picker on Pane `id` (Home's says why not).
@@ -77,7 +77,7 @@ impl App {
     pub fn widget_choices(&self) -> Vec<Choice> {
         let Some(p) = self.widget_picker() else { return vec![] };
         let q = p.query.trim().to_lowercase();
-        let named = |c: &Choice| format!("{} {}", crate::ui::pane_name(self.design, c.widget), c.widget.name()).to_lowercase();
+        let named = |c: &Choice| format!("{} {}", crate::ui::pane_name(self.shown.design(), c.widget), c.widget.name()).to_lowercase();
         let all = if p.tray { self.tray_choices() } else { self.choices_for(p.target) };
         let mut rows: Vec<Choice> = all.into_iter().filter(|c| crate::app::fuzzy(&named(c), &q)).collect();
         // within each part: what you typed at the start first, then anywhere, then loose matches
@@ -193,16 +193,10 @@ impl App {
     }
 }
 
-/// Every Widget a picker can offer, once each, in its order (the black holes only if `hole_free`).
+/// Every Widget a picker can offer (the Widget catalogue's fact), once each, in its order (`Widget::ALL`'s; the black
+/// holes only if `hole_free`).
 fn offered(hole_free: bool) -> Vec<Widget> {
-    let extra = [Widget::Library, Widget::Queue, Widget::Lyrics].into_iter().chain(if hole_free { vec![Widget::Well, Widget::Hole] } else { vec![] });
-    let mut out: Vec<Widget> = vec![];
-    for w in crate::layouts::all_widgets().chain(extra) {
-        if !out.contains(&w) {
-            out.push(w);
-        }
-    }
-    out
+    Widget::ALL.iter().copied().filter(|w| crate::widget_catalogue::facts(*w).offered && (hole_free || !is_hole(Some(*w)))).collect()
 }
 
 /// The rows the list draws: each choice, and the line before the first on-screen one (where there are both).
@@ -215,6 +209,12 @@ fn lines(rows: &[Choice]) -> Vec<Option<usize>> {
         out.push(Some(i));
     }
     out
+}
+
+/// The line the Widget picker's highlight is on (the line between the lists is one).
+pub fn sel_line(app: &App) -> usize {
+    let sel = app.widget_picker().map_or(0, |p| p.sel);
+    lines(&app.widget_choices()).iter().position(|l| *l == Some(sel)).unwrap_or(0)
 }
 
 pub fn rect(area: Rect, app: &App) -> Rect {
@@ -242,7 +242,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     text(buf, inner.x + 1, inner.y, inner.width.saturating_sub(2), &format!("› {query}▏"), th.s(th.fg).add_modifier(Modifier::BOLD));
     let list = lines(&rows);
     let shown = (inner.height.saturating_sub(2) as usize).max(1);
-    let at = list.iter().position(|l| *l == Some(sel)).unwrap_or(0);
+    let at = sel_line(app);
     let first = crate::scroll::window(at, shown, list.len());
     for (k, line) in list.iter().enumerate().skip(first).take(shown) {
         let y = inner.y + 1 + (k - first) as u16;
@@ -263,7 +263,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
             (false, false) => th.s(th.fg),
         };
         blank(buf, inner.x, y, inner.width, st);
-        text(buf, inner.x + 2, y, 28, &crate::ui::pane_name(app.design, c.widget), st);
+        text(buf, inner.x + 2, y, 28, &crate::ui::pane_name(app.shown.design(), c.widget), st);
         text(buf, inner.x + 31, y, inner.width.saturating_sub(33), c.widget.name(), if i == sel { st } else { th.s(th.dim) });
         // too big for this Pane: the line it would show there
         if room.is_some_and(|r| crate::needs::too_small(c.widget, r)) {

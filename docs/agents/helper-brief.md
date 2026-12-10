@@ -21,6 +21,13 @@ it names first.
 - PR base is the integration branch, never `main`. Draft until `run-hidden tools/check.sh` is green.
 - Commit messages say what changed for the user; end them with the attribution line from the session. No `Closes #N`
   on an integration branch (the issue closes when it reaches `main`); write `Part of #N`.
+- Commit only as `publicusr <153654164+publicusr@users.noreply.github.com>`: set it repo-local
+  (`git config user.name` / `user.email`) before the first commit, and check `git log -1 --format='%an <%ae>'`. A
+  machine's default identity carries its host name into public history; `tools/integrate.sh` refuses any other.
+- Never rewrite shared history (`v1`, `main`, a pushed branch others build on) without the owner's go-ahead. If it's
+  approved: no `git filter-repo` or `filter-branch` over whole branches (they strip GitHub's signatures and re-hash
+  shared commits). Rebuild only the affected commits and their descendants, then before force-pushing check that every
+  tree is unchanged and that `origin/main` is still an ancestor of `v1`; push with `--force-with-lease`.
 - **Keep the PR body current**: done, left to do, judgement calls, questions for the owner, before/after images
   (paths under `$TMPDIR`, never in the repo). Update it after every commit, so another agent can pick it up.
 - If your context runs low, stop at a green, coherent point, commit, push, and write in the PR body what's left.

@@ -287,6 +287,39 @@ impl HomeView {
         self.reveal();
     }
 
+    /// The highlight comes into the Shelves from the songs above them (a short search Pane, D93): the view goes back
+    /// to their top, and the top row's first Card on show lights.
+    pub fn enter_from_above(&mut self) {
+        let Some(row) = self.rows.first() else { return };
+        self.offset = 0;
+        self.on_bar = false;
+        let c = self.row_first(0).min(row.cards.len() - 1);
+        self.sel = Some(self.rows[0].cards[c]);
+    }
+
+    /// The wheel scrolled the view (D93): a highlighted Card that left it goes to the nearest Card still in view, in
+    /// the same on-screen column, so keys never act on a Card that can't be seen. A row counts as in view when its
+    /// Cards are whole on screen; with none whole, when they show at all.
+    pub fn keep_in_view(&mut self) {
+        let Some((r, c)) = self.sel_pos() else { return };
+        let (lo, hi) = (self.offset, self.offset + self.height.max(1));
+        let whole = |i: usize| self.row_y(i) >= lo && self.row_y(i) + self.content(i) <= hi;
+        let some = |i: usize| self.row_y(i) < hi && self.row_y(i) + self.content(i) > lo;
+        let pick = |shown: &dyn Fn(usize) -> bool| (0..self.rows.len()).filter(|&i| shown(i)).min_by_key(|&i| i.abs_diff(r));
+        let Some(to) = pick(&whole).or_else(|| pick(&some)) else { return };
+        let col = c.saturating_sub(self.row_first(r));
+        let (first, row) = (self.row_first(to), &self.rows[to]);
+        let shown = if row.kind == RowKind::Shelf { row.per_view } else { row.cards.len() };
+        let c = if to == r { c.clamp(first, first + shown - 1) } else { first + col.min(shown - 1) };
+        self.sel = Some(row.cards[c.min(row.cards.len() - 1)]);
+    }
+
+    /// Row `i`'s Cards, in lines (its trailing gap may hang off the view).
+    fn content(&self, i: usize) -> u16 {
+        let row = &self.rows[i];
+        if row.kind == RowKind::Shortcuts { TILE_H } else { row.height.saturating_sub(1) }
+    }
+
     /// Whether the selection is on the top row.
     pub fn on_top_row(&self) -> bool {
         self.sel_pos().is_some_and(|(r, _)| r == 0)
@@ -303,8 +336,7 @@ impl HomeView {
     pub fn reveal(&mut self) {
         let Some((r, c)) = self.sel_pos() else { return };
         // the whole row in view (its trailing gap may hang off)
-        let (top, h) = (self.row_y(r), self.rows[r].height);
-        let content = if self.rows[r].kind == RowKind::Shortcuts { TILE_H } else { h.saturating_sub(1) };
+        let (top, content) = (self.row_y(r), self.content(r));
         let height = self.height.max(1);
         if top < self.offset {
             self.offset = top;
@@ -529,7 +561,7 @@ mod tests {
 
     fn feed() -> HomeFeed {
         let card = |n: usize| Card { uri: format!("spotify:playlist:{n}"), name: format!("Mix {n}"), subtitle: String::new(), image_url: None, kind: "playlist".into() };
-        let shelf = |kind: &str, n: usize| Shelf { title: kind.into(), kind: kind.into(), cards: (0..n).map(card).collect() };
+        let shelf = |kind: &str, n: usize| Shelf { id: String::new(), title: kind.into(), kind: kind.into(), cards: (0..n).map(card).collect() };
         HomeFeed { fetched_unix_ms: 0, shelves: vec![shelf("shortcuts", 8), shelf("shelf", 10), shelf("shelf", 3), shelf("feed", 1), shelf("feed", 1), shelf("feed", 1)] }
     }
 
@@ -538,7 +570,7 @@ mod tests {
         // (D68, D69) 10 shortcuts in a Pane with room for 3 a line, and a one-Card Shelf ("New release from …")
         let mut f = feed();
         f.shelves[0].cards.extend(feed().shelves[0].cards.iter().take(2).cloned());
-        f.shelves.insert(1, Shelf { title: "New release".into(), kind: "shelf".into(), cards: feed().shelves[0].cards[..1].to_vec() });
+        f.shelves.insert(1, Shelf { id: String::new(), title: "New release".into(), kind: "shelf".into(), cards: feed().shelves[0].cards[..1].to_vec() });
         let (rows, _) = rows(&f, 64, 30, 2.0);
         let short: Vec<usize> = rows.iter().filter(|r| r.kind == RowKind::Shortcuts).map(|r| r.per_view).collect();
         assert_eq!(short, [3, 3, 3, 1], "the last line's one tile takes the whole width");
@@ -675,7 +707,7 @@ mod tests {
         v.scroll.insert(1, 2);
         // a Shelf arrives on top and the selected Card moves one along
         let mut new = old.clone();
-        new.shelves.insert(0, Shelf { title: "New".into(), kind: "shelf".into(), cards: feed().shelves[2].cards.clone() });
+        new.shelves.insert(0, Shelf { id: String::new(), title: "New".into(), kind: "shelf".into(), cards: feed().shelves[2].cards.clone() });
         let first = new.shelves[2].cards.remove(0);
         new.shelves[2].cards.push(first);
         v.refeed(&old, &new);

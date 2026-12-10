@@ -13,7 +13,7 @@ const H: u16 = 48;
 
 fn render(app: &mut App) -> String {
     let mut t = Terminal::new(TestBackend::new(W, H)).unwrap();
-    t.draw(|f| crate::ui::draw(f, app)).unwrap();
+    t.draw(|f| crate::ui::frame(f, app)).unwrap();
     let buf = t.backend().buffer().clone();
     (0..H).map(|y| (0..W).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
@@ -102,10 +102,15 @@ fn without_a_library_pane_your_library_opens_it_as_a_popup() {
     // a folder only says why it doesn't open; the popup stays
     palette(&mut a, "your library");
     render(&mut a);
+    let sel = a.sidebar.sel;
+    mouse(&mut a, MouseEventKind::ScrollDown, 0, 0);
+    assert_eq!(a.sidebar.sel, sel + 1, "the wheel moves its highlight (Q279)");
+    mouse(&mut a, MouseEventKind::ScrollUp, 0, 0);
+    assert_eq!(a.sidebar.sel, sel);
     for _ in 0..5 {
-        mouse(&mut a, MouseEventKind::ScrollDown, 0, 0);
+        key(&mut a, KeyCode::Down);
     }
-    assert_eq!(a.sidebar.sel, crate::sidebar::FIXED + 2, "the wheel moves its highlight, to its end");
+    assert_eq!(a.sidebar.sel, crate::sidebar::FIXED + 2, "↓ moves it, to its end");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.modal(), Some(Modal::Library));
     assert!(a.toast.as_ref().is_some_and(|(t, _)| t.contains("Folders")), "{:?}", a.toast);
@@ -191,7 +196,7 @@ fn esc_mid_drag_ends_the_queue_popups_drag_too() {
     mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), x, to);
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.modal(), None);
-    assert!(a.queue_drag.is_none(), "the drag ended with the popup");
+    assert!(a.gesture.is_none(), "the drag ended with the popup");
     // the pointer goes on and lets go: nothing moves out of sight
     mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), x, to);
     mouse(&mut a, MouseEventKind::Up(MouseButton::Left), x, to);

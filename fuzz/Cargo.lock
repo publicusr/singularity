@@ -2799,7 +2799,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "singularity-config"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "toml_edit",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "singularity-proto"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2828,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "singularityd"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "block2",

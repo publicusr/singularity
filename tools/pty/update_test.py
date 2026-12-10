@@ -98,6 +98,7 @@ def started():
 
 
 d = subprocess.Popen([f"{shot.BIN}/singularityd", "--fake-catalogue", f"{shot.ROOT}/crates/client/tests/fixtures/home.json"], env=env, stderr=open(f"{out}/daemon.log", "w"))
+daemon_up = time.time()
 try:
     time.sleep(1.5)
     t = shot.Term(env)
@@ -119,6 +120,10 @@ try:
     staged = os.path.exists(f"{inst}.new/build.json")
     t.shot(f"{out}/1-staged-still-v1.png")
     print("staged:", staged, "| running builds:", started(), "| still playing:", "❚❚" in t.text())
+    # no update restart in the first minute from the Soloist Engine's start (#205): still v1 then (6 s margin: the
+    # Engine starts after the Daemon process, and hidden runs are slow)
+    t.pump(max(0.0, daemon_up + 66 - time.time()))
+    print("after the start-up window:", started(), "| still playing:", "❚❚" in t.text())
     # the next track: the moment to switch
     t.send(b"n", 4.0)
     t.shot(f"{out}/2-next-track-v2.png")

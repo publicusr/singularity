@@ -196,10 +196,6 @@ fn wizard_body(buf: &mut Buffer, inner: Rect, app: &App, th: &Theme) -> u16 {
                 line(buf, &mut y, &format!("Soloist couldn't start: {message}"), th.s(th.error));
                 line(buf, &mut y, "Singularity retries by itself. A wrong key? Press K to enter it again.", th.s(if message.contains("API key") { th.fg } else { th.dim }));
             }
-            _ if app.soloist_in_vm => {
-                line(buf, &mut y, "Setting up Spotify's own player (Soloist) in a small Linux VM, then starting it…", th.s(th.fg));
-                line(buf, &mut y, "The first time downloads ~250 MB and takes a minute or two; the status bar shows each step.", th.s(th.dim));
-            }
             _ => line(buf, &mut y, "Downloading Spotify's own player (Soloist) from Spotify and starting it…", th.s(th.fg)),
         },
         Step::Pair => {
@@ -687,7 +683,8 @@ fn health_rows(app: &App) -> Vec<(char, &'static str, String)> {
     rows.push(match &app.link {
         Link::Connected { version } => ('✓', "Daemon", format!("singularityd {version}")),
         Link::Connecting => ('✗', "Daemon", "not reachable; starting it…".into()),
-        Link::Incompatible(m) => ('✗', "Daemon", m.clone()),
+        // (demo mode: the socket's path in it is redacted)
+        Link::Incompatible(m) => ('✗', "Daemon", app.demo.as_ref().map(|d| d.redact(m)).unwrap_or_else(|| m.clone())),
     });
     let spotify_app = app.engine_kind.via_connect();
     rows.push(match &app.engine {
@@ -711,7 +708,7 @@ fn health_rows(app: &App) -> Vec<(char, &'static str, String)> {
         rows.push((if h.soloist_key == "keyring" || h.soloist_key.starts_with("environment") { '✓' } else if h.soloist_key == "missing" { '✗' } else { '!' }, "Soloist key", place(&h.soloist_key)));
     }
     rows.push(match &app.catalogue {
-        Some(CatalogueStatus::Ready { username, premium, .. }) => (if *premium { '✓' } else { '!' }, "Catalogue", format!("logged in as {username}{}", if *premium { " · Premium" } else { " · not Premium" })),
+        Some(CatalogueStatus::Ready { username, premium, .. }) => (if *premium { '✓' } else { '!' }, "Catalogue", format!("logged in{}{}", if username.is_empty() { String::new() } else { format!(" as {username}") }, if *premium { " · Premium" } else { " · not Premium" })),
         Some(CatalogueStatus::LoggedOut) => ('!', "Catalogue", "logged out (Ctrl+K → Log in to Spotify)".into()),
         Some(CatalogueStatus::LoginPending { code, .. }) => ('!', "Catalogue", format!("waiting for the code {code}")),
         Some(CatalogueStatus::Connecting) => ('!', "Catalogue", "connecting…".into()),
@@ -723,6 +720,8 @@ fn health_rows(app: &App) -> Vec<(char, &'static str, String)> {
     }
     let net = match &app.catalogue {
         Some(CatalogueStatus::Ready { .. }) => ('✓', "Network", "Spotify reachable".to_string()),
+        // the keyring didn't answer: says nothing of the network
+        Some(CatalogueStatus::Unavailable { message }) if message == singularity_proto::NO_SAVED_LOGIN => ('·', "Network", "unknown until logged in".into()),
         Some(CatalogueStatus::Unavailable { .. }) => ('✗', "Network", "Spotify unreachable from the Catalogue".into()),
         _ => ('·', "Network", "unknown until logged in".into()),
     };
@@ -734,6 +733,10 @@ fn health_rows(app: &App) -> Vec<(char, &'static str, String)> {
         });
         if !h.missing_tools.is_empty() {
             rows.push(('!', "Tools", format!("missing: {}", h.missing_tools.join(", "))));
+        }
+        // the Daemon's file descriptors (#203): near the limit, logins and lookups start failing
+        if let Some((open, limit)) = h.open_files {
+            rows.push((if open.saturating_mul(5) >= limit.saturating_mul(4) { '!' } else { '✓' }, "Open files", format!("{open} of {limit} in the Daemon")));
         }
     }
     rows.push(match &app.stream {
@@ -788,6 +791,15 @@ fn health_body(buf: &mut Buffer, inner: Rect, app: &App, th: &Theme) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    /// Review of #141 (D90): demo mode redacts the Daemon row's message (a socket path).
+    #[test]
+    fn the_daemon_row_is_redacted_in_demo_mode() {
+        let mut app = App::new(None);
+        app.demo = Some(crate::demo::Demo::new(Default::default(), crate::demo::Redactor::from_env(Some("/home/zed".into()), None, None)));
+        app.link = crate::app::Link::Incompatible("/home/zed/run/daemon.sock belongs to another user".into());
+        assert_eq!(health_rows(&app)[0].2, "~/run/daemon.sock belongs to another user");
+    }
+
     use super::*;
     use singularity_proto::PlayStatus;
 
@@ -897,6 +909,20 @@ mod tests {
     }
 
     #[test]
+    fn the_health_check_shows_the_daemons_open_files() {
+        // #203: a Daemon that leaked sockets ran out of file descriptors, and then couldn't log in
+        let open_files = |open_files| {
+            let mut app = App::new(None);
+            app.hear(singularity_proto::Event::Health(singularity_proto::Health { open_files, ..Default::default() }));
+            health_rows(&app).into_iter().find(|r| r.1 == "Open files").map(|r| (r.0, r.2))
+        };
+        assert_eq!(open_files(Some((57, 8192))), Some(('✓', "57 of 8192 in the Daemon".into())));
+        assert_eq!(open_files(Some((250, 256))), Some(('!', "250 of 256 in the Daemon".into())), "near the limit");
+        // an older Daemon doesn't say: no row
+        assert_eq!(open_files(None), None);
+    }
+
+    #[test]
     fn the_stream_pane_sits_balanced_where_it_had_dead_space() {
         // #58: a narrow, tall Pane had its block at the top and the device alone at the bottom; a wide, short one had
         // its columns at the left
@@ -923,27 +949,6 @@ mod tests {
         assert_eq!((over, under, left), (0, 0, 1), "a side Pane: from the top, the device at the bottom");
         let (over, _, left, _) = margins(18, 4);
         assert_eq!((over, left), (0, 1), "tiny");
-    }
-
-    /// Q94: the Soloist step says what the VM's first start involves when the Daemon says Soloist runs in it, whatever
-    /// OS the Client runs on.
-    #[test]
-    fn the_soloist_step_follows_the_daemons_word_on_the_vm() {
-        let mut app = App::new(None);
-        app.link = Link::Connected { version: "t".into() };
-        app.hear(singularity_proto::Event::Engine(EngineStatus::Starting));
-        assert_eq!(step(&app), Step::Engine);
-        let th = app.theme.clone();
-        let drawn = |app: &App| {
-            let area = Rect::new(0, 0, 120, 40);
-            let mut buf = Buffer::empty(area);
-            draw_wizard(&mut buf, rect(area), app, &th);
-            buf.content().iter().map(|c| c.symbol()).collect::<String>()
-        };
-        app.soloist_in_vm = true;
-        assert!(drawn(&app).contains("in a small Linux VM"), "the Daemon says Soloist runs in the VM");
-        app.soloist_in_vm = false;
-        assert!(drawn(&app).contains("Downloading Spotify's own player (Soloist) from Spotify"), "a local Soloist");
     }
 
     pub fn vorbis() -> StreamInfo {

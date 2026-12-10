@@ -74,11 +74,7 @@ impl Node {
         match self {
             Node::Pane(_) => true,
             Node::Split { first, a, b, .. } => {
-                (match first {
-                    Size::Ratio(r) => r.is_finite() && (0.05..=0.95).contains(r),
-                    Size::Cells(c) | Size::Last(c) => (1..=2000).contains(c),
-                }) && a.sizes_sane()
-                    && b.sizes_sane()
+                first.sane() && a.sizes_sane() && b.sizes_sane()
             }
         }
     }
@@ -159,14 +155,13 @@ impl Node {
         let now = self.compute(area);
         for k in (0..path.len()).rev() {
             let Some(d) = now.dividers.iter().find(|d| d.path == path[..k] && d.axis == axis) else { continue };
-            let (boundary, step) = match d.axis {
-                Axis::Horizontal => (d.grip.x + 1, 2),
-                Axis::Vertical => (d.grip.y + 1, 1),
-            };
+            let (boundary, step) = (d.cell(), if d.axis == Axis::Horizontal { 2 } else { 1 });
             // growing the first side moves the boundary away from the origin; growing the second, toward it
             let out = if grow == (path[k] == 0) { boundary as i32 + step } else { boundary as i32 - step };
             let mut n = self.clone();
             n.drag(d, out.max(0) as u16);
+            // the lines across it hold; those on the Pane's own side share its new room as before
+            n.hold_lines(&now, d, Some(1 - path[k]), area);
             if n.compute(area) != now {
                 return Some(n);
             }

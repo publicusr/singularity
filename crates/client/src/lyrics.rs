@@ -65,6 +65,12 @@ pub struct Wrapped {
 }
 
 impl Wrapped {
+    /// For new lyrics of the same song (Spotify's lines, then LRCLIB's with word times): the rows are wrapped afresh,
+    /// the view stays where it is (where it glides, the wheel's hold, the reader's scroll).
+    pub(crate) fn same_song(self) -> Wrapped {
+        Wrapped { shown: self.shown, at: self.at, followed: self.followed, held: self.held, follow: self.follow, scroll: self.scroll, ..Default::default() }
+    }
+
     /// Whether the fonts draw every line, worked out once for the lyrics in hand.
     fn covers(&mut self, lines: &[LyricLine]) -> bool {
         *self.covers.get_or_insert_with(|| lines.iter().all(|l| crate::bigtext::covers(&l.text)))
@@ -82,6 +88,8 @@ impl Wrapped {
             return false;
         }
         self.key = Some(key);
+        // each old row's line: a view the reader holds stays on its line (the switch to big text, Q243; a resize)
+        let was: Vec<usize> = self.rows.iter().map(|(i, _)| *i).collect();
         self.rows.clear();
         self.starts.clear();
         self.ends.clear();
@@ -90,6 +98,13 @@ impl Wrapped {
             let words = if line.text.trim().is_empty() { "♪" } else { line.text.as_str() };
             self.rows.extend(wrap(words).into_iter().map(|t| (i, t)));
             self.ends.push(self.rows.len());
+        }
+        if !was.is_empty() {
+            let starts = &self.starts;
+            let to = |row: usize| was.get(row).and_then(|&i| starts.get(i).copied()).unwrap_or(row);
+            self.follow.renumber(to);
+            self.scroll = to(self.scroll);
+            self.followed = self.followed.map(to);
         }
         true
     }
@@ -674,6 +689,96 @@ pub(crate) mod tests {
         let mut out = vec![];
         app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
         (rows, String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Q243 (the owner: now and then a start took 10–15 s): no frame waits for the scan of the system's fonts that big
+    /// text needs (`bigtext::warm`, thousands of faces; seconds when they aren't in memory). Until it's done the
+    /// library's ⌂, the lyrics and Karaoke draw as on the cell tier; the first frame after it has big text.
+    #[test]
+    fn a_frame_never_waits_for_the_font_scan() {
+        use crate::layout::{Axis, Node, Size};
+        use crate::pane::Widget;
+        // the whole screen, through `ui::frame`: its rows and how many images it placed
+        let screen = |app: &mut App| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 80)).unwrap();
+            t.draw(|f| crate::ui::frame(f, app)).unwrap();
+            let buf = t.backend().buffer().clone();
+            let rows: Vec<String> = (0..80).map(|y| (0..240).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+            let mut out = vec![];
+            app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
+            (rows, placements(&String::from_utf8_lossy(&out)).len())
+        };
+        // `widget` in a big Pane, Home beside it
+        let alone = |widget| Node::split(Axis::Horizontal, Size::Cells(200), Node::pane(widget), Node::pane(Widget::Home)).into();
+        // all three at once (the owner's layout has the library and the lyrics), then each alone
+        let mut app = pixel_app(60, 101_000);
+        let top = Node::split(Axis::Horizontal, Size::Cells(40), Node::pane(Widget::Library), Node::pane(Widget::Lyrics));
+        let bottom = Node::split(Axis::Horizontal, Size::Cells(200), Node::pane(Widget::Karaoke), Node::pane(Widget::Home));
+        app.layout = Node::split(Axis::Vertical, Size::Cells(40), top, bottom).into();
+        crate::bigtext::pretend_still_finding(true);
+        let (rows, images) = screen(&mut app);
+        crate::bigtext::pretend_still_finding(false);
+        assert!(rows.iter().any(|r| r.contains("Light bends where the music falls")) && images == 0, "cells meanwhile, no big text: {rows:#?}");
+        // the song's current line in the cells: the lyrics as text, Karaoke in the cells' block letters
+        for (widget, cells) in [(Widget::Lyrics, "Light bends where the music falls"), (Widget::Karaoke, "██")] {
+            let mut app = pixel_app(60, 101_000);
+            app.layout = alone(widget);
+            crate::bigtext::pretend_still_finding(true);
+            let (rows, images) = screen(&mut app);
+            crate::bigtext::pretend_still_finding(false);
+            assert!(rows.iter().any(|r| r.contains(cells)), "{widget:?}: the song's line in the cells meanwhile: {rows:#?}");
+            assert_eq!(images, 0, "{widget:?}: no big text yet");
+            // the next frame: big text, and the line's cells are no longer drawn
+            let (rows, images) = screen(&mut app);
+            assert!(images > 0, "{widget:?}: big text once the fonts are found");
+            assert!(!rows.iter().any(|r| r.contains(cells)), "{widget:?}: the line is an image now: {rows:#?}");
+        }
+        // Home's ⌂ in the library: the dots meanwhile, then big (a system font has it here)
+        crate::bigtext::pretend_system_has(true);
+        let mut app = pixel_app(60, 101_000);
+        app.layout = alone(Widget::Library);
+        crate::bigtext::pretend_still_finding(true);
+        let (rows, images) = screen(&mut app);
+        crate::bigtext::pretend_still_finding(false);
+        let (_, after) = screen(&mut app);
+        crate::bigtext::pretend_system_has(false);
+        assert!(images == 0 && rows.iter().any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "the dots meanwhile: {rows:#?}");
+        assert!(after > 0, "the big ⌂ once the fonts are found");
+    }
+
+    /// Q243: the switch from cells to big text wraps the lines afresh (other rows): a view the wheel holds stays on the
+    /// line it showed, synced (`scroll::Follow`) and unsynced (the reader's scroll).
+    #[test]
+    fn the_view_stays_on_its_line_when_big_text_comes_in() {
+        use singularity_proto::Lyrics;
+        for synced in [true, false] {
+            let mut app = pixel_app(60, 101_000);
+            // every other line of wide letters: a row in the cells, more in big text (a W is wider than a cell there), so
+            // the rows after it are numbered anew
+            let long = "WMW MWM ".repeat(18);
+            let lines = (0..60u64).map(|i| LyricLine { start_ms: i * 4_000, text: if i % 2 == 0 { format!("{i} {long}") } else { format!("line {i}") }, ..Default::default() }).collect();
+            app.lyrics_event(Lyrics { uri: "spotify:track:b".into(), synced, lines, source: "fake".into(), ..Default::default() });
+            // cells: the wheel takes the view 30 rows on
+            let (w, h) = (178, 47);
+            crate::bigtext::pretend_still_finding(true);
+            let _ = frame(&mut app, w, h);
+            assert!(app.lyrics.wheel_lyrics(30));
+            let _ = frame(&mut app, w, h);
+            // the line the view starts on, and the row that line starts on
+            let shown = |app: &mut App| {
+                let (_, cache) = app.lyrics.lyrics_view().unwrap();
+                let first = if synced { cache.follow.first(0, usize::MAX) } else { cache.scroll };
+                let line = cache.rows[first].0;
+                (line, cache.starts[line])
+            };
+            let (before, row_before) = shown(&mut app);
+            crate::bigtext::pretend_still_finding(false);
+            // big text: wrapped afresh, the view still on the same line
+            let _ = frame(&mut app, w, h);
+            let (after, row_after) = shown(&mut app);
+            assert_eq!(after, before, "synced {synced}: the view stays on line {before}");
+            assert_ne!(row_after, row_before, "synced {synced}: (the test's point: that line's rows moved)");
+        }
     }
 
     /// Every placement in `out`: (column, row, columns, rows), 0-based.
