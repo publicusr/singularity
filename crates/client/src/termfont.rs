@@ -205,11 +205,55 @@ fn fc_family(fc: std::process::Command) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_string())
 }
 
-/// What `fc` (an `fc-match`) prints with `args`; None when it isn't installed or fails. It runs without the Soloist key
-/// (audit S10, #112).
-fn fc_run(mut fc: std::process::Command, args: &[&str]) -> Option<String> {
-    let out = fc.env_remove(singularity_config::host::SECRET_ENV).args(args).stderr(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// How long an `fc-match` may take before it counts as no answer (it answers in ms from fontconfig's cache; one that
+/// hangs mustn't keep big text in the cells for the whole session).
+const FC_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What `fc` (an `fc-match`) prints with `args`; None when it isn't installed, fails or takes longer than
+/// `FC_DEADLINE`. It runs without the Soloist key (audit S10, #112).
+fn fc_run(fc: std::process::Command, args: &[&str]) -> Option<String> {
+    fc_run_within(fc, args, FC_DEADLINE)
+}
+
+/// [`fc_run`], given up on (killed) after `deadline`.
+fn fc_run_within(mut fc: std::process::Command, args: &[&str], deadline: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = fc.env_remove(singularity_config::host::SECRET_ENV).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // read as it comes, so a long answer (`with_char`'s sorted list) can't fill the pipe and stall it
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = vec![];
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let end = std::time::Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(2)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let out = reader.join().ok()?;
+    status.success().then(|| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// `s` (a family's name) as a fontconfig pattern needs it: `\`, `-`, `:` and `,` escaped with a `\` (unescaped, `TX-02`
+/// is the family `TX` at size 2).
+fn fc_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '-' | ':' | ',') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A variable font's file (Google's `Name[wght].ttf`, `…-VF`): fontdue draws only its default instance, so a static
@@ -243,19 +287,44 @@ struct FcFace {
     weight: f32,
     /// upright (fontconfig's slant 0, roman)
     upright: bool,
+    /// fontconfig would thicken a lighter face to make it bold (`embolden`, its 90-synthetic.conf): no bold face
+    embolden: bool,
 }
 
-/// What `fc-match` prints of a face: index, weight, slant, its families (comma-separated), then the file (last, so a
-/// `|` in a path is kept).
-const FC_FORMAT: &str = "%{index}|%{weight}|%{slant}|%{family}|%{file}";
+impl FcFace {
+    /// The face's index in its file, as fontdue takes it (a named instance's number left out: it draws the default).
+    fn face_index(&self) -> u32 {
+        self.index & 0xffff
+    }
+
+    /// A variable font's named instance, not a face of its own.
+    fn named_instance(&self) -> bool {
+        self.index >> 16 != 0
+    }
+
+    /// A real bold face: bold enough, not one fontconfig would thicken, not a named instance (drawn as its default).
+    fn bold(&self) -> bool {
+        self.weight >= FC_SEMIBOLD && !self.embolden && !self.named_instance()
+    }
+}
+
+/// The least weight that counts as bold, on fontdb's scale (OpenType's, 600 semibold) and on fontconfig's (its
+/// `FC_WEIGHT_DEMIBOLD`, the same weight): the same threshold either way.
+const SEMIBOLD: u16 = 600;
+const FC_SEMIBOLD: f32 = 180.0;
+
+/// What `fc-match` prints of a face: index, weight, slant, embolden (empty or `True`), its families (comma-separated),
+/// then the file (last, so a `|` in a path is kept).
+const FC_FORMAT: &str = "%{index}|%{weight}|%{slant}|%{embolden}|%{family}|%{file}";
 
 fn fc_face(answer: &str) -> Option<FcFace> {
-    let mut f = answer.splitn(5, '|');
-    let (index, weight, slant, families, file) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    let mut f = answer.splitn(6, '|');
+    let (index, weight, slant, embolden, families, file) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
     Some(FcFace {
         index: index.trim().parse().ok()?,
         weight: weight.trim().parse().ok()?,
         upright: slant.trim().parse::<f32>().ok()? == 0.0,
+        embolden: embolden.trim().eq_ignore_ascii_case("true"),
         families: families.split(',').map(|n| n.trim().to_string()).collect(),
         file: PathBuf::from(file),
     })
@@ -263,21 +332,22 @@ fn fc_face(answer: &str) -> Option<FcFace> {
 
 /// `family`'s regular and bold faces as fontconfig has them (`fc` makes an `fc-match`): an answer from its cache in a
 /// few ms, where fontdb's scan opens every font file on the system. None when fontconfig isn't there, or names another
-/// family (it always names some font: a substitute when `family` isn't installed).
+/// family (it always names some font: a substitute when `family` isn't installed). Any of a face's family names counts
+/// (also its legacy and style ones, `JetBrainsMono NFM`, `… Light`), as the terminal itself resolves them the same way.
 ///
-/// The same choice as `pick`: upright, normal width, nearest the weight; not the variable font's own entry, whose
-/// weight is a range (`variable=false`; fontconfig then prefers a static file, or a named instance of the same weight).
-/// fontdue draws only a variable font's default instance, so a named instance is read as its file's face (the lower 16
-/// bits) and is no bold, as fontdb sees such a file.
+/// Like `pick`: upright, normal width, nearest the weight, and the variable font's own entry (whose weight is a range)
+/// left out (`variable=false`). Between a static face and a variable font's named instance of the same weight,
+/// fontconfig's order decides (`pick` takes the static one). fontdue draws only a variable font's default instance, so
+/// a named instance is read as its file's face and is no bold, as fontdb sees such a file.
 fn fc_find(family: &str, fc: impl Fn() -> std::process::Command) -> Option<TermFont> {
     let ask = |weight: &str| {
-        let pattern = format!("{family}:weight={weight}:slant=roman:width=normal:variable=false");
+        let pattern = format!("{}:weight={weight}:slant=roman:width=normal:variable=false", fc_escape(family));
         let f = fc_face(&fc_run(fc(), &["-f", FC_FORMAT, &pattern])?)?;
         (f.upright && f.families.iter().any(|n| n.eq_ignore_ascii_case(family))).then_some(f)
     };
-    let read = |f: &FcFace| Some(Face { data: std::fs::read(&f.file).ok()?, index: f.index & 0xffff });
+    let read = |f: &FcFace| Some(Face { data: std::fs::read(&f.file).ok()?, index: f.face_index() });
     let regular = read(&ask("regular")?)?;
-    let bold = ask("bold").filter(|b| b.weight >= 180.0 && b.index >> 16 == 0).and_then(|b| read(&b));
+    let bold = ask("bold").filter(FcFace::bold).and_then(|b| read(&b));
     let bold = bold.unwrap_or_else(|| Face { data: regular.data.clone(), index: regular.index });
     Some(TermFont { family: family.to_string(), regular, bold })
 }
@@ -306,7 +376,7 @@ pub fn find() -> Option<TermFont> {
         let db = system_fonts();
         families.iter().find_map(|family| {
             let r = pick(db, family, 400)?;
-            let b = pick(db, family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= 600)).unwrap_or(r);
+            let b = pick(db, family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= SEMIBOLD)).unwrap_or(r);
             Some(TermFont { family: family.clone(), regular: face(db, r)?, bold: face(db, b)? })
         })
     })
@@ -317,7 +387,7 @@ pub fn find() -> Option<TermFont> {
 /// and regular weight first). None when no font has it.
 pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
     let has = |data: &[u8], index: u32| ttf_parser::Face::parse(data, index).is_ok_and(|f| f.glyph_index(c).is_some());
-    let pattern = format!("{}:charset={:x}", family.unwrap_or("monospace"), c as u32);
+    let pattern = format!("{}:charset={:x}", fc_escape(family.unwrap_or("monospace")), c as u32);
     if let Some(out) = fc_run(std::process::Command::new("fc-match"), &["-s", "-f", "%{file}|%{index}\\n", &pattern]) {
         for line in out.lines().take(64) {
             let Some((file, index)) = line.rsplit_once('|') else { continue };
@@ -485,27 +555,36 @@ mod tests {
     /// stand-in answers from the pattern it is given (the last argument); the bundled Noto Sans files stand in for the
     /// faces.
     #[test]
-    fn fc_matchs_answer_is_used_only_when_it_is_the_family_asked_for() {
+    fn fc_matches_answer_is_used_only_when_it_is_the_family_asked_for() {
         use singularity_config::host::SECRET_ENV;
         let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
         let (reg, bold) = (fonts.join("NotoSans-Regular.ttf"), fonts.join("NotoSans-Bold.ttf"));
         let (reg_data, bold_data) = (std::fs::read(&reg).unwrap(), std::fs::read(&bold).unwrap());
         let (reg, bold) = (reg.display(), bold.display());
+        // (fontconfig prints `embolden` only when one of its rules sets it: empty, or True; the patterns it is asked
+        // for are escaped, `\-` for `-`)
         let (_dir, fc) = fake_fc_match(&format!(
-            "#!/bin/sh\nfor a; do p=$a; done\n[ -n \"${SECRET_ENV}\" ] && {{ printf '0|80|0|Leaked Mono|{reg}'; exit 0; }}\ncase \"$(printf '%s' \"$p\" | PATH=/usr/bin:/bin tr A-Z a-z)\" in\n\
-             'fake mono:'*weight=regular*|'fake mono alias:'*weight=regular*) printf '0|80|0|Fake Mono,Fake Mono Alias|{reg}';;\n\
-             'fake mono:'*weight=bold*|'fake mono alias:'*weight=bold*) printf '0|200|0|Fake Mono,Fake Mono Alias|{bold}';;\n\
-             'light mono:'*weight=regular*) printf '0|80|0|Light Mono|{reg}';;\n\
-             'light mono:'*) printf '0|80|0|Light Mono|{bold}';;\n\
-             'instance mono:'*weight=regular*) printf '262144|80|0|Instance Mono|{reg}';;\n\
-             'instance mono:'*) printf '458752|200|0|Instance Mono|{bold}';;\n\
-             'slanted mono:'*) printf '0|80|100|Slanted Mono|{reg}';;\n\
-             *) printf '0|80|0|DejaVu Sans|{bold}';;\nesac\n"
+            "#!/bin/sh\nfor a; do p=$a; done\n[ -n \"${SECRET_ENV}\" ] && {{ printf '0|80|0||Leaked Mono|{reg}'; exit 0; }}\ncase \"$(printf '%s' \"$p\" | PATH=/usr/bin:/bin tr A-Z a-z)\" in\n\
+             'fake mono:'*weight=regular*|'fake mono alias:'*weight=regular*) printf '0|80|0||Fake Mono,Fake Mono Alias|{reg}';;\n\
+             'fake mono:'*weight=bold*|'fake mono alias:'*weight=bold*) printf '0|200|0||Fake Mono,Fake Mono Alias|{bold}';;\n\
+             'light mono:'*weight=regular*) printf '0|80|0||Light Mono|{reg}';;\n\
+             'light mono:'*) printf '0|80|0||Light Mono|{bold}';;\n\
+             'medium mono:'*weight=regular*) printf '0|80|0||Medium Mono|{reg}';;\n\
+             'medium mono:'*) printf '0|200|0|True|Medium Mono|{bold}';;\n\
+             'instance mono:'*weight=regular*) printf '262144|80|0||Instance Mono|{reg}';;\n\
+             'instance mono:'*) printf '458752|200|0||Instance Mono|{bold}';;\n\
+             'slanted mono:'*) printf '0|80|100||Slanted Mono|{reg}';;\n\
+             'tx\\-02:'*weight=regular*) printf '0|80|0||TX-02|{reg}';;\n\
+             'tx\\-02:'*) printf '0|200|0||TX-02|{bold}';;\n\
+             'odd\\\\mono\\:co 1:'*) printf '0|80|0||Odd\\\\Mono:Co 1|{reg}';;\n\
+             *) printf '0|80|0||DejaVu Sans|{bold}';;\nesac\n"
         ));
         let find = |family: &str| fc_find(family, || fc(false));
+        // which of the stand-in files a face was read from
+        let file = |f: &Face| if f.data == reg_data { "regular" } else if f.data == bold_data { "bold" } else { "another" };
 
         let f = find("Fake Mono").expect("the family asked for is used");
-        assert_eq!((f.family.as_str(), &f.regular.data, &f.bold.data), ("Fake Mono", &reg_data, &bold_data));
+        assert_eq!((f.family.as_str(), file(&f.regular), file(&f.bold)), ("Fake Mono", "regular", "bold"));
         assert!(find("fake mono").is_some(), "the family's name in any case, as fontdb's");
         assert!(find("Fake Mono Alias").is_some(), "any of the face's family names");
 
@@ -513,10 +592,34 @@ mod tests {
         assert!(find("Slanted Mono").is_none(), "only an upright face, as fontdb's");
 
         let f = find("Light Mono").unwrap();
-        assert_eq!(f.bold.data, reg_data, "a family without a bold face: bold is the regular one");
+        assert_eq!(file(&f.bold), "regular", "a family without a bold face: bold is the regular one");
+        let f = find("Medium Mono").unwrap();
+        assert_eq!(file(&f.bold), "regular", "a lighter face fontconfig would embolden (weight 200 and embolden): no bold");
         let f = find("Instance Mono").unwrap();
-        assert_eq!((f.regular.index, &f.bold.data), (0, &reg_data), "a variable font's named instance draws as its default: no bold, the face's own index");
+        assert_eq!((f.regular.index, file(&f.bold)), (0, "regular"), "a variable font's named instance draws as its default: no bold, the face's own index");
 
-        assert!(fc_find("Leaked Mono", || fc(true)).is_none() && fc_find("Fake Mono", || fc(true)).is_some(), "fc-match runs without the Soloist key (#112)");
+        // unescaped, `TX-02` reads as the family `TX` at size 2, and the font isn't found
+        let f = find("TX-02").expect("a name with a hyphen");
+        assert_eq!((file(&f.regular), file(&f.bold)), ("regular", "bold"));
+        assert!(find("Odd\\Mono:Co 1").is_some(), "a name with a backslash and a colon");
+
+        assert!(fc_find("Leaked Mono", || fc(true)).is_none(), "fc-match runs without the Soloist key (#112)");
+        assert!(fc_find("Fake Mono", || fc(true)).is_some(), "and answers all the same");
+    }
+
+    #[test]
+    fn family_names_are_escaped_for_fontconfig() {
+        assert_eq!(fc_escape("Noto Sans Mono"), "Noto Sans Mono");
+        assert_eq!(fc_escape("Inconsolata-g"), "Inconsolata\\-g");
+        assert_eq!(fc_escape("a\\b:c,d-e"), "a\\\\b\\:c\\,d\\-e");
+    }
+
+    /// A hung `fc-match` is given up on (no answer), so it can't hold big text back for good.
+    #[test]
+    fn a_hung_fc_match_is_given_up_on() {
+        let (_dir, fc) = fake_fc_match("#!/bin/sh\nexec /bin/sleep 30\n");
+        let t = std::time::Instant::now();
+        assert_eq!(fc_run_within(fc(false), &[], std::time::Duration::from_millis(200)), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "gave up after {:?}", t.elapsed());
     }
 }

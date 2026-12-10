@@ -1149,8 +1149,10 @@ flowchart LR
   scale? the font I have worked really well for the smaller lyrics widgets"). Big text now draws with the terminal's
   own font (`termfont.rs`): `SINGULARITY_BIG_FONT`, else Ghostty's first `font-family` / kitty's `font_family` (kitty
   first when it is the terminal), else `fc-match monospace`, else JetBrains Mono (Ghostty's built-in), Menlo, DejaVu
-  Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from the system font folders (`fontdb`), the static file
-  before a variable one, bold the family's bold (≥ 600) or its regular. The bundled Noto Sans stays for characters the
+  Sans Mono, Noto Sans Mono, Liberation Mono; the faces come from fontconfig's cache where it is installed (`fc-match`,
+  a few ms, #194), else from a scan of the system font folders (`fontdb`); upright, bold the family's bold (≥ 600, not
+  one fontconfig would thicken) or its regular; the static file before a variable one (with fontconfig, its order
+  decides that tie). The bundled Noto Sans stays for characters the
   terminal's font lacks and when none is found. Line metrics come from the font (`bigtext::ascent()`/`line()`). The
   scan runs on a thread at startup (pixel tier only), and no frame waits for it (2026-12-09, Q243: on a PC with
   thousands of font files it takes seconds when they aren't in memory, and a first frame that drew big text froze the
