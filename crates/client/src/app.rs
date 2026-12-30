@@ -2396,7 +2396,7 @@ impl App {
     }
 
     fn play_card(&mut self, c: CardRef) {
-        self.home_view.sel = Some(c);
+        self.pick_card(c);
         if let Some(uri) = self.card(c).map(|k| k.uri.clone()) {
             self.send(Command::Play { uri: Some(uri) });
         }

@@ -4313,6 +4313,30 @@ mod tests {
         assert!(matches!(seek_then("spotify:track:now")[..], [Command::Seek { .. }, Command::SetVolume { percent: 49 }]));
     }
 
+    /// Play in a Card's menu highlights that Card where it is: on an artist page, not the one in its place on Home.
+    #[test]
+    fn play_on_an_artists_card_leaves_homes_highlight() {
+        use singularity_proto::Command;
+        let (mut app, mut rx) = home_app();
+        app.focus_on(Widget::Home);
+        render(&mut app, 200, 64);
+        app.key(KeyEvent::from(KeyCode::Down));
+        app.key(KeyEvent::from(KeyCode::Right));
+        let home = app.home_view.sel;
+        assert!(home.is_some());
+        app.open("spotify:artist:nova", "Nova Drift", "", "artist");
+        app.artist_page(fake_artist());
+        render(&mut app, 200, 64);
+        let card = crate::home::CardRef { shelf: 0, card: 0 };
+        assert_ne!(home, Some(card));
+        app.open_menu(card, None);
+        sent(&mut rx);
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(&sent(&mut rx)[..], [Command::Play { uri: Some(_) }]));
+        assert_eq!(app.home_view.sel, home);
+        assert_eq!(app.page.artist().unwrap().shelves.sel, Some(card));
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {
