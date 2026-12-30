@@ -2,11 +2,12 @@
 //! section's heading, how a time is written, where a name is cut and what an empty Pane looks like are here and nowhere
 //! else. All of it follows from a Pane's size, never from the words in it: nothing moves when the song changes.
 
+use crate::app::App;
 use crate::theme::Theme;
 use crate::ui::text;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use std::borrow::Cow;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -43,6 +44,54 @@ pub fn clip(s: &str, w: u16) -> Cow<'_, str> {
     let mut out: String = s.chars().take_while(|c| { used += c.width().unwrap_or(0); used <= w }).collect();
     out.push('…');
     out.into()
+}
+
+/// `s` wrapped by words into at most `lines` rows, the last cut where it runs on. `wrap` breaks it, `cut` cuts a row.
+fn rows(s: &str, lines: u16, wrap: impl Fn(&str) -> Vec<String>, cut: impl Fn(&str) -> String) -> Vec<String> {
+    let mut rows = wrap(s);
+    let lines = lines.max(1) as usize;
+    if rows.len() > lines {
+        let rest = rows.split_off(lines - 1).join(" ");
+        rows.push(cut(&rest));
+    }
+    rows
+}
+
+/// The name a Pane is about, in bold at the text's size, on the last of `r`'s rows (a longer one grows upwards).
+pub fn strong(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
+    let rows = rows(s, r.height, |s| crate::lyrics::wrap_indented(s, r.width as usize, 0), |s| clip(s, r.width).into_owned());
+    for (y, row) in (r.bottom().saturating_sub(rows.len() as u16)..r.bottom()).zip(&rows) {
+        text(buf, r.x, y, r.width, row, th.s(th.fg).add_modifier(Modifier::BOLD));
+    }
+}
+
+/// [`strong`] at twice the text's size, two rows a line, in the terminal's own font (D99): each line one image, stored
+/// under its words, so a title that stands still costs nothing. The row under `r` stays free; without pictures, or without
+/// the letters, it is `strong` there.
+pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
+    use crate::bigtext::{Span, ascent, covers, key, line, render, width};
+    let Some((cw, ch)) = app.pixel_text_for(r).filter(|_| covers(s)) else { return strong(buf, Rect { y: r.y + 1, ..r }, s, th) };
+    let px = (2.0 * ch) as f32 / line();
+    let (w, h) = ((r.width as f64 * cw).round() as u32, (2.0 * ch).round() as u32);
+    let measure = |s: &str| width(s, px, true);
+    let cut = |s: &str| {
+        let mut out = s.to_string();
+        while !out.is_empty() && measure(&format!("{}…", out.trim_end())) > w as f32 {
+            out.pop();
+        }
+        format!("{}…", out.trim_end())
+    };
+    let rows = rows(s, r.height / 2, |s| crate::bigtext::wrap(s, w as f32, 0.0, measure), |s| if measure(s) <= w as f32 { s.to_string() } else { cut(s) });
+    let Some(kitty) = app.kitty.as_mut() else { return };
+    let top = r.bottom().saturating_sub(2 * rows.len() as u16);
+    for (i, row) in rows.iter().enumerate() {
+        // as wide as its words, in whole cells
+        let cells = (((measure(row) + px * 0.15) as f64 / cw).ceil() as u16).clamp(1, r.width);
+        let w = (cells as f64 * cw).round() as u32;
+        let spans = [Span { x: 0.0, text: row, rgb: th.fg, px, bold: true }];
+        let base = (px * ascent()).round();
+        kitty.place_rgba(key(&spans, w, h, base), Rect::new(r.x, top + 2 * i as u16, cells, 2), None, || (w, h, render(&spans, w, h, base)));
+    }
 }
 
 /// A length or a position: `3:21`, `1:02:07`.

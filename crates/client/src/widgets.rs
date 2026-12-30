@@ -32,243 +32,96 @@ fn bands3(app: &App) -> [f32; 3] {
 
 // ── Now playing (Classic+) ────────────────────────────────────────────
 
-/// Cover, title and artists, and what's next (only while no queue Pane is on screen: the layout is checked every
-/// frame, so opening or closing one takes effect at once). No meters of its own: a Pane holds one thing. A Pane too
-/// small for a cover gets the words, a tiny one a library entry's look; a wide one puts the cover at its left and the
-/// rest beside it; a tall one stacks them; a big one puts the cover at its left and the title as big as fits in the
-/// pixel font beside it, the two in the middle of the Pane (#76).
+/// Where Now playing's parts go: from the Pane's size alone, so two songs in one Pane have their words on the same
+/// rows, in the same type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NowFit {
+    /// zero wide where there's no room for one
+    cover: Rect,
+    /// the words' columns
+    x: u16,
+    w: u16,
+    /// the album's row; the artists are over it, the title over them, growing upwards into `lines` rows kept for it
+    foot: u16,
+    lines: u16,
+    /// the title at twice the text's size, two rows a line
+    big: bool,
+}
+
+/// The least columns a double-size title needs under a cover, and beside one.
+const LEAD_W: u16 = 32;
+const LEAD_STRIP_W: u16 = 28;
+
+impl NowFit {
+    /// The layout inside the margins `r`; `lead`: whether the title may be double-size.
+    fn of(r: Rect, lead: bool) -> NowFit {
+        let (w, h) = (r.width, r.height);
+        // short: a cover at the left and three rows of words beside it
+        if h < 10 {
+            let ch = if w >= 2 * h + 24 { h } else if w >= 20 && h >= 3 { 3 } else { 0 };
+            let top = r.y + h.saturating_sub(ch.max(3)) / 2;
+            let tx = if ch > 0 { ch * 2 + 2 } else { 0 };
+            let big = lead && ch >= 6 && w - tx >= LEAD_STRIP_W;
+            let words = if big { 5 } else { 3 };
+            let foot = top + ch.max(3) - 1 - ch.saturating_sub(words) / 2;
+            return NowFit { cover: Rect::new(r.x, top, ch * 2, ch), x: r.x + tx, w: w - tx, foot, lines: 1, big };
+        }
+        // wide: the words stand on the cover's foot, beside it, the pair in the Pane's middle
+        if w >= 56 && w + 6 >= 2 * h {
+            let ch = h.min((w - 4 - (w * 2 / 5).clamp(28, 60)) / 2);
+            let tw = (w - 2 * ch - 4).min(60);
+            let x = crate::balance::centre(r.x, w, 2 * ch + 4 + tw);
+            let y = crate::balance::centre(r.y, h, ch);
+            return NowFit { cover: Rect::new(x, y, 2 * ch, ch), x: x + 2 * ch + 4, w: tw, foot: y + ch - 1, lines: 3, big: lead };
+        }
+        // tall or square: the words under the cover, from its left edge; a second title line where there are rows for it
+        let big = lead && w >= LEAD_W && h >= 22;
+        let words = if big { 6 } else { 4 };
+        let lines = if h > words + w / 2 { 2 } else { 1 };
+        let words = words + (lines - 1) * if big { 2 } else { 1 };
+        let ch = (w / 2).min(h - words);
+        let (x, y) = (crate::balance::centre(r.x, w, 2 * ch), crate::balance::centre(r.y, h, ch + words));
+        NowFit { cover: Rect::new(x, y, 2 * ch, ch), x, w: r.right() - x, foot: y + ch + words - 1, lines, big }
+    }
+
+    /// The first of the rows kept for the title.
+    fn title_top(&self) -> u16 {
+        (self.foot - 1).saturating_sub(if self.big { 1 + 2 * self.lines } else { self.lines })
+    }
+}
+
+/// Cover, title, artists and album. On rows nothing else uses (over the words beside a cover, under them below one) it
+/// also lists what's next while no queue Pane is on screen (the layout is checked every frame, so opening or closing one takes effect at once).
 pub fn nowplaying(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
-    let m = u16::from(r.width >= 12);
-    let (x, w) = (r.x + m, r.width.saturating_sub(2 * m));
-    if w == 0 || r.height == 0 {
-        return;
-    }
     let Some(item) = app.playback.item.clone() else {
-        house::empty(buf, r, "nothing playing", th);
-        return;
+        return house::empty(buf, r, "nothing playing", th);
     };
-    let queue = np_queue(app);
-    let url = item.cover_url.clone().unwrap_or_default();
-    // big (#76): the cover at the left, the title as big as fits beside it, the two in the middle of the Pane
-    if r.height >= 24 && w >= 40 && np_big(buf, Rect::new(x, r.y, w, r.height), &item, &url, app, queue, th) {
+    let r = house::inset(r);
+    if r.width == 0 || r.height == 0 {
         return;
     }
-    // wide: a cover as tall as the Pane (twice as wide in cells: about square), the rest beside it
-    if r.height >= 4 && w >= r.height * 2 + 24 {
-        // wide and short (under 24 rows, #57): the title in the pixel font beside the cover
-        if r.height < 24 && np_strip(buf, Rect::new(x, r.y, w, r.height), &item, &url, app, queue, th) {
-            return;
+    let f = NowFit::of(r, true);
+    if f.cover.width > 0 {
+        crate::home::cover(buf, f.cover, item.cover_url.as_deref().unwrap_or_default(), "♪", app, th);
+    }
+    // (a Pane two rows tall inside has none for the album)
+    let mut line = |y: u16, s: &str, c: Rgb| {
+        if y < r.bottom() {
+            text(buf, f.x, y, f.w, &house::clip(s, f.w), th.s(c));
         }
-        let cw = r.height * 2;
-        crate::home::cover(buf, Rect::new(x, r.y, cw, r.height), &url, "♪", app, th);
-        let ix = x + cw + 2;
-        let iw = (x + w).saturating_sub(ix);
-        return np_info(buf, Rect::new(ix, r.y, iw, r.height), np_title(&item.name, iw, r.height), &item, app, queue, th);
-    }
-    // tall: a square cover on top, as big as leaves the words (and, taller, what's next) their rows
-    if r.height >= 8 && w >= 8 {
-        let q = if queue && r.height >= 14 { (app.playback.queue.len() as u16 + 2).min(9).min(r.height / 3) } else { 0 };
-        let ch = (w / 2).min(r.height.saturating_sub(4 + q)).max(2);
-        let mut cw = (ch * 2).min(w);
-        // centred to the cell: where the columns left over are odd the cover takes one more (a sliver more of its
-        // picture), else one side's gap is a column wider than the other's (owner, after #57)
-        if (w - cw) % 2 == 1 {
-            cw += 1;
-        }
-        // narrow and tall (#57): rows to spare under the words, so the title in the pixel font and the whole centred,
-        // what's next under it where it fits (owner's re-test: no queue Pane brought the old look back)
-        if w <= NARROW_W && np_column(buf, Rect::new(x, r.y, w, r.height), ch, cw, &item, &url, app, queue, th) {
-            return;
-        }
-        crate::home::cover(buf, Rect::new(x + (w - cw) / 2, r.y, cw, ch), &url, "♪", app, th);
-        let h = r.height - ch - 1;
-        return np_info(buf, Rect::new(x, r.y + ch + 1, w, h), np_title(&item.name, w, h), &item, app, queue, th);
-    }
-    // tiny (4 to 7 rows, 12 to 30 columns inside the margins): a library entry's look (a two-row cover, the name over
-    // the artists beside it), in the middle of the Pane
-    if (4..8).contains(&r.height) && (12..=30).contains(&w) {
-        let y = r.y + (r.height - 2) / 2;
-        crate::home::cover(buf, Rect::new(x, y, 4, 2), &url, "♪", app, th);
-        text(buf, x + 6, y, w - 6, &item.name, th.s(th.fg).add_modifier(Modifier::BOLD));
-        text(buf, x + 6, y + 1, w - 6, &item.artists.join(", "), th.s(th.dim));
-        return;
-    }
-    np_info(buf, Rect::new(x, r.y, w, r.height), np_title(&item.name, w, r.height), &item, app, queue, th);
-}
-
-/// The widest a narrow, tall Pane is (inside its margins) for the title in the pixel font under its cover; wider ones
-/// (square and big tall Panes) keep their look.
-const NARROW_W: u16 = 34;
-/// The least room a big Pane's words keep beside its cover (and never under two fifths of the Pane's width).
-const BIG_WORDS: u16 = 32;
-/// The tallest a big Pane's cover gets: four fifths of its height, never under 23 rows (the strip under 24 rows keeps
-/// its cover as tall as the Pane).
-fn big_floor(h: u16) -> u16 {
-    (h * 4 / 5).max(23).min(h)
-}
-
-/// A big Pane (#76, the owner's option A): the cover at the left ([`big_floor`] rows, fewer where the words need the
-/// room), beside it the title at the biggest scale of the pixel font that fits (up to four lines in two thirds of the
-/// Pane; plain bold text where none does or the font can't spell it), then the artists, the album and where it plays
-/// from, then what's next (if `queue`, the songs that fit beside the cover). The cover and the words each sit in the
-/// middle of the Pane's height, the pair in the middle of its width. False (nothing drawn) where the words would leave
-/// the cover under half the Pane's height: then the Pane keeps the tall look.
-#[allow(clippy::too_many_arguments)]
-fn np_big(buf: &mut Buffer, r: Rect, item: &singularity_proto::Item, url: &str, app: &mut App, queue: bool, th: &Theme) -> bool {
-    use crate::ambient::{pixel_fit, pixel_line, pixel_rows, pixel_width};
-    use unicode_width::UnicodeWidthStr;
-    let words_min = (r.width * 2 / 5).max(BIG_WORDS);
-    let ch = big_floor(r.height).min(r.width.saturating_sub(words_min + 4) / 2);
-    if ch < r.height / 2 {
-        return false;
-    }
-    let cw = ch * 2;
-    let iw = r.width - cw - 4;
-    let subs = np_subtitles(item, app);
-    let title = (1..=6u16).rev().find_map(|s| pixel_fit(&item.name, iw, r.height * 2 / 3, s, 4).map(|l| (s, l))).filter(|_| spelled(&item.name));
-    let (title_h, title_w) = match &title {
-        Some((s, lines)) => (lines.len() as u16 * (pixel_rows(*s) + 1) - 1, lines.iter().map(|l| pixel_width(l.len(), *s)).max().unwrap_or(0)),
-        None => (1, item.name.width() as u16),
     };
-    // the title, two blank rows, the lines under it; then a blank row and what's next, as many songs as fit beside the
-    // cover
-    let words_h = title_h + 2 + subs.len() as u16;
-    let songs = if queue { ch.saturating_sub(words_h + 2).min(app.playback.queue.len() as u16) } else { 0 };
-    let block = words_h + if songs > 0 { 2 + songs } else { 0 };
-    let ww = subs.iter().map(|s| s.width() as u16).fold(title_w, u16::max).min(iw);
-    let gx = crate::balance::centre(r.x, r.width, cw + 4 + ww);
-    crate::home::cover(buf, Rect::new(gx, r.y + (r.height - ch) / 2, cw, ch), url, "♪", app, th);
-    let tx = gx + cw + 4;
-    let tw = r.right().saturating_sub(tx);
-    let wy = r.y + r.height.saturating_sub(block) / 2;
-    match &title {
-        Some((s, lines)) => {
-            for (i, l) in lines.iter().enumerate() {
-                pixel_line(buf, tx, wy + i as u16 * (pixel_rows(*s) + 1), tw, l, *s, 0, None, 0.0, th);
-            }
-        }
-        None => text(buf, tx, wy, tw, &item.name, th.s(th.fg).add_modifier(Modifier::BOLD)),
+    line(f.foot, item.album.as_deref().unwrap_or_default(), th.dim);
+    line(f.foot - 1, &item.artists.join(", "), th.dim.lerp(th.fg, 0.55));
+    let title = Rect::new(f.x, f.title_top(), f.w, if f.big { 2 } else { 1 } * f.lines);
+    if f.big {
+        house::lead(buf, title, &item.name, app, th);
+    } else {
+        house::strong(buf, title, &item.name, th);
     }
-    let y = wy + title_h + 2;
-    for (i, sub) in subs.iter().enumerate() {
-        text(buf, tx, y + i as u16, tw, sub, th.s(if i == 0 { th.fg } else { th.dim }));
+    if !app.playback.queue.is_empty() && !app.layout.has(crate::layout::Widget::Queue) {
+        let (from, to) = if f.cover.right() < f.x { (f.cover.y, title.y.saturating_sub(1)) } else { (f.foot + 2, r.bottom()) };
+        np_next(buf, Rect::new(f.x, from, f.w, to.saturating_sub(from)), app, th);
     }
-    if songs > 0 {
-        np_next(buf, Rect::new(tx, y + subs.len() as u16 + 1, tw, 1 + songs), app, th);
-    }
-    true
-}
-
-/// Whether the pixel font has every letter of `name` (no stand-in blocks).
-fn spelled(name: &str) -> bool {
-    name.chars().all(|c| c == '?' || crate::ambient::glyph(c) != crate::ambient::glyph('?'))
-}
-
-/// What a narrow, tall Pane or a wide, short one says under the title: artists, the album, where it plays from.
-fn np_subtitles(item: &singularity_proto::Item, app: &App) -> Vec<String> {
-    let mut subs = vec![item.artists.join(", ")];
-    subs.extend(item.album.clone());
-    subs.extend(app.playback.context_name.as_ref().map(|c| format!("from {c}")));
-    subs.retain(|s| !s.is_empty());
-    subs
-}
-
-/// A narrow, tall Pane with rows to spare under its cover (#57): the cover (`cw`×`ch`), the title in the small pixel
-/// font (up to three lines), the artists, the album and where it plays from, each line centred, then what's next (if
-/// `queue`, and then only with room for a blank row, "Next in queue" and at least one song), the whole in the middle
-/// of the Pane. Where the pixel font can't spell the title or its words are too wide for it, the title is plain bold
-/// text wrapped onto up to three lines instead (#76). False (nothing drawn) when it doesn't fit: then the Pane keeps
-/// the words under the cover in plain text.
-#[allow(clippy::too_many_arguments)]
-fn np_column(buf: &mut Buffer, r: Rect, ch: u16, cw: u16, item: &singularity_proto::Item, url: &str, app: &mut App, queue: bool, th: &Theme) -> bool {
-    use crate::ambient::{pixel_fit, pixel_line, pixel_rows, pixel_width};
-    let lines = pixel_fit(&item.name, r.width, r.height, 1, 3).filter(|_| spelled(&item.name)).unwrap_or_default();
-    // plain bold text: up to three lines, the last cut where the title runs on
-    let mut plain: Vec<String> = vec![];
-    if lines.is_empty() {
-        plain = crate::lyrics::wrap_indented(&item.name, r.width as usize, 0);
-        if plain.len() > 3 {
-            let rest = plain[2..].join(" ");
-            plain.truncate(2);
-            plain.push(house::clip(&rest, r.width).into_owned());
-        }
-    }
-    let subs = np_subtitles(item, app);
-    let title_h = if lines.is_empty() { plain.len() as u16 } else { lines.len() as u16 * (pixel_rows(1) + 1) - 1 };
-    let mut block = ch + 1 + title_h + 1 + subs.len() as u16;
-    if block > r.height {
-        return false;
-    }
-    // what's next: a blank row, "Next in queue" and as many songs as fit
-    let songs = if queue { (r.height - block).saturating_sub(2).min(app.playback.queue.len() as u16) } else { 0 };
-    if songs > 0 {
-        block += 2 + songs;
-    }
-    let mut y = r.y + (r.height - block) / 2;
-    crate::home::cover(buf, Rect::new(r.x + (r.width - cw) / 2, y, cw, ch), url, "♪", app, th);
-    y += ch + 1;
-    for l in &lines {
-        let lw = pixel_width(l.len(), 1).min(r.width);
-        pixel_line(buf, r.x + (r.width - lw) / 2, y, r.width, l, 1, 0, None, 0.0, th);
-        y += pixel_rows(1) + 1;
-    }
-    for l in &plain {
-        let lw = (unicode_width::UnicodeWidthStr::width(l.as_str()) as u16).min(r.width);
-        text(buf, r.x + (r.width - lw) / 2, y, lw, l, th.s(th.fg).add_modifier(Modifier::BOLD));
-        y += 1;
-    }
-    if !plain.is_empty() {
-        y += 1;
-    }
-    for (i, sub) in subs.iter().enumerate() {
-        let sw = (unicode_width::UnicodeWidthStr::width(sub.as_str()) as u16).min(r.width);
-        text(buf, r.x + (r.width - sw) / 2, y, sw, sub, th.s(if i == 0 { th.fg } else { th.dim }));
-        y += 1;
-    }
-    if songs > 0 {
-        np_next(buf, Rect::new(r.x, y + 1, r.width, 1 + songs), app, th);
-    }
-    true
-}
-
-/// A wide Pane under 24 rows (#57): the cover as tall as the Pane, beside it the title on one line of the pixel font
-/// (the full screen's size when there are rows for it, else the small one), the artists, the album and where it plays
-/// from on the row under it, then what's next (if `queue`, and then only with room for at least one song). A title too
-/// long for the line is cut with ".." (#76). False (nothing drawn) when not even six letters fit or the pixel font
-/// can't spell the title: then the words stay plain text.
-#[allow(clippy::too_many_arguments)]
-fn np_strip(buf: &mut Buffer, r: Rect, item: &singularity_proto::Item, url: &str, app: &mut App, queue: bool, th: &Theme) -> bool {
-    use crate::ambient::{pixel_fit, pixel_line, pixel_rows};
-    let cw = r.height * 2;
-    let ix = r.x + cw + 2;
-    let iw = r.right().saturating_sub(ix);
-    // a blank row, "Next in queue" and a song
-    let next = if queue { 3 } else { 0 };
-    let scales = || [2u16, 1].into_iter().filter(|&s| pixel_rows(s) + 1 + next <= r.height);
-    let fit = scales().find_map(|s| pixel_fit(&item.name, iw, pixel_rows(s), s, 1).map(|l| (s, l)));
-    // a title too long for one line (#76): as much of it as fits at the biggest scale that keeps six letters, ending in
-    // ".." (an empty title has nothing to cut: it stays plain text, as before)
-    let fit = fit.or_else(|| {
-        if item.name.trim().is_empty() {
-            return None;
-        }
-        let s = scales().find(|&s| (iw + s) / (4 * s) >= 6)?;
-        let mut line: Vec<char> = item.name.chars().take(((iw + s) / (4 * s)) as usize - 2).collect();
-        while line.last() == Some(&' ') {
-            line.pop();
-        }
-        line.extend(['.', '.']);
-        Some((s, vec![line]))
-    });
-    let Some((s, lines)) = fit.filter(|_| spelled(&item.name)) else { return false };
-    crate::home::cover(buf, Rect::new(r.x, r.y, cw, r.height), url, "♪", app, th);
-    pixel_line(buf, ix, r.y, iw, &lines[0], s, 0, None, 0.0, th);
-    let y = r.y + pixel_rows(s);
-    text(buf, ix, y, iw, &np_subtitles(item, app).join(" · "), th.s(th.dim));
-    if queue {
-        np_next(buf, Rect::new(ix, y + 2, iw, r.bottom().saturating_sub(y + 2)), app, th);
-    }
-    true
 }
 
 /// "Next in queue" and the queued songs in `r`, as many as fit; nothing without room for the heading and one song.
@@ -278,60 +131,7 @@ fn np_next(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
     }
     text(buf, r.x, r.y, r.width, "Next in queue", th.s(th.fg).add_modifier(Modifier::BOLD));
     for (y, q) in (r.y + 1..r.bottom()).zip(app.playback.queue.iter()) {
-        text(buf, r.x, y, 2.min(r.width), "■", th.s(th.accent));
-        text(buf, r.x + 2, y, r.width.saturating_sub(2), &format!("{} · {}", q.item.name, q.item.artists.join(", ")), th.s(th.dim));
-    }
-}
-
-/// The title in the pixel font for words `w` columns wide in a Pane `room` rows tall: its scale and lines, None when
-/// the words keep it in plain text.
-fn np_title(name: &str, w: u16, room: u16) -> Option<(u16, Vec<Vec<char>>)> {
-    if room < 24 || w < 40 {
-        return None;
-    }
-    (2..=4u16).rev().find_map(|s| crate::ambient::pixel_fit(name, w, room / 3, s, 2).map(|l| (s, l)))
-}
-
-/// Whether Now playing lists what's next: there is something queued and no queue Pane already shows it.
-fn np_queue(app: &App) -> bool {
-    !app.playback.queue.is_empty() && !app.layout.has(crate::layout::Widget::Queue)
-}
-
-/// Now playing's words in `r`: the title (in the pixel font when there's room for it big), artists, where it plays
-/// from, then what's next (if `queue`) in the rows left. `title`: the title's scale and lines in the pixel font (None:
-/// plain bold text).
-#[allow(clippy::too_many_arguments)]
-fn np_info(buf: &mut Buffer, r: Rect, title: Option<(u16, Vec<Vec<char>>)>, item: &singularity_proto::Item, app: &App, queue: bool, th: &Theme) {
-    if r.width == 0 || r.height == 0 {
-        return;
-    }
-    let bottom = r.bottom();
-    let mut y = r.y;
-    match title {
-        Some((s, lines)) => {
-            for line in &lines {
-                crate::ambient::pixel_line(buf, r.x, y, r.width, line, s, 0, None, 0.0, th);
-                y += crate::ambient::pixel_rows(s) + 1;
-            }
-        }
-        None => {
-            text(buf, r.x, y, r.width, &item.name, th.s(th.fg).add_modifier(Modifier::BOLD));
-            y += 1;
-        }
-    }
-    let mut line = |buf: &mut Buffer, s: &str| {
-        if y < bottom {
-            text(buf, r.x, y, r.width, s, th.s(th.dim));
-            y += 1;
-        }
-    };
-    line(buf, &item.artists.join(", "));
-    if let Some(c) = &app.playback.context_name {
-        line(buf, &format!("from {c}"));
-    }
-    y += 1;
-    if queue && y + 1 < bottom {
-        np_next(buf, Rect::new(r.x, y, r.width, bottom - y), app, th);
+        text(buf, r.x, y, r.width, &house::clip(&format!("{} · {}", q.item.name, q.item.artists.join(", ")), r.width), th.s(th.dim));
     }
 }
 
@@ -1275,297 +1075,26 @@ mod tests {
         assert!(row0.starts_with("L ") && row0.contains("bass"), "{row0}");
     }
 
-    #[test]
-    fn now_playing_has_no_meters_and_lists_the_queue_only_without_a_queue_pane() {
-        let th = Theme::singularity();
+    fn song(name: &str) -> App {
         let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Song".into(), artists: vec!["Artist".into()], ..Default::default() });
-        app.playback.queue = vec![singularity_proto::QueueEntry { item: singularity_proto::Item { name: "Next One".into(), ..Default::default() }, source: "queue".into(), uid: String::new() }];
-        let screen = |app: &mut App, w: u16, h: u16| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), app, &th);
-            (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
-        };
-        app.layout = crate::layout::Node::split(crate::layout::Axis::Horizontal, crate::layout::Size::Ratio(0.5), crate::layout::Node::pane(crate::layout::Widget::NowPlaying), crate::layout::Node::pane(crate::layout::Widget::Lyrics)).into();
-        for (w, h) in [(40, 40), (140, 8), (110, 20)] {
-            let s = screen(&mut app, w, h);
-            assert!(s.contains("Next One"), "no queue Pane: the queue shows ({w}×{h}): {s}");
-            // (the title's pixel font draws with full and half blocks, never a spectrum's low bars)
-            assert!(!s.contains('▁') && !s.contains('▂'), "no spectrum ({w}×{h}): {s}");
-        }
-        // a queue Pane opens: the list goes, at once
-        app.layout = crate::layout::Node::split(crate::layout::Axis::Horizontal, crate::layout::Size::Ratio(0.5), crate::layout::Node::pane(crate::layout::Widget::NowPlaying), crate::layout::Node::pane(crate::layout::Widget::Queue)).into();
-        assert!(!screen(&mut app, 40, 40).contains("Next"));
+        app.playback.item = Some(singularity_proto::Item { name: name.into(), artists: vec!["Fake Artist".into()], album: Some("Quiet Album".into()), ..Default::default() });
+        app
     }
 
-    #[test]
-    fn now_playing_fits_its_shape() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Song".into(), artists: vec!["Artist".into()], ..Default::default() });
-        let rows = |app: &mut App, w: u16, h: u16| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), app, &th);
-            (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>()
-        };
-        // a Pane a row or two tall: the words, no cover
-        let tiny = rows(&mut app, 12, 2);
-        assert_eq!(tiny[0].trim(), "Song", "{tiny:?}");
-        assert_eq!(tiny[1].trim(), "Artist");
-        // wide and short: the cover at the left (its ♪ stand-in, no art loaded), the title in the pixel font beside it
-        // at the top, the artists under it (#57)
-        let px = |r: &str| r.chars().position(|c| "█▀▄".contains(c));
-        let wide = rows(&mut app, 110, 6);
-        let at = wide[..5].iter().filter_map(|r| px(r)).min().unwrap();
-        assert!(at > 12 && at < 20, "{wide:#?}");
-        assert_eq!(wide[5].chars().position(|c| c == 'A'), Some(at), "{wide:#?}");
-        // tall: the cover on top, the title in the small pixel font under it, the artists under that, centred (#57)
-        let tall = rows(&mut app, 30, 30);
-        let t = tall.iter().position(|r| px(r).is_some()).unwrap();
-        let y = tall.iter().position(|r| r.contains("Artist")).unwrap();
-        assert!(t > 8 && y == t + 4, "{tall:#?}");
-        assert_eq!(tall[y].find("Artist"), Some((30 - 6) / 2), "{tall:#?}");
-        // a title the pixel font can't spell stays plain text in both
-        app.playback.item = Some(singularity_proto::Item { name: "夜に駆ける".into(), artists: vec!["Artist".into()], ..Default::default() });
-        assert!(rows(&mut app, 110, 6)[0].contains("夜"));
-        assert!(rows(&mut app, 30, 30).iter().any(|r| r.contains("夜")));
-    }
-
-    #[test]
-    fn a_tiny_now_playing_is_a_library_entry_and_a_big_one_spells_its_title_beside_a_smaller_cover() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Track 2".into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-        let draw = |app: &mut App, w: u16, h: u16| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), app, &th);
-            buf
-        };
-        let row = |buf: &Buffer, y: u16| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
-        let cover = |buf: &Buffer, x: u16, y: u16| buf[(x, y)].bg == th.selection.color();
-        // tiny (the sheet's 20×6 Pane): a two-row cover with the name over the artists beside it, in the middle
-        let tiny = draw(&mut app, 18, 4);
-        assert!((1..3).all(|y| (1..5).all(|x| cover(&tiny, x, y))) && !cover(&tiny, 1, 0) && !cover(&tiny, 1, 3), "{tiny:?}");
-        let from = |buf: &Buffer, y: u16, x: usize| row(buf, y).chars().skip(x).collect::<String>();
-        assert!(from(&tiny, 1, 7).starts_with("Track 2") && from(&tiny, 2, 7).starts_with("Fake Arti"), "{tiny:?}");
-        // big (120×40, and the full screen's 180×49, #76): the title in the pixel font beside a cover shorter than the
-        // Pane, each in the middle of its height, the two together in the middle of its width
-        for (w, h) in [(118u16, 38u16), (178, 47)] {
-            let big = draw(&mut app, w, h);
-            let tall = (0..h).filter(|&y| (0..w).any(|x| cover(&big, x, y))).count() as u16;
-            assert!((h / 2..h).contains(&tall), "{w}×{h}: a smaller cover, {tall} rows");
-            let top = (0..h).find(|&y| (0..w).any(|x| cover(&big, x, y))).unwrap();
-            assert_eq!(top, (h - tall) / 2, "{w}×{h}: centred top to bottom");
-            let used: Vec<u16> = (0..w).filter(|&x| (0..h).any(|y| buf_used(&big, x, y))).collect();
-            let (l, r) = (used[0], w - 1 - used[used.len() - 1]);
-            assert!(l.abs_diff(r) <= 1, "{w}×{h}: centred left to right: {l} and {r} columns free");
-            let right = (0..w).rev().find(|&x| cover(&big, x, top)).unwrap();
-            let words: Vec<u16> = (0..h).filter(|&y| (right + 1..w).any(|x| buf_used(&big, x, y))).collect();
-            let (over, under) = (words[0], h - 1 - words[words.len() - 1]);
-            assert!(over.abs_diff(under) <= 1, "{w}×{h}: the words centred top to bottom: {over} and {under} rows free");
-            assert!((right + 1..w).any(|x| big[(x, words[0])].symbol() == "█" || big[(x, words[0] + 1)].symbol() == "█"), "{w}×{h}: the title in the pixel font");
-        }
-        // a 3-row strip and a 7-row Pane wider than 30 columns keep the words (only tiny Panes are an entry)
-        for (w, h) in [(98, 3), (40, 3), (36, 6)] {
-            let b = draw(&mut app, w, h);
-            assert!(row(&b, 0).trim_start().starts_with("Track 2") && !(0..w).any(|x| cover(&b, x, 0)), "{w}×{h}: {b:?}");
-        }
-    }
-
-    /// Owner, after #57: a tall Now playing's cover sits in the very middle, as many columns free on its left as on its
-    /// right, at odd widths too (narrow-tall in the pixel font, and the plain tall look of wider Panes).
-    #[test]
-    fn a_tall_now_playings_cover_is_centred_to_the_cell() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Track 2".into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-        for w in 12..=60u16 {
-            for h in [20u16, 30, 44] {
-                let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-                nowplaying(&mut buf, Rect::new(0, 0, w, h), &mut app, &th);
-                let cols: Vec<u16> = (0..w).filter(|&x| (0..h).any(|y| buf[(x, y)].bg == th.selection.color())).collect();
-                let (l, r) = (cols[0], w - 1 - cols[cols.len() - 1]);
-                assert_eq!(l, r, "{w}×{h}: {l} columns free on the left, {r} on the right");
-            }
-        }
-    }
-
-    /// Owner's re-test: with no queue Pane on screen (what's next listed in Now playing) a narrow, tall Pane keeps the
-    /// centred look too, what's next under it; the cover sits in the very middle at every width, with a queue Pane and
-    /// without.
-    #[test]
-    fn a_tall_now_playing_is_centred_without_a_queue_pane_too() {
-        use crate::layout::{Axis, Node, Size, Widget};
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Track 2".into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-        app.playback.queue = vec![singularity_proto::QueueEntry { item: singularity_proto::Item { name: "Next One".into(), ..Default::default() }, source: "queue".into(), uid: String::new() }; 3];
-        for other in [Widget::Queue, Widget::Lyrics] {
-            app.layout = Node::split(Axis::Horizontal, Size::Ratio(0.5), Node::pane(Widget::NowPlaying), Node::pane(other)).into();
-            for w in 12..=60u16 {
-                for h in [20u16, 30, 44] {
-                    let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-                    nowplaying(&mut buf, Rect::new(0, 0, w, h), &mut app, &th);
-                    let cols: Vec<u16> = (0..w).filter(|&x| (0..h).any(|y| buf[(x, y)].bg == th.selection.color())).collect();
-                    let (l, r) = (cols[0], w - 1 - cols[cols.len() - 1]);
-                    assert_eq!(l, r, "{other:?} {w}×{h}: {l} columns free on the left, {r} on the right");
-                }
-            }
-        }
-        // no queue Pane, narrow and tall: the cover, the title in the pixel font, then what's next, the whole in the
-        // middle of the Pane (as many rows free above as below, give or take one)
-        for (w, h) in [(26u16, 44u16), (30, 40), (36, 44)] {
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), &mut app, &th);
-            let rows: Vec<String> = (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
-            let used: Vec<u16> = (0..h).filter(|&y| rows[y as usize].trim() != "" || (0..w).any(|x| buf[(x, y)].bg == th.selection.color())).collect();
-            let (top, bottom) = (used[0], h - 1 - used[used.len() - 1]);
-            assert!(top.abs_diff(bottom) <= 1, "{w}×{h}: {top} rows free above, {bottom} below\n{}", rows.join("\n"));
-            assert!(rows.iter().any(|r| r.contains("Next in queue")) && rows.iter().any(|r| r.contains("Next One")), "{w}×{h}: what's next\n{}", rows.join("\n"));
-            assert!(!rows.iter().any(|r| r.contains("Track 2")), "{w}×{h}: the title in the pixel font\n{}", rows.join("\n"));
-        }
-    }
-
-    /// #76 (option A): a narrow, tall Pane whose title's words are too wide for the pixel font keeps the centred column,
-    /// the title in plain bold text wrapped onto up to three lines.
-    #[test]
-    fn a_narrow_tall_now_playing_wraps_a_title_too_wide_for_the_pixel_font() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        for (name, lines) in [("Golden Engines at Midnight Overture", vec!["Golden Engines at", "Midnight Overture"]), ("夜に駆ける", vec!["夜に駆ける"]), ("Golden Engines at Midnight and the Long Road Home Again and Again", vec!["Golden Engines at", "Midnight and the Long", "Road Home Again and A…"])] {
-            app.playback.item = Some(singularity_proto::Item { name: name.into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-            let (w, h) = (24u16, 30u16);
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), &mut app, &th);
-            let rows: Vec<String> = (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
-            let all = rows.join("\n");
-            let at = rows.iter().position(|r| r.trim().replace(' ', "") == lines[0].replace(' ', "")).unwrap_or_else(|| panic!("{name}\n{all}"));
-            for (i, l) in lines.iter().enumerate() {
-                let row = &rows[at + i];
-                assert_eq!(row.trim().replace(' ', ""), l.replace(' ', ""), "{name}\n{all}");
-                let (left, right) = (row.len() - row.trim_start().len(), row.len() - row.trim_end().len());
-                assert!(left.abs_diff(right) <= 1 || !name.is_ascii(), "{name}: centred\n{all}");
-                assert!(buf[(left as u16, at as u16 + i as u16)].modifier.contains(Modifier::BOLD), "{name}: bold");
-            }
-            assert_eq!(rows[at + lines.len() + 1].trim(), "Fake Artist", "{name}\n{all}");
-            let used: Vec<usize> = (0..h as usize).filter(|&y| rows[y].trim() != "" || (0..w).any(|x| buf[(x, y as u16)].bg == th.selection.color())).collect();
-            let (top, bottom) = (used[0], h as usize - 1 - used[used.len() - 1]);
-            assert!(top.abs_diff(bottom) <= 1, "{name}: {top} rows free above, {bottom} below\n{all}");
-        }
-    }
-
-    /// #76 (option A): a wide, short Pane spells a title too long for its line in the pixel font too, cut with "..",
-    /// from where six letters fit.
-    #[test]
-    fn a_wide_short_now_playing_cuts_a_long_title_in_the_pixel_font() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Golden Engines at Midnight".into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-        for w in 43u16..=140 {
-            let h = 8;
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), &mut app, &th);
-            let rows: Vec<String> = (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
-            let all = rows.join("\n");
-            assert!(!all.contains("Golden"), "{w}: not plain text\n{all}");
-            assert!(rows[..3].iter().any(|r| r.contains('█') || r.contains('▀') || r.contains('▄')), "{w}: the pixel font\n{all}");
-            assert!(rows.iter().any(|r| r.contains("Fake Artist")), "{w}\n{all}");
-        }
-        // narrower, not even six letters fit: plain text as before
-        let mut buf = Buffer::empty(Rect::new(0, 0, 42, 8));
-        nowplaying(&mut buf, Rect::new(0, 0, 42, 8), &mut app, &th);
-        assert!((0..42).map(|x| buf[(x, 0)].symbol().to_string()).collect::<String>().contains("Golden"));
-    }
-
-    /// An empty title has nothing to cut: no ".." in the pixel font, the strip draws as before #76.
-    #[test]
-    fn a_wide_short_now_playing_with_an_empty_title_draws_no_dots() {
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        for name in ["", "   "] {
-            app.playback.item = Some(singularity_proto::Item { name: name.into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-            for w in [43u16, 60, 100, 140] {
-                let r = Rect::new(0, 0, w, 8);
-                let mut got = Buffer::empty(r);
-                nowplaying(&mut got, r, &mut app, &th);
-                let pixels = (0..8).flat_map(|y| (0..w).map(move |x| (x, y))).any(|(x, y)| x >= 18 && matches!(got[(x, y)].symbol(), "█" | "▀" | "▄"));
-                assert!(!pixels, "{name:?} {w}: no block letters");
-                // the old wide look: the cover as tall as the Pane, the words beside it
-                let mut want = Buffer::empty(r);
-                crate::home::cover(&mut want, Rect::new(1, 0, 16, 8), "", "♪", &mut app, &th);
-                let item = app.playback.item.clone().unwrap();
-                np_info(&mut want, Rect::new(19, 0, w - 20, 8), None, &item, &app, np_queue(&app), &th);
-                assert_eq!(got, want, "{name:?} {w}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_big_now_playing_keeps_the_panes_background() {
-        // the words were drawn aside and copied over, background and all (none: the terminal's own)
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        app.playback.item = Some(singularity_proto::Item { name: "Track 2".into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-        app.playback.context_name = Some("Some Playlist".into());
-        let r = Rect::new(0, 0, 118, 38);
+    fn now(app: &mut App, w: u16, h: u16) -> (Buffer, Vec<String>) {
+        let r = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(r);
-        buf.set_style(r, th.base());
-        nowplaying(&mut buf, r, &mut app, &th);
-        let lost: Vec<(u16, u16)> = (0..38).flat_map(|y| (0..118).map(move |x| (x, y))).filter(|&(x, y)| buf[(x, y)].bg == ratatui::style::Color::Reset).collect();
-        assert!(lost.is_empty(), "{} cells lost the background, the first at {:?}", lost.len(), lost.first());
+        nowplaying(&mut buf, r, app, &Theme::singularity());
+        let rows = (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+        (buf, rows)
     }
 
-    #[test]
-    fn a_big_now_playings_cover_grows_with_the_pane_and_never_jumps() {
-        // every wide Pane, short to big, and every song alike: one column or one row more changes the cover by at most
-        // two rows; the cover's size is the Pane's alone. Under 24 rows (the strip) it also moves by at most two and
-        // ends as tall as the Pane; from 24 rows (#76) it sits in the middle of the height, and across, the pair of it
-        // and the title sits in the middle, so it moves with the title
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        let at = |app: &mut App, w: u16, h: u16| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-            nowplaying(&mut buf, Rect::new(0, 0, w, h), app, &th);
-            let c: Vec<(u16, u16)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| buf[(x, y)].bg == th.selection.color()).collect();
-            let (x, y) = c[0];
-            (x, y, c.iter().map(|p| p.1).max().unwrap() + 1 - y)
-        };
-        // (x, y, rows) of the cover at each (w, h)
-        type Grid = HashMap<(u16, u16), (u16, u16, u16)>;
-        let mut first: Option<Grid> = None;
-        for name in TITLES {
-            app.playback.item = Some(singularity_proto::Item { name: name.into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-            let mut grid = HashMap::new();
-            for h in 4u16..=62 {
-                for w in (2 * h + 26)..(2 * h + 100) {
-                    grid.insert((w, h), at(&mut app, w, h));
-                }
-            }
-            for (&(w, h), &(x, y, ch)) in &grid {
-                for (dw, dh) in [(1, 0), (0, 1)] {
-                    // (the 24th row changes the look: no step across it)
-                    if h == 24 && dh == 1 {
-                        continue;
-                    }
-                    if let Some(&(lx, ly, lch)) = grid.get(&(w - dw, h - dh)) {
-                        let moved = if h < 24 { x.abs_diff(lx) } else { 0 };
-                        assert!(ch.abs_diff(lch) <= 2 && moved <= 2 && y.abs_diff(ly) <= 2, "{name} {w}×{h} (one less: {dw}, {dh}): ({lx},{ly}) {lch} rows → ({x},{y}) {ch}");
-                    }
-                }
-                if h >= 24 {
-                    assert!(y == (h - ch) / 2 && ch >= h / 2 && ch < h, "{name} {w}×{h}: ({x},{y}) {ch} rows");
-                }
-            }
-            for h in 4u16..24 {
-                assert_eq!(grid[&(2 * h + 99, h)].2, h, "{name}, {h} rows: at last a cover as tall as the Pane");
-            }
-            // the song moves the cover across a big Pane, never up or down, nor changes its size
-            let kept: Grid = grid.into_iter().map(|((w, h), (x, y, ch))| ((w, h), (if h < 24 { x } else { 0 }, y, ch))).collect();
-            match &first {
-                None => first = Some(kept),
-                Some(f) => assert!(f.iter().all(|(k, v)| kept[k] == *v), "{name}: the cover changed with the song"),
-            }
-        }
+    /// The columns and rows of the cover (its stand-in, no art loaded).
+    fn cover_in(buf: &Buffer) -> Option<(u16, u16, u16, u16)> {
+        let a = buf.area;
+        let c: Vec<(u16, u16)> = a.positions().filter(|&p| buf[p].bg == Theme::singularity().selection.color()).map(|p| (p.x, p.y)).collect();
+        let (&(x, y), &(x1, y1)) = (c.first()?, c.last()?);
+        Some((x, y, x1 + 1 - x, y1 + 1 - y))
     }
 
     /// Titles of every kind: short, two words, long, very long, CJK, emoji.
@@ -1583,39 +1112,114 @@ mod tests {
     ];
 
     #[test]
-    fn a_big_now_playing_spells_what_fits_beside_its_cover_for_every_song() {
-        // #76: the sheet's big size (118×38) and the full screen (178×47): the same cover for every song (30 and 37
-        // rows), the title in the pixel font where it fits (up to four lines in two thirds of the Pane) and the font
-        // has its letters, else in plain bold text, at the top of the words
-        let th = Theme::singularity();
-        let mut app = App::new(None);
-        for (w, h, ch, iw) in [(118u16, 38u16, 30usize, 54u16), (178, 47, 37, 100)] {
+    fn now_playing_lists_the_queue_only_without_a_queue_pane() {
+        use crate::layout::{Axis, Node, Size, Widget};
+        let mut app = song("Song");
+        app.playback.queue = vec![singularity_proto::QueueEntry { item: singularity_proto::Item { name: "Next One".into(), ..Default::default() }, source: "queue".into(), uid: String::new() }];
+        let beside = |w: Widget| Node::split(Axis::Horizontal, Size::Ratio(0.5), Node::pane(Widget::NowPlaying), Node::pane(w)).into();
+        app.layout = beside(Widget::Lyrics);
+        for (w, h) in [(40, 40), (110, 20)] {
+            let s = now(&mut app, w, h).1.join("\n");
+            assert!(s.contains("Next in queue") && s.contains("Next One"), "no queue Pane: the queue shows ({w}×{h}): {s}");
+        }
+        // a queue Pane opens: the list goes, at once
+        app.layout = beside(Widget::Queue);
+        assert!(!now(&mut app, 40, 40).1.join("\n").contains("Next"));
+    }
+
+    #[test]
+    fn now_playing_fits_its_shape() {
+        let mut app = song("Song");
+        let at = |rows: &[String], s: &str| rows.iter().position(|r| r.contains(s)).map(|y| (rows[y].chars().position(|c| c == s.chars().next().unwrap()).unwrap(), y));
+        // two rows: the words, no cover
+        let (buf, rows) = now(&mut app, 14, 2);
+        assert_eq!((cover_in(&buf), at(&rows, "Song"), at(&rows, "Fake")), (None, Some((1, 0)), Some((1, 1))), "{rows:?}");
+        // short: the cover at the left, the words beside it, one under the other
+        let (buf, rows) = now(&mut app, 110, 6);
+        assert_eq!(cover_in(&buf), Some((1, 0, 12, 6)), "{rows:#?}");
+        let (x, y) = at(&rows, "Song").unwrap();
+        assert_eq!((x, at(&rows, "Fake"), at(&rows, "Quiet")), (15, Some((15, y + 1)), Some((15, y + 2))), "{rows:#?}");
+        // tall: the words under the cover, from its left edge
+        let (buf, rows) = now(&mut app, 30, 30);
+        let (cx, cy, cw, ch) = cover_in(&buf).unwrap();
+        assert_eq!((cx, cw, ch), (1, 28, 14), "{rows:#?}");
+        let (x, y) = at(&rows, "Song").unwrap();
+        assert!(x == 1 && y as u16 > cy + ch && at(&rows, "Fake") == Some((1, y + 1)) && at(&rows, "Quiet") == Some((1, y + 2)), "{rows:#?}");
+        // wide: beside it, ending on the cover's last row
+        let (buf, rows) = now(&mut app, 118, 38);
+        let (cx, cy, cw, ch) = cover_in(&buf).unwrap();
+        assert_eq!(at(&rows, "Quiet"), Some(((cx + cw + 4) as usize, (cy + ch - 1) as usize)), "{rows:#?}");
+    }
+
+    /// The layout is the Pane's alone: every song has the same cover and its artists on the same row, a title that runs
+    /// on is wrapped or cut, and nothing leaves the margins or draws letters out of blocks.
+    #[test]
+    fn no_title_moves_now_playings_parts() {
+        for (w, h) in [(18, 4), (36, 6), (43, 8), (140, 8), (24, 20), (30, 40), (36, 44), (60, 18), (92, 20), (118, 38), (178, 47)] {
+            let mut first = None;
             for name in TITLES {
-                app.playback.item = Some(singularity_proto::Item { name: name.into(), artists: vec!["Fake Artist".into()], ..Default::default() });
-                let r = Rect::new(0, 0, w, h);
-                let mut buf = Buffer::empty(r);
-                nowplaying(&mut buf, r, &mut app, &th);
-                let cover = |x: u16, y: u16| buf[(x, y)].bg == th.selection.color();
-                let left = (0..w).find(|&x| (0..h).any(|y| cover(x, y))).unwrap();
-                let rows = (0..h).filter(|&y| cover(left, y)).count();
-                assert_eq!(rows, ch, "{w}×{h} {name}");
-                let tx = (0..w).rev().find(|&x| (0..h).any(|y| cover(x, y))).unwrap() + 5;
-                let top = (0..h).find(|&y| (tx..w).any(|x| buf_used(&buf, x, y))).unwrap();
-                let pixels = (tx..w).any(|x| "█▀▄".contains(buf[(x, top)].symbol()) || "█▀▄".contains(buf[(x, top + 1)].symbol()));
-                let plain = (tx..w).map(|x| buf[(x, top)].symbol().to_string()).collect::<String>();
-                let fits = name.is_ascii() && (1..=6).any(|s| crate::ambient::pixel_fit(name, iw, h * 2 / 3, s, 4).is_some());
-                assert_eq!(fits, !["Supercalifragilisticexpialidocious", "夜に駆ける", "Fire 🔥"].contains(&name), "{w}×{h} {name}");
-                if fits {
-                    assert!(pixels, "{w}×{h} {name}: in the pixel font");
-                } else {
-                    let first: String = name.chars().take(2).collect();
-                    assert!(!pixels && plain.replace(' ', "").contains(&first.replace(' ', "")) && buf[(tx, top)].modifier.contains(Modifier::BOLD), "{w}×{h} {name}: plain bold: {plain}");
-                }
+                let (buf, rows) = now(&mut song(name), w, h);
+                let all = rows.join("\n");
+                let artists = rows.iter().position(|r| r.contains("Fake Art"));
+                let at = (cover_in(&buf), artists);
+                assert!(artists.is_some() && at == *first.get_or_insert(at), "{name} {w}×{h}\n{all}");
+                assert!(!all.contains(['█', '▀', '▄']), "{name} {w}×{h}: no block letters\n{all}");
+                assert!((0..h).all(|y| buf[(0, y)].symbol() == " " && buf[(w - 1, y)].symbol() == " "), "{name} {w}×{h}: the margins\n{all}");
+                let title = &rows[artists.unwrap() - 1];
+                let x = title.chars().position(|c| c != ' ' && c != '♪').unwrap() as u16;
+                assert!(buf[(x, artists.unwrap() as u16 - 1)].modifier.contains(Modifier::BOLD), "{name} {w}×{h}: the title is bold\n{all}");
             }
         }
     }
 
-    fn buf_used(buf: &Buffer, x: u16, y: u16) -> bool {
-        buf[(x, y)] != ratatui::buffer::Cell::default()
+    /// Owner, after #57: a tall Now playing's cover sits in the very middle, at odd widths too, with a queue Pane on
+    /// screen and without.
+    #[test]
+    fn a_tall_now_playings_cover_is_centred_to_the_cell() {
+        let mut app = song("Track 2");
+        app.playback.queue = vec![singularity_proto::QueueEntry { item: singularity_proto::Item { name: "Next One".into(), ..Default::default() }, source: "queue".into(), uid: String::new() }; 3];
+        for w in 12..=50u16 {
+            for h in [20u16, 30, 44] {
+                let (x, _, cw, _) = cover_in(&now(&mut app, w, h).0).unwrap();
+                assert!(x.abs_diff(w - x - cw) <= w % 2, "{w}×{h}: {x} columns free on the left, {} on the right", w - x - cw);
+            }
+        }
+    }
+
+    /// Where pictures work a Pane with room draws the title at twice the text's size, one image of two rows a line, and
+    /// one that stands still sends nothing again; a small Pane and a script the font lacks keep plain bold text.
+    #[test]
+    fn a_roomy_now_playing_draws_its_title_at_twice_the_size() {
+        let sent = |app: &mut App| {
+            let mut out = vec![];
+            app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let mut app = song("Hey Jude");
+        app.cell_px = Some((10.0, 20.0));
+        app.kitty = Some(crate::gfx::Kitty::new(false));
+        for (w, h) in [(118, 38), (140, 8), (40, 40)] {
+            let (_, rows) = now(&mut app, w, h);
+            assert!(!rows.join("\n").contains("Hey Jude"), "{w}×{h}: not text too");
+            assert!(sent(&mut app).contains(",r=2,"), "{w}×{h}: an image two rows tall");
+            let _ = now(&mut app, w, h);
+            assert_eq!(sent(&mut app), "", "{w}×{h}: nothing new, nothing sent");
+        }
+        assert!(now(&mut app, 30, 20).1.join("\n").contains("Hey Jude"), "no room");
+        app.playback.item.as_mut().unwrap().name = "夜に駆ける".into();
+        assert!(now(&mut app, 118, 38).1.join("\n").contains("夜"), "no letters");
+    }
+
+    #[test]
+    fn a_big_now_playing_keeps_the_panes_background() {
+        // the words were drawn aside and copied over, background and all (none: the terminal's own)
+        let th = Theme::singularity();
+        let mut app = song("Track 2");
+        let r = Rect::new(0, 0, 118, 38);
+        let mut buf = Buffer::empty(r);
+        buf.set_style(r, th.base());
+        nowplaying(&mut buf, r, &mut app, &th);
+        let lost: Vec<_> = r.positions().filter(|&p| buf[p].bg == ratatui::style::Color::Reset).collect();
+        assert!(lost.is_empty(), "{} cells lost the background, the first at {:?}", lost.len(), lost.first());
     }
 }
