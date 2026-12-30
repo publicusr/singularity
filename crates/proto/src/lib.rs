@@ -156,6 +156,9 @@ pub enum Command {
     Shutdown,
     /// Start or stop receiving `Event::Spectrum` frames (the tap runs only while someone listens).
     Spectrum { on: bool },
+    /// Start or stop receiving `Event::Scope` frames: the sound's own samples, for the oscilloscope (D96). Additive:
+    /// older Daemons answer nothing, older Clients never ask.
+    Scope { on: bool },
     /// The listening log, summed up; arrives as `Event::Listening` (also sent after every logged play).
     GetListening,
     /// Stats for a calendar period from the listening log; arrives as `Event::Stats`. (Ask again after an
@@ -266,6 +269,8 @@ pub enum Event {
     Notice { message: String },
     /// One frame of audio analysis (~30 Hz while audio plays), only to Clients that asked for it.
     Spectrum(SpectrumFrame),
+    /// One frame of samples (~30 Hz while audio plays), only to Clients that asked for it with `Scope`.
+    Scope(ScopeFrame),
     /// A command was refused or failed.
     Error { message: String },
     /// macOS: the audio Widgets hear only silence from `player` ("Soloist", "the Spotify app") because the terminal
@@ -841,6 +846,63 @@ pub struct SpectrumFrame {
     pub out_bands: [u8; 3],
 }
 
+/// Sample pairs a second in the `ScopeFrame`s: half the tap's 44.1 kHz.
+pub const SCOPE_RATE: u32 = 22_050;
+/// Sample pairs in a `ScopeFrame`: 30 frames a second.
+pub const SCOPE_HOP: usize = SCOPE_RATE as usize / 30;
+
+/// What the AudioTap heard in the last ~33 ms, sample by sample (D96): interleaved stereo at `SCOPE_RATE`, 8 bits each,
+/// levelled by the track's recent peak so the picture looks the same at any volume. As base64 on the wire (~2 KB).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ScopeFrame {
+    /// counts up by one a frame: a gap means a frame was dropped on the way
+    pub seq: u32,
+    #[serde(with = "samples_base64")]
+    pub samples: Vec<i8>,
+}
+
+/// Samples as a base64 string: a JSON list of numbers would be more than twice as long.
+mod samples_base64 {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn serialize<S: Serializer>(v: &[i8], s: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(v.len().div_ceil(3) * 4);
+        for c in v.chunks(3) {
+            let b = |i: usize| c.get(i).map_or(0, |x| *x as u8 as u32);
+            let n = b(0) << 16 | b(1) << 8 | b(2);
+            for k in 0..4 {
+                out.push(if k <= c.len() { ABC[(n >> (18 - 6 * k)) as usize & 63] as char } else { '=' });
+            }
+        }
+        s.serialize_str(&out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i8>, D::Error> {
+        let text = String::deserialize(d)?;
+        let mut out = Vec::with_capacity(text.len() / 4 * 3);
+        let (mut n, mut bits) = (0u32, 0);
+        for c in text.trim_end_matches('=').bytes() {
+            let v = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return Err(D::Error::custom("samples that aren't base64")),
+            };
+            n = n << 6 | v as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((n >> bits) as u8 as i8);
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Where the Daemon listens: `daemon.sock` in the App folders' socket folder, `$XDG_RUNTIME_DIR/singularity` (falls
 /// back to /tmp/singularity-$UID/singularity); `SINGULARITY_SOCKET` names another.
 pub fn socket_path() -> PathBuf {
@@ -935,6 +997,37 @@ mod tests {
         assert_eq!(m, DaemonMsg::Unknown);
         let c: Command = serde_json::from_str(r#"{"cmd":"teleport"}"#).unwrap();
         assert_eq!(c, Command::Unknown);
+    }
+
+    /// D96: every sample value comes back, whatever the length; older peers skip the command and the event.
+    #[test]
+    fn scope_frames_round_trip_and_older_peers_skip_them() {
+        for n in [0usize, 1, 2, 3, 4, 255, 2 * SCOPE_HOP] {
+            let e = Event::Scope(ScopeFrame { seq: 7, samples: (0..n).map(|i| i as u8 as i8).collect() });
+            let json = serde_json::to_string(&e).unwrap();
+            assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), e);
+            assert!(json.len() < 60 + n * 4 / 3 + 4, "{} bytes for {n} samples", json.len());
+        }
+        assert!(serde_json::from_str::<Event>(r#"{"ev":"scope","seq":1,"samples":"a?=="}"#).is_err());
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "cmd", rename_all = "snake_case")]
+        enum OldCommand {
+            Spectrum { on: bool },
+            #[serde(other)]
+            Unknown,
+        }
+        let json = serde_json::to_string(&Command::Scope { on: true }).unwrap();
+        assert_eq!(serde_json::from_str::<OldCommand>(&json).unwrap(), OldCommand::Unknown);
+        let json = serde_json::to_string(&Command::Spectrum { on: true }).unwrap();
+        assert_eq!(serde_json::from_str::<OldCommand>(&json).unwrap(), OldCommand::Spectrum { on: true });
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "ev", rename_all = "snake_case")]
+        enum OldEvent {
+            #[serde(other)]
+            Unknown,
+        }
+        let json = serde_json::to_string(&Event::Scope(ScopeFrame { seq: 1, samples: vec![1, -1] })).unwrap();
+        assert_eq!(serde_json::from_str::<OldEvent>(&json).unwrap(), OldEvent::Unknown);
     }
 
     #[test]

@@ -8,9 +8,11 @@
 //!   bass flux, and automatic gain. The tap is post-volume, so the bands (for Visuals) are measured against the
 //!   track's own recent loudness: the same music looks the same at volume 20 and 100. The `out_*` meters (#29) are
 //!   the real output level instead, on a fixed scale, so they follow the volume.
+//! - *Samples* ([`scope::Sampler`], D96): the same audio as 8-bit samples for the oscilloscope, only while a Client asks.
 //! - The tap runs only while at least one Client listens; frames stop once the audio has been silent for a second.
 
 pub mod life;
+pub mod scope;
 
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use singularity_proto::SpectrumFrame;
@@ -354,6 +356,65 @@ pub enum TapSource {
     Synthetic,
 }
 
+/// What every tap hands its audio to, whichever it is: the spectrum's [`Analyzer`] and the oscilloscope's
+/// [`scope::Sampler`], and the volume they last heard it at.
+struct Ear {
+    an: Analyzer,
+    scope: scope::Sampler,
+    volume: Option<u8>,
+}
+
+impl Ear {
+    fn new() -> Ear {
+        Ear { an: Analyzer::new(), scope: Default::default(), volume: None }
+    }
+
+    /// Does any Client want frames (of either kind)?
+    fn wanted(hub: &crate::Hub) -> bool {
+        use std::sync::atomic::Ordering;
+        hub.spectrum_listeners.load(Ordering::SeqCst) > 0 || hub.scope_listeners.load(Ordering::SeqCst) > 0
+    }
+
+    /// The volume now: a change sets both gains afresh with the next sound.
+    fn at_volume(&mut self, v: u8) {
+        if self.volume.replace(v).is_some_and(|old| old != v) {
+            self.an.reset_gain();
+            self.scope.reset_gain();
+        }
+    }
+
+    /// Interleaved stereo at 44.1 kHz: the frames it completes go out.
+    fn hear(&mut self, hub: &crate::Hub, stereo: &[f32]) {
+        for f in self.an.push(stereo) {
+            let _ = hub.spectrum.send(f);
+        }
+        self.sample(hub, stereo);
+    }
+
+    fn sample(&mut self, hub: &crate::Hub, stereo: &[f32]) {
+        if hub.scope_listeners.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            for f in self.scope.push(stereo) {
+                let _ = hub.scope.send(f);
+            }
+        } else {
+            self.scope.stop();
+        }
+    }
+
+    /// One frame period without sound (see [`Analyzer::silence`]): nothing once the clearing frames are out.
+    fn silence(&mut self, hub: &crate::Hub) {
+        for f in self.an.silence() {
+            let _ = hub.spectrum.send(f);
+            self.sample(hub, &[0.0; HOP * 2]);
+        }
+    }
+
+    /// How long to wait for sound before a frame period of silence: once it's quiet, only the listeners are looked at.
+    fn patience(&self) -> std::time::Duration {
+        if self.an.is_quiet() { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs_f32(DT) }
+    }
+}
+
 /// Run the tap for the Daemon: idle until a Client listens, then analyse and broadcast frames.
 pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
     // a process tap feeds a Feed of its own while it's wanted
@@ -366,41 +427,27 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
         s => s,
     };
     use std::sync::atomic::Ordering;
-    let mut an = Analyzer::new();
-    let mut volume = None;
-    let listening = |hub: &crate::Hub| hub.spectrum_listeners.load(Ordering::SeqCst) > 0;
+    let mut ear = Ear::new();
     loop {
-        while !listening(&hub) {
+        while !Ear::wanted(&hub) {
             hub.spectrum_wake.notified().await;
         }
         let pb = hub.playback();
-        if volume.is_some_and(|v| v != pb.volume) {
-            an.reset_gain();
-        }
-        volume = Some(pb.volume);
+        ear.at_volume(pb.volume);
         let playing = pb.status == singularity_proto::PlayStatus::Playing;
         match &source {
             TapSource::Feed(feed) => {
                 feed.wanted.store(true, Ordering::Relaxed);
                 let mut rx = feed.rx.lock().await;
-                while listening(&hub) {
+                while Ear::wanted(&hub) {
                     // paused: no packets. Let the bars fall a frame period at a time until they're down, then only
                     // look at the listeners again every second
-                    let wait = if an.is_quiet() { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs_f32(DT) };
-                    let Ok(Some(samples)) = tokio::time::timeout(wait, rx.recv()).await else {
-                        for f in an.silence() {
-                            let _ = hub.spectrum.send(f);
-                        }
+                    let Ok(Some(samples)) = tokio::time::timeout(ear.patience(), rx.recv()).await else {
+                        ear.silence(&hub);
                         continue;
                     };
-                    let v = hub.playback().volume;
-                    if volume.is_some_and(|old| old != v) {
-                        an.reset_gain();
-                    }
-                    volume = Some(v);
-                    for f in an.push(&samples) {
-                        let _ = hub.spectrum.send(f);
-                    }
+                    ear.at_volume(hub.playback().volume);
+                    ear.hear(&hub, &samples);
                 }
                 feed.wanted.store(false, Ordering::Relaxed);
                 // what came in meanwhile is stale by the next listen
@@ -412,7 +459,7 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
                 // one frame's worth of audio per frame period
                 let mut t = 0u64;
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs_f32(DT));
-                while listening(&hub) {
+                while Ear::wanted(&hub) {
                     tick.tick().await;
                     let pb = hub.playback();
                     // SINGULARITY_FAKE_NO_AUDIO_PERMISSION=1: as a Mac's process tap without the permission says it
@@ -420,29 +467,22 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
                     if pb.status == singularity_proto::PlayStatus::Playing && std::env::var("SINGULARITY_FAKE_NO_AUDIO_PERMISSION").as_deref() == Ok("1") && !FAKE_ASKED.swap(true, Ordering::Relaxed) {
                         let _ = hub.events.send(singularity_proto::Event::NoAudioPermission { player: "Soloist".into() });
                     }
-                    if volume.is_some_and(|v| v != pb.volume) {
-                        an.reset_gain();
-                    }
-                    volume = Some(pb.volume);
+                    ear.at_volume(pb.volume);
                     // after the volume, as Soloist's stream is (a square-law curve)
                     let gain = (pb.volume as f32 / 100.0).powi(2);
                     let samples = if pb.status == singularity_proto::PlayStatus::Playing { synth(t, HOP).into_iter().map(|x| x * gain).collect() } else { vec![0.0; HOP * 2] };
                     t += HOP as u64;
-                    for f in an.push(&samples) {
-                        let _ = hub.spectrum.send(f);
-                    }
+                    ear.hear(&hub, &samples);
                 }
             }
             TapSource::PipeWire(_) if !playing => {
                 // not playing: let the bars fall, then wait
-                let frames = an.silence();
-                for f in frames.iter().cloned() {
-                    let _ = hub.spectrum.send(f);
-                }
-                tokio::time::sleep(if frames.is_empty() { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs_f32(DT) }).await;
+                let wait = ear.patience();
+                ear.silence(&hub);
+                tokio::time::sleep(wait).await;
             }
             TapSource::PipeWire(of) => {
-                if let Err(e) = capture(&hub, &mut an, *of).await {
+                if let Err(e) = capture(&hub, &mut ear, *of).await {
                     tracing::debug!("audio tap: {e}");
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 }
@@ -467,8 +507,7 @@ pub fn is_current_stream(sink_inputs: &serde_json::Value, of: StreamOf, idx: u64
 }
 
 /// Capture the Engine's stream until it ends or nobody listens any more.
-async fn capture(hub: &crate::Hub, an: &mut Analyzer, of: StreamOf) -> anyhow::Result<()> {
-    use std::sync::atomic::Ordering;
+async fn capture(hub: &crate::Hub, ear: &mut Ear, of: StreamOf) -> anyhow::Result<()> {
     use tokio::io::AsyncReadExt;
     let idx = find_engine_stream(&list_sink_inputs().await.ok_or_else(|| anyhow::anyhow!("pactl gave no sink-inputs"))?, of).ok_or_else(|| anyhow::anyhow!("no Engine stream in PipeWire yet"))?;
     tracing::info!("audio tap on PipeWire stream #{idx}");
@@ -481,17 +520,13 @@ async fn capture(hub: &crate::Hub, an: &mut Analyzer, of: StreamOf) -> anyhow::R
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("parec has no stdout"))?;
     let mut bytes = vec![0u8; HOP * 8];
     let mut have = 0;
-    let mut volume = hub.playback().volume;
     let mut last_check = std::time::Instant::now();
-    while hub.spectrum_listeners.load(Ordering::SeqCst) > 0 {
-        let wait = if an.is_quiet() { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs_f32(DT) };
-        let n = match tokio::time::timeout(wait, stdout.read(&mut bytes[have..])).await {
+    while Ear::wanted(hub) {
+        let n = match tokio::time::timeout(ear.patience(), stdout.read(&mut bytes[have..])).await {
             Ok(r) => r?,
             // paused: no data, but keep the stream open (and let the bars fall)
             Err(_) => {
-                for f in an.silence() {
-                    let _ = hub.spectrum.send(f);
-                }
+                ear.silence(hub);
                 // The Engine drops its PipeWire stream when a play fails (Soloist's "Destroyed audio driver") and
                 // opens a new one for the next track, but parec on the old, dead one never ends: it just goes
                 // quiet. So while it's quiet, look for a newer stream now and then and re-attach to it.
@@ -515,14 +550,8 @@ async fn capture(hub: &crate::Hub, an: &mut Analyzer, of: StreamOf) -> anyhow::R
         let samples: Vec<f32> = bytes[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         bytes.copy_within(whole..have, 0);
         have -= whole;
-        let v = hub.playback().volume;
-        if v != volume {
-            volume = v;
-            an.reset_gain();
-        }
-        for f in an.push(&samples) {
-            let _ = hub.spectrum.send(f);
-        }
+        ear.at_volume(hub.playback().volume);
+        ear.hear(hub, &samples);
     }
     Ok(())
 }
