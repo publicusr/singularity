@@ -852,6 +852,8 @@ pub struct App {
     last_input: Instant,
     pub(crate) idle_since: Option<Instant>,
     idle_preview: bool,
+    /// the terminal's window can't be seen (minimised, another desktop, covered): `sight.rs` (#235)
+    pub out_of_sight: bool,
     pub hole_origin: Option<crate::visual::idle::Origin>,
     last_tick: Instant,
     /// when the focused Pane was last chosen or used: it is drawn highlighted for `FOCUS_SHOWN` after (#236)
@@ -960,6 +962,7 @@ impl App {
             last_input: Instant::now(),
             idle_since: None,
             idle_preview: false,
+            out_of_sight: false,
             hole_origin: None,
             last_tick: Instant::now(),
             focus_lit: None,
@@ -2826,7 +2829,7 @@ impl App {
             return 30;
         }
         let fps = self.config.visuals.unfocused_fps.clamp(1, 30) as u64;
-        if self.left_alone() { fps.min(crate::pace::AWAY_FPS) } else { fps }
+        if self.out_of_sight || self.left_alone() { fps.min(crate::pace::AWAY_FPS) } else { fps }
     }
 
     /// Nothing plays and nobody has touched the Client for `pace::AWAY_AFTER`: in an unfocused terminal it is likely
@@ -4198,5 +4201,9 @@ mod tests {
         app.playback.status = singularity_proto::PlayStatus::Paused;
         app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: 1, row: 1, modifiers: KeyModifiers::NONE }, 1.0, false);
         assert_eq!(app.frame_rate(false), 30, "the pointer came over it");
+        // a window that can't be seen slows down at once, music or not; the focus brings the full rate back
+        app.out_of_sight = true;
+        app.playback.status = singularity_proto::PlayStatus::Playing;
+        assert_eq!((app.frame_rate(false), app.frame_rate(true)), (crate::pace::AWAY_FPS, 30));
     }
 }

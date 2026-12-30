@@ -38,3 +38,11 @@ fontdue = "0.9.5"
 fontdb = "0.23"
 # whether a system font has a character (termfont::with_char; already in the tree through fontdb)
 ttf-parser = "0.25"
+
+# whether the terminal's window can be seen (sight.rs, #235): KWin over D-Bus, the window server's list on macOS
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+zbus = { version = "6.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGGeometry", "CGWindow"] }

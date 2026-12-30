@@ -234,7 +234,8 @@ audio, and looks spectacular.
   truecolor) is the fallback. Synchronized output (mode 2026) every frame.
 - **Visual engine** (ADR-0004): wgpu compute shaders off-screen with a CPU fallback. The black hole is the ghostty-blackhole
   model (credited, MIT); the Pixel ember look renders at reduced resolution with ordered dithering. Visuals render at most
-  30 fps, pause when hidden, and cap resolution.
+  30 fps, pause when hidden, and cap resolution. With the terminal's window out of sight, or left alone with nothing
+  playing, the whole Client draws 2 frames a second (D94, D97).
 - **Gravity well & idle**: the hole lives in its own Pane; neighbouring border lines are re-drawn as braille displaced
   sideways toward it, with a moat around the well. Idle mode (off by default; after 3 min, for 2 min) moves *that* hole out of its
   Pane, lensing the whole body; any input wakes the UI and is swallowed.
