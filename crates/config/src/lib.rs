@@ -94,11 +94,13 @@ pub enum OscLook {
     Sweep,
     /// mountain lines, each a slice of the wave, drifting back
     Ridge,
+    /// the wave bent into a circle, stereo as a second one inside
+    Ring,
 }
 
 impl OscLook {
     /// Every look, in the order a click goes through them.
-    pub const ALL: &[OscLook] = &[OscLook::Trace, OscLook::Sweep, OscLook::Ridge];
+    pub const ALL: &[OscLook] = &[OscLook::Trace, OscLook::Sweep, OscLook::Ridge, OscLook::Ring];
 
     /// As `config.toml` and the Pane's title say it.
     pub fn name(self) -> &'static str {
@@ -106,6 +108,7 @@ impl OscLook {
             OscLook::Trace => "trace",
             OscLook::Sweep => "sweep",
             OscLook::Ridge => "ridge",
+            OscLook::Ring => "ring",
         }
     }
 
@@ -295,7 +298,7 @@ delay_ms = 0
 
 [osc]
 # how the osc Widget draws the sound: "trace" (one steady line), "sweep" (the last seconds, written by a moving
-# line) or "ridge" (mountain lines); a click on its picture goes to the next
+# line), "ridge" (mountain lines) or "ring" (a circle, stereo inside it); a click on its picture goes to the next
 look = "trace"
 # trace: how many ms of sound it shows (10–80)
 timebase = 40
@@ -735,7 +738,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine.kind", Kind::Choice(&["auto", "soloist", "spotify-app", "librespot"])),
     ("engine.cache_gb", Kind::Number { min: 0.0, max: 500.0, step: 1.0, whole: false }),
     ("lyrics.delay_ms", Kind::Number { min: -2_000.0, max: 2_000.0, step: 25.0, whole: true }),
-    ("osc.look", Kind::Choice(&["trace", "sweep", "ridge"])),
+    ("osc.look", Kind::Choice(&["trace", "sweep", "ridge", "ring"])),
     ("osc.timebase", Kind::Number { min: 10.0, max: 80.0, step: 10.0, whole: false }),
     ("osc.average", Kind::Number { min: 0.0, max: 0.3, step: 0.05, whole: false }),
     ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),
@@ -913,8 +916,8 @@ mod tests {
         assert_eq!((r.value, r.problems.len(), r.migrated), (Config::default(), 0, None));
         assert_eq!(entries(old).iter().find(|e| e.key == "osc.window").unwrap().value.as_integer(), Some(6), "the Settings page has it all the same");
         let mut doc: DocumentMut = old.parse().unwrap();
-        set_value(&mut doc, "osc.look", Value::from("trace"));
-        assert_eq!(doc.to_string(), format!("{old}\n[osc]\nlook = \"trace\"\n"));
+        set_value(&mut doc, "osc.look", Value::from("ring"));
+        assert_eq!(doc.to_string(), format!("{old}\n[osc]\nlook = \"ring\"\n"));
         let odd = parse::<Config>("config.toml", "schema = 7\n[osc]\nlook = \"bands\"\nwindow = 9\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!((odd.value.osc.look, odd.value.osc.window), (OscLook::Trace, 9.0));
         assert!(odd.problems[0].contains("osc.look = \"bands\" isn't known; using trace"), "{:?}", odd.problems);

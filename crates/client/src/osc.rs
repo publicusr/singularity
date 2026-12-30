@@ -5,6 +5,7 @@
 
 mod dots;
 mod ridge;
+mod ring;
 mod stream;
 mod sweep;
 mod trace;
@@ -77,6 +78,7 @@ fn new_look(look: OscLook) -> Box<dyn Look> {
         OscLook::Trace => Box::<trace::Trace>::default(),
         OscLook::Sweep => Box::<sweep::Sweep>::default(),
         OscLook::Ridge => Box::<ridge::Ridge>::default(),
+        OscLook::Ring => Box::<ring::Ring>::default(),
     }
 }
 
