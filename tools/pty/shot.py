@@ -30,7 +30,6 @@ def first_font(*paths):
     raise SystemExit(f"none of these fonts is installed: {paths}")
 
 
-BRAILLE = first_font("/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf", "/System/Library/Fonts/Apple Braille.ttf")
 FONT = first_font("/usr/share/fonts/nerd-fonts/DejaVuSansMono/DejaVuSansMNerdFontMono-Regular.ttf",
                   "~/Library/Fonts/DejaVuSansMNerdFontMono-Regular.ttf", "~/Library/Fonts/HackNerdFontMono-Regular.ttf",
                   "/System/Library/Fonts/Menlo.ttc")
@@ -55,10 +54,35 @@ def lacks(ch):
     return drawn(ch) == LOADED["box"]
 
 
+def braille_boxes(bits, cw, ch):
+    """A braille pattern's dots as pixel boxes in a cell, by Ghostty's own rule (its sprite/draw/braille.zig): crisp
+    squares, where a font blurs them. Terminals that take braille from a font differ a little."""
+    w, xs, ys = min(cw // 4, ch // 8), cw // 4, ch // 8
+    xm, ym = xs // 2, ys // 2
+    left, down = cw - 2 * xm - xs - 2 * w, ch - 2 * ym - 3 * ys - 4 * w
+    if left >= 2 and down >= 4 and w == 0:
+        w, left, down = 1, left - 2, down - 4
+    if left >= 2 and xm == 0:
+        xm, left = 1, left - 2
+    if down >= 2 and ym == 0:
+        ym, down = 1, down - 2
+    if left >= 1:
+        xs, left = xs + 1, left - 1
+    if down >= 3:
+        ys, down = ys + 1, down - 3
+    if left >= 2:
+        xm, left = xm + 1, left - 2
+    if down >= 2:
+        ym, down = ym + 1, down - 2
+    if left >= 2 and down >= 4:
+        w += 1
+    dots = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]  # bit 0 first
+    at = [(xm + c * (w + xs), ym + r * (w + ys)) for i, (c, r) in enumerate(dots) if bits >> i & 1]
+    return [(x, y, x + w - 1, y + w - 1) for x, y in at]
+
+
 def font_for(ch):
     o = ord(ch[0])
-    if 0x2800 <= o <= 0x28FF:
-        return BRAILLE
     for lo, hi, path in SCRIPTS:
         if lo <= o <= hi and os.path.exists(path) and lacks(ch[0]):
             if path not in LOADED:
@@ -228,6 +252,10 @@ class Term:
                     cells.append((x, y, c.data, fg))
         paste(False)
         for x, y, ch, fg in cells:
+            if len(ch) == 1 and "\u2800" <= ch <= "\u28ff":
+                for box in braille_boxes(ord(ch) - 0x2800, CW, CH):
+                    d.rectangle([x * CW + box[0], y * CH + box[1], x * CW + box[2], y * CH + box[3]], fill=fg)
+                continue
             font = font_for(ch)
             try:
                 d.text((x * CW, y * CH + 1), ch, font=font, fill=fg)
@@ -2068,11 +2096,10 @@ SHEET_FULL = (180, 54)
 
 def set_cell_px(w, h):
     """The terminal's cell size in pixels (what the pty reports, so the pixel tier draws to it) and fonts to match."""
-    global CW, CH, FONT, BRAILLE
+    global CW, CH, FONT
     CW, CH = w, h
     size = round(h * 0.8)
     FONT = ImageFont.truetype(FONT.path, size)
-    BRAILLE = ImageFont.truetype(BRAILLE.path, size)
 
 
 def pane_rect(t, want, widget):
