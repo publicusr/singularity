@@ -348,7 +348,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     } else {
         format!("{} songs · loading {}{}/{}", list.total, if failed { "failed at " } else { "" }, list.rows.len(), list.total)
     };
-    text(buf, x0, r.y, w, &view.title, th.title());
+    text(buf, x0, r.y, w, &view.title, th.s(th.fg).add_modifier(Modifier::BOLD));
     let tw = view.title.chars().count() as u16 + 2;
     text(buf, x0 + tw, r.y, w.saturating_sub(tw), &count, th.s(th.dim));
     // second line: ▶ Play and what this is
@@ -389,7 +389,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let mut sub = list.header.as_ref().map(|h| h.subtitle.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| view.subtitle.clone());
     // a playlist's description follows what it is, on one line
     if let Some(d) = list.header.as_ref().map(|h| h.description.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty()) {
-        sub = if sub.is_empty() { d } else { format!("{sub} — {d}") };
+        sub = if sub.is_empty() { d } else { format!("{sub} · {d}") };
     }
     text(buf, sx, r.y + 1, end.saturating_sub(sx), &house::clip(&sub, end.saturating_sub(sx + 1)), th.s(th.dim));
     let flabel = if view.filtering {
@@ -441,12 +441,12 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let now = playing.as_deref() == Some(row.uri.as_str());
         let bg = if selected && focused { th.selection.color() } else { th.bg.color() };
         // the row first, so the links inside it win
-        hits.push((Rect::new(x0, y, w, 1), Hit::Track(vi)));
+        hits.push((Rect::new(r.x, y, r.width, 1), Hit::Track(vi)));
         let fg = if !row.playable { th.dim } else if now { th.accent } else { th.fg };
-        blank(buf, x0, y, w, th.base().bg(bg));
+        blank(buf, r.x, y, r.width, th.base().bg(bg));
         let num = if now { "  ♪".to_string() } else { format!("{:>3}", ri + 1) };
         text(buf, x0 + cols[0].0, y, cols[0].1, &num, th.s(if now { th.accent } else { th.dim }).bg(bg));
-        let title_st = th.s(fg).bg(bg).add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() });
+        let title_st = th.s(fg).bg(bg).add_modifier(if now { Modifier::BOLD } else { Modifier::empty() });
         text(buf, x0 + cols[1].0, y, cols[1].1, &house::clip(&row.name, cols[1].1.saturating_sub(1)), title_st);
         if show {
             let p = progress_label(row.progress, row.duration_ms);

@@ -2220,7 +2220,7 @@ mod tests {
         let e = |n: &str, src: &str| QueueEntry { item: Item { uri: format!("spotify:track:{n}"), name: n.into(), artists: vec!["Nova Drift".into()], duration_ms: 200_000, ..Default::default() }, source: src.into(), uid: format!("uid-{n}") };
         app.playback.queue = vec![e("Mine", "queue"), e("Ctx", "context"), e("Auto", "autoplay")];
         let s = render(&mut app, 160, 48);
-        for part in ["Next in queue", "Next from Night Drive", "Autoplay", "autoplay  3:20"] {
+        for part in ["Next in queue", "Next from Night Drive", "Autoplay: similar music after this ─"] {
             assert!(s.contains(part), "missing {part:?}\n{s}");
         }
         // right-click the queued one → Remove

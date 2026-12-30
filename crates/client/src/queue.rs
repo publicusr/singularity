@@ -26,6 +26,8 @@ pub struct QueueView {
     pub list_y: u16,
     /// whether it was last drawn big (#59): a song two rows tall, its cover beside it
     pub big: bool,
+    /// whether it was last drawn with a blank row between its sections
+    pub airy: bool,
     /// whether the user put the highlight where it is (a key, a click, the pointer over it, a menu, a drop): only then
     /// does it follow its song when the queue changes; one never placed stays on the first slot. An empty queue unplaces
     /// it.
@@ -118,21 +120,21 @@ pub fn target(app: &App, d: QueueDrag, y: u16) -> QueueDrag {
     let from_context = app.playback.queue[d.from].source != "queue";
     // lines start under "now playing" and a blank row
     let first = app.queue_view.list_y;
-    let all = lines(app);
+    let all = lines(app, app.queue_view.airy);
     // only at what's in view: past the list's edge it stays on the first or last line shown (above the first line of
     // the whole list means "first of your queue")
     let line = line_at(&all, &app.queue_view, y as i64 - first as i64);
     let at = |k: i64| all.get(k.max(0) as usize).cloned();
-    // the entry a line means: a heading means the entry right after it
+    // the entry a line means: a heading, or the blank row over it, means the entry right after it
     let mut k = line;
     let entry = loop {
         match at(k) {
             Some(Line::Entry(i)) => break Some(i),
-            Some(Line::Heading(_)) if k < all.len() as i64 - 1 => k += 1,
+            Some(Line::Heading(_) | Line::Blank) if k < all.len() as i64 - 1 => k += 1,
             _ => break None,
         }
     };
-    let on_heading = matches!(at(line), Some(Line::Heading(_))) && line >= 0;
+    let on_heading = matches!(at(line), Some(Line::Heading(_) | Line::Blank)) && line >= 0;
     let Some(i) = entry else { return d };
     if from_context && nq > 0 && (i < nq || (on_heading && i == nq) || line < 0) {
         // up into your queue: onto queued row i, or after the last queued song from the "Next from" heading
@@ -227,25 +229,30 @@ pub fn follow(old: &[QueueEntry], sel: usize, new: &[QueueEntry]) -> usize {
     std::iter::once(sel).chain(around).find_map(|i| find(&old[i], i)).unwrap_or(sel.min(last))
 }
 
-/// One line of the Widget: a section heading, or entry `i`.
+/// One line of the Widget: a section heading, entry `i`, or the blank row between two sections.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Heading(String),
     Entry(usize),
+    Blank,
 }
 
-/// Group the queue into sections, in play order: queued, then the context, then autoplay.
-pub fn lines(app: &App) -> Vec<Line> {
-    lines_of(&app.playback.queue, app.playback.context_name.as_deref())
+/// Group the queue into sections, in play order: queued, then the context, then autoplay; `airy`: a blank row between
+/// two of them.
+pub fn lines(app: &App, airy: bool) -> Vec<Line> {
+    lines_of(&app.playback.queue, app.playback.context_name.as_deref(), airy)
 }
 
 /// `lines` for any list of entries (the preview while dragging).
-pub fn lines_of(q: &[QueueEntry], context_name: Option<&str>) -> Vec<Line> {
+pub fn lines_of(q: &[QueueEntry], context_name: Option<&str>, airy: bool) -> Vec<Line> {
     let mut out = vec![];
     let mut last: Option<&str> = None;
     for (i, e) in q.iter().enumerate() {
         let section = e.source.as_str();
         if last != Some(section) {
+            if airy && last.is_some() {
+                out.push(Line::Blank);
+            }
             out.push(Line::Heading(match section {
                 "queue" => "Next in queue".to_string(),
                 "autoplay" => "Autoplay: similar music after this".to_string(),
@@ -265,54 +272,66 @@ pub fn lines_of(q: &[QueueEntry], context_name: Option<&str>) -> Vec<Line> {
 const COVER: (u16, u16) = (4, 2);
 const NOW_COVER: (u16, u16) = (12, 6);
 
+/// The rows the whole queue takes, what's playing over it, drawn small.
+pub fn rows_wanted(app: &App) -> u16 {
+    let tight = 2 + lines(app, false).len().max(1) as u16;
+    if tight < house::AIR { tight } else { 3 + lines(app, true).len() as u16 }
+}
+
+/// What the section that starts at entry `from` adds up to: "3 songs · 13 min", without the time where a length isn't
+/// known.
+fn total(q: &[QueueEntry], from: usize) -> String {
+    let songs = || q[from..].iter().take_while(|e| e.source == q[from].source).map(|e| e.item.duration_ms);
+    let n = songs().count();
+    let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
+    if songs().any(|ms| ms == 0) { count } else { format!("{count} · {}", crate::stats::fmt_minutes((songs().sum::<u64>() / 60_000).max(1) as u32)) }
+}
+
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let (x, w) = house::sides(r);
     let big = is_big(r);
     // (first: a drag aims by it, whatever is drawn)
     app.queue_view.big = big;
+    app.queue_view.airy = r.height >= house::AIR;
+    let r = house::below_air(r);
     if r.height == 0 || w < 8 {
         return;
     }
+    let bold = |c| th.s(c).add_modifier(Modifier::BOLD);
+    let time = |ms: u64| if ms > 0 { house::time(ms) } else { String::new() };
     // now playing
     let mut y = r.y;
+    let gap = u16::from(r.height >= 6);
     match app.playback.item.clone() {
         Some(i) if big => {
             let url = i.cover_url.clone().unwrap_or_default();
             crate::home::cover(buf, Rect::new(x, y, NOW_COVER.0, NOW_COVER.1), &url, "♪", app, th);
             let (tx, tw) = (x + NOW_COVER.0 + 2, w - NOW_COVER.0 - 2);
             let (artists, album) = (i.artists.join(", "), i.album.clone().unwrap_or_default());
-            let rows = [("Now playing", th.s(th.dim)), (i.name.as_str(), th.s(th.accent).add_modifier(Modifier::BOLD)), (artists.as_str(), th.s(th.fg)), (album.as_str(), th.s(th.dim))];
+            let rows = [("Now playing", th.s(th.dim)), (i.name.as_str(), bold(th.accent)), (artists.as_str(), th.s(th.dim.lerp(th.fg, 0.55))), (album.as_str(), th.s(th.dim))];
             for (k, (s, st)) in rows.into_iter().enumerate() {
                 text(buf, tx, y + 1 + k as u16, tw, &house::clip(s, tw), st);
             }
             y += NOW_COVER.1 + 1;
         }
         Some(i) => {
-            text(buf, x, y, 2, "♪", th.s(th.accent));
-            let line = format!("{} — {}", i.name, i.artists.join(", "));
-            text(buf, x + 2, y, w.saturating_sub(2), &house::clip(&line, w.saturating_sub(2)), th.s(th.accent).add_modifier(Modifier::BOLD));
-            y += 2;
+            let row = house::Row { name: &i.name, style: bold(th.accent), second: &i.artists.join(", "), time: Some(&time(i.duration_ms)), bg: th.bg.color() };
+            row.draw(buf, Rect::new(x, y, w, 1), 0, th);
+            y += 1 + gap;
         }
         None => {
             text(buf, x, y, w, "nothing playing", th.s(th.dim));
-            y += 2;
+            y += 1 + gap;
         }
     }
     // while dragging, the list as it would be after the drop
     let q = preview(&app.playback.queue, app.gesture.queue().cloned());
-    let all = lines_of(&q, app.playback.context_name.as_deref());
+    let all = lines_of(&q, app.playback.context_name.as_deref(), app.queue_view.airy);
+    let body = r.bottom().saturating_sub(y);
     if all.is_empty() {
-        // the hint, by words, on the rows there are
-        for row in crate::lyrics::wrap_indented("nothing queued · right-click a track → Add to queue", w as usize, 0) {
-            if y >= r.bottom() {
-                break;
-            }
-            text(buf, x, y, w, &row, th.s(th.dim));
-            y += 1;
-        }
-        return;
+        return house::empty(buf, Rect::new(r.x, y, r.width, body), "nothing queued · right-click a track → Add to queue", th);
     }
-    let body = r.bottom().saturating_sub(y) as usize;
+    let body = body as usize;
     let rows = body.max(1);
     let mut view = app.queue_view;
     view.list_y = y;
@@ -336,51 +355,49 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     view.visible = if big { fitting(&all, view.top, rows, big).max(1) } else { rows };
     let mut hits = vec![];
     // (a Pane a row or two tall has no rows for the list, but keeps its place in it)
-    for line in all.iter().skip(view.top).take(fitting(&all, view.top, body, big)) {
+    for (k, line) in all.iter().enumerate().skip(view.top).take(fitting(&all, view.top, body, big)) {
         let h = height(line, big);
         match line {
-            Line::Heading(h) => text(buf, x, y, w, &house::clip(h, w), th.s(th.dim).add_modifier(Modifier::BOLD)),
+            Line::Blank => {}
+            Line::Heading(name) => {
+                let note = match all.get(k + 1) {
+                    Some(Line::Entry(i)) => total(&q, *i),
+                    _ => String::new(),
+                };
+                house::heading(buf, x, y, w, name, &note, th);
+            }
             Line::Entry(i) => {
                 let e = &q[*i];
                 let dragged = app.gesture.queue().is_some_and(|d| d.to == *i);
                 let selected = (focused && *i == view.sel && app.gesture.queue().is_none()) || dragged;
                 let bg = if selected { th.selection.color() } else { th.bg.color() };
+                // (the highlight covers the margins; so does the click)
+                let whole = Rect::new(r.x, y, r.width, h);
                 for k in 0..h {
-                    blank(buf, x, y + k, w, th.base().bg(bg));
+                    blank(buf, whole.x, y + k, whole.width, th.base().bg(bg));
                 }
-                let auto = e.source == "autoplay";
-                let name = if e.item.name.is_empty() { "…".to_string() } else { e.item.name.clone() };
-                let dur = if e.item.duration_ms > 0 { house::time(e.item.duration_ms) } else { String::new() };
-                let tag = if auto { "autoplay " } else { "" };
-                let right = format!("{tag}{dur:>5}");
-                let rw = right.chars().count() as u16;
-                let artists = e.item.artists.join(", ");
-                let name_st = if dragged { th.s(th.accent).add_modifier(Modifier::BOLD) } else if e.source == "queue" { th.s(th.fg).add_modifier(Modifier::BOLD) } else if auto { th.s(th.dim).add_modifier(Modifier::ITALIC) } else { th.s(th.fg) };
+                let name = if e.item.name.is_empty() { "…" } else { &e.item.name };
+                let dur = time(e.item.duration_ms);
+                let style = if dragged { bold(th.accent) } else if e.source == "autoplay" { th.s(th.dim).add_modifier(Modifier::ITALIC) } else if big { bold(th.fg) } else { th.s(th.fg) };
                 if big {
                     // its cover, then the title (and the length) over the first artist and the album
                     let url = e.item.cover_url.clone().unwrap_or_default();
                     crate::home::cover(buf, Rect::new(x, y, COVER.0, COVER.1), &url, "♪", app, th);
-                    let tx = x + COVER.0 + 2;
-                    let lw = (x + w).saturating_sub(tx + rw + 1);
-                    text(buf, tx, y, lw, &house::clip(&name, lw), name_st.bg(bg));
+                    let words = Rect::new(x + COVER.0 + 2, y, w - COVER.0 - 2, 1);
+                    house::Row { name, style, second: "", time: Some(&dur), bg }.draw(buf, words, 0, th);
                     // the first artist and the album, the album left out where the two don't fit (#76)
+                    let lw = words.width.saturating_sub(6);
                     let first = e.item.artists.first().cloned().unwrap_or_default();
                     let sub = match e.item.album.as_deref().filter(|a| !a.is_empty()) {
                         Some(a) if first.is_empty() => a.to_string(),
                         Some(a) if unicode_width::UnicodeWidthStr::width(format!("{first} · {a}").as_str()) as u16 <= lw => format!("{first} · {a}"),
                         _ => first,
                     };
-                    text(buf, tx, y + 1, lw, &house::clip(&sub, lw), th.s(th.dim).bg(bg));
+                    text(buf, words.x, y + 1, lw, &house::clip(&sub, lw), th.s(th.dim).bg(bg));
                 } else {
-                    let lw = w.saturating_sub(rw + 1) as usize;
-                    let left = if artists.is_empty() { name.clone() } else { format!("{name} · {artists}") };
-                    text(buf, x, y, lw as u16, &house::clip(&left, lw as u16), name_st.bg(bg));
+                    house::Row { name, style, second: &e.item.artists.join(", "), time: Some(&dur), bg }.draw(buf, Rect::new(x, y, w, 1), 0, th);
                 }
-                // (a length wider than a narrow Pane is left out, not drawn over its frame and the next Pane: #75)
-                if rw <= w {
-                    text(buf, x + w - rw, y, rw, &right, th.s(th.dim).bg(bg));
-                }
-                hits.push((Rect::new(x, y, w, h), Hit::QueueRow(*i)));
+                hits.push((whole, Hit::QueueRow(*i)));
             }
         }
         y += h;
@@ -405,11 +422,13 @@ mod tests {
         let mut app = App::new(None);
         app.playback.context_name = Some("Night Drive".into());
         app.playback.queue = vec![entry("a", "queue"), entry("b", "context"), entry("c", "context"), entry("d", "autoplay")];
-        let l = lines(&app);
+        let l = lines(&app, false);
         assert_eq!(l[0], Line::Heading("Next in queue".into()));
         assert_eq!(l[2], Line::Heading("Next from Night Drive".into()));
         assert!(matches!(&l[5], Line::Heading(h) if h.starts_with("Autoplay")));
         assert_eq!(l.len(), 7);
+        let airy = lines(&app, true);
+        assert_eq!((airy.len(), &airy[2], &airy[3]), (9, &Line::Blank, &l[2]));
     }
 
     #[test]
@@ -423,7 +442,7 @@ mod tests {
         // a context song up into your queue becomes queued there
         assert_eq!(names(&preview(&q, Some(drag(3, 1, true)))), "aq yq bq x");
         assert_eq!(names(&preview(&q, Some(drag(2, 2, true)))), "aq bq xq y", "last of the queued");
-        let l = lines_of(&preview(&q, Some(drag(2, 2, true))), Some("Orbits"));
+        let l = lines_of(&preview(&q, Some(drag(2, 2, true))), Some("Orbits"), false);
         assert_eq!(l[4], Line::Heading("Next from Orbits".into()), "the moved song shows under Next in queue");
     }
 
@@ -471,92 +490,6 @@ mod tests {
         assert_eq!(d.index_in(&gone), None);
     }
 
-    /// The cut the small queue had before #75: by characters, so a wide title ran past its cells and lost its `…`.
-    fn clip_by_chars(s: &str, w: usize) -> String {
-        if s.chars().count() <= w {
-            return s.to_string();
-        }
-        let mut o: String = s.chars().take(w.saturating_sub(1)).collect();
-        o.push('…');
-        o
-    }
-
-    /// The queue as it was drawn before the big look (#59), kept as it was: every size under the gate must still draw
-    /// exactly this, but for the two rows #75 fixed (`same_but_the_75_rows`).
-    fn draw_before_59(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
-        let (x, w) = (r.x + 1, r.width.saturating_sub(2));
-        if r.height == 0 || w < 8 {
-            return;
-        }
-        let mut y = r.y;
-        match &app.playback.item {
-            Some(i) => {
-                text(buf, x, y, 2, "♪", th.s(th.accent));
-                let line = format!("{} — {}", i.name, i.artists.join(", "));
-                text(buf, x + 2, y, w.saturating_sub(2), &clip_by_chars(&line, w.saturating_sub(2) as usize), th.s(th.accent).add_modifier(Modifier::BOLD));
-            }
-            None => text(buf, x, y, w, "nothing playing", th.s(th.dim)),
-        }
-        y += 2;
-        let q = preview(&app.playback.queue, app.gesture.queue().cloned());
-        let all = lines_of(&q, app.playback.context_name.as_deref());
-        if all.is_empty() {
-            for row in crate::lyrics::wrap_indented("nothing queued · right-click a track → Add to queue", w as usize, 0) {
-                if y >= r.bottom() {
-                    break;
-                }
-                text(buf, x, y, w, &row, th.s(th.dim));
-                y += 1;
-            }
-            return;
-        }
-        let body = r.bottom().saturating_sub(y) as usize;
-        let mut view = app.queue_view;
-        view.list_y = y;
-        view.visible = body.max(1);
-        view.sel = view.sel.min(app.playback.queue.len().saturating_sub(1));
-        if let Some(at) = all.iter().position(|l| *l == Line::Entry(view.sel)) {
-            if at < view.top {
-                view.top = at.saturating_sub(1);
-            } else if at >= view.top + view.visible {
-                view.top = at + 1 - view.visible;
-            }
-        }
-        view.top = view.top.min(all.len().saturating_sub(view.visible));
-        let focused = app.is_focused(crate::layout::Widget::Queue) || app.is_open(crate::app::Modal::Queue);
-        let mut hits = vec![];
-        for line in all.iter().skip(view.top).take(body) {
-            match line {
-                Line::Heading(h) => text(buf, x, y, w, &clip_by_chars(h, w as usize), th.s(th.dim).add_modifier(Modifier::BOLD)),
-                Line::Entry(i) => {
-                    let e = &q[*i];
-                    let dragged = app.gesture.queue().is_some_and(|d| d.to == *i);
-                    let selected = (focused && *i == view.sel && app.gesture.queue().is_none()) || dragged;
-                    let bg = if selected { th.selection.color() } else { th.bg.color() };
-                    blank(buf, x, y, w, th.base().bg(bg));
-                    let auto = e.source == "autoplay";
-                    let name = if e.item.name.is_empty() { "…".to_string() } else { e.item.name.clone() };
-                    let dur = if e.item.duration_ms > 0 { house::time(e.item.duration_ms) } else { String::new() };
-                    let tag = if auto { "autoplay " } else { "" };
-                    let right = format!("{tag}{dur:>5}");
-                    let rw = right.chars().count() as u16;
-                    let lw = w.saturating_sub(rw + 1) as usize;
-                    let artists = e.item.artists.join(", ");
-                    let left = if artists.is_empty() { name.clone() } else { format!("{name} · {artists}") };
-                    let name_st = if dragged { th.s(th.accent).add_modifier(Modifier::BOLD) } else if e.source == "queue" { th.s(th.fg).add_modifier(Modifier::BOLD) } else if auto { th.s(th.dim).add_modifier(Modifier::ITALIC) } else { th.s(th.fg) };
-                    text(buf, x, y, lw as u16, &clip_by_chars(&left, lw), name_st.bg(bg));
-                    text(buf, (x + w).wrapping_sub(rw), y, rw, &right, th.s(if auto { th.border } else { th.dim }).bg(bg));
-                    hits.push((Rect::new(x, y, w, 1), Hit::QueueRow(*i)));
-                }
-            }
-            y += 1;
-        }
-        for (rect, h) in hits {
-            app.hit(rect, h);
-        }
-        app.queue_view = view;
-    }
-
     /// A queue of all three kinds, with covers, albums, long and wide titles: what a big queue shows more of.
     fn full_app(n: usize) -> App {
         let mut app = App::new(None);
@@ -589,143 +522,49 @@ mod tests {
         (buf, app.hits.clone(), (v.top, v.visible, v.list_y))
     }
 
+    /// Every size: the times end in one column, the artists start in one, the highlight covers the margins and its
+    /// click area is what it covers; the sections are named, and a blank row parts them where the Pane is tall.
     #[test]
-    fn every_size_under_the_gate_draws_as_before_cell_for_cell() {
-        // the whole range of widths and heights a Pane can give it, but the big ones; a selection at the start, in the
-        // middle and at the end (scrolled), something playing or not, a song held in a drag
-        let (mut sizes, mut fixed) = (0, 0);
-        // (selection, something playing, a song held in a drag), each an App for the new drawing and one for the old
-        let setups = [(0, true, false), (9, false, false), (26, true, false), (9, true, true)];
-        let mut apps: Vec<(App, App)> = setups
-            .iter()
-            .map(|&(sel, playing, drag)| {
-                let (mut a, mut b) = (full_app(27), full_app(27));
-                for app in [&mut a, &mut b] {
-                    app.queue_view.sel = sel;
-                    if !playing {
-                        app.playback.item = None;
-                    }
-                    if drag {
-                        app.gesture = QueueDrag::start(app, 12).map(|d| crate::gesture::Gesture::Queue(QueueDrag { to: 14, ..d }));
-                    }
-                }
-                (a, b)
-            })
-            .collect();
-        for w in 0..=140u16 {
-            for h in 0..=50u16 {
-                let r = Rect::new(3, 2, w, h);
-                if is_big(r) {
-                    continue;
-                }
-                for ((a, b), setup) in apps.iter_mut().zip(setups) {
-                    // from the top of the list each size; two frames: the second starts where the first left it
-                    a.queue_view.top = 0;
-                    b.queue_view.top = 0;
-                    for _ in 0..2 {
-                        let new = drawn(r, a, draw);
-                        let old = drawn(r, b, draw_before_59);
-                        assert!(same_but_the_75_rows(&new, &old, a), "{w}×{h}, {setup:?}: drawn differently");
-                        fixed += usize::from(new.0 != old.0);
+    fn a_queues_columns_line_up_at_every_size() {
+        let lit = Theme::singularity().selection.color();
+        for w in 10..=100u16 {
+            for h in [4u16, 8, 13, 27, 40] {
+                let r = Rect::new(0, 0, w, h);
+                let mut app = full_app(9);
+                app.playback.queue[1].item.duration_ms = 3_727_000;
+                let (buf, hits, (_, _, list_y)) = drawn(r, &mut app, draw);
+                let at = |i: usize| hits.iter().find_map(|(rr, h)| (*h == Hit::QueueRow(i)).then_some(*rr));
+                let Some(first) = at(0) else { continue };
+                assert_eq!((first.x, first.width), (0, w), "{w}×{h}");
+                assert_eq!((buf[(0, first.y)].bg, buf[(w - 1, first.y)].bg), (lit, lit), "{w}×{h}");
+                assert!(row_text(&buf, 1, w, list_y).starts_with("Next in"), "{w}×{h}");
+                for i in 0..9 {
+                    let Some(rr) = at(i) else { continue };
+                    let row = row_text(&buf, 0, w, rr.y);
+                    assert!(row.ends_with(&format!("{} ", house::time(app.playback.queue[i].item.duration_ms))), "{w}×{h}: {row:?}");
+                    // the artists' column: 55 % of what the time leaves
+                    if !is_big(r) && w >= 42 {
+                        assert!(row_text(&buf, 1 + (w - 8) * 55 / 100, w, rr.y).starts_with("Mira Va"), "{w}×{h}: {row:?}");
+                    } else if !is_big(r) {
+                        assert!(!row.contains("Mira"), "{w}×{h}: {row:?}");
                     }
                 }
-                sizes += 1;
+                if let (Some(last), Some(next)) = (at(2), at(3)) {
+                    assert_eq!(next.y - last.bottom(), 1 + u16::from(h >= house::AIR), "{w}×{h}: the heading, a blank row over it");
+                }
             }
         }
-        assert!(sizes > 5200, "{sizes}");
-        assert!(fixed > 1000, "the wide titles and narrow lengths are drawn (and so fixed) often: {fixed}");
-        // the gate's edge: one column or row short of it is still the old look
-        for (w, h) in [(BIG.0 - 1, BIG.1), (BIG.0, BIG.1 - 1), (BIG.0 - 1, 60), (200, BIG.1 - 1)] {
-            let r = Rect::new(0, 0, w, h);
-            assert!(!is_big(r));
-            let mut app = full_app(27);
-            let new = drawn(r, &mut app, draw);
-            assert!(same_but_the_75_rows(&new, &drawn(r, &mut full_app(27), draw_before_59), &app), "{w}×{h}");
-        }
-        assert!(is_big(Rect::new(0, 0, BIG.0, BIG.1)));
-    }
-
-    /// Whether two drawings of the small queue match: the same hits and place in the list, every cell the same but on
-    /// the rows #75 fixed: a song with a wide title (cut by its width now), one whose length is wider than the Pane
-    /// (left out now).
-    fn same_but_the_75_rows(new: &Drawn, old: &Drawn, app: &App) -> bool {
-        use unicode_width::UnicodeWidthStr;
-        if new.1 != old.1 || new.2 != old.2 {
-            return false;
-        }
-        let q = preview(&app.playback.queue, app.gesture.queue().cloned());
-        let area = new.0.area;
-        let w = area.width.saturating_sub(2) as usize;
-        let fixed = |y: u16| {
-            new.1.iter().any(|(rr, h)| match h {
-                Hit::QueueRow(i) if rr.y == y => {
-                    let e = &q[*i];
-                    let wide = e.item.name.width() != e.item.name.chars().count();
-                    let right = format!("autoplay {:>5}", house::time(e.item.duration_ms));
-                    wide || (e.source == "autoplay" && right.len() > w)
-                }
-                _ => false,
-            })
-        };
-        // on those rows only the words may differ: every cell keeps its background (the highlight), and a cell
-        // showing the same character (a space aside: only its background shows) keeps its style; the cell a wide
-        // character covers has none of its own
-        let covered = |b: &Buffer, p: ratatui::layout::Position| p.x > area.x && b[(p.x - 1, p.y)].symbol().width() > 1;
-        area.positions().all(|p| {
-            let (n, o) = (&new.0[p], &old.0[p]);
-            // (a length spilled left of the Pane, over its frame column: that cell is the fix, and stays empty now)
-            let spilled = p.x == area.x && *n == ratatui::buffer::Cell::EMPTY;
-            n == o || (fixed(p.y) && (spilled || covered(&new.0, p) || covered(&old.0, p) || (n.bg == o.bg && (n.symbol() != o.symbol() || n.symbol() == " " || n.style() == o.style()))))
-        })
-    }
-
-    #[test]
-    fn a_big_queue_changes_only_its_wide_headings() {
-        // the heading's cut is shared with the big queue (#75): there only a heading wider than the Pane in wide
-        // characters draws differently from the cut by characters, which lost its `…`
-        let wide = "夜明けのオーケストラと長い長い日本語のプレイリストの名前、夜明けのオーケストラと長い長い日本語のプレイリスト";
-        use unicode_width::UnicodeWidthStr;
-        let th = Theme::singularity();
-        let mut changes = 0;
-        // (the sizes from before #76 moved the gate down: big still, the heading in view)
-        for (w, h) in [(88, 30), (89, 37), (140, 50)] {
-            let r = Rect::new(0, 0, w, h);
-            for name in ["Night Drive", wide] {
-                let mut app = full_app(27);
-                app.playback.context_name = Some(name.into());
-                let (new, hits, (top, _, list_y)) = drawn(r, &mut app, draw);
-                assert!(is_big(r) && top == 0);
-                // the old frame: every heading row drawn again with the old cut
-                let mut old = new.clone();
-                let headings = lines_of(&app.playback.queue, Some(name)).into_iter().filter_map(|l| match l {
-                    Line::Heading(h) => Some(h),
-                    Line::Entry(_) => None,
-                });
-                let rows = (list_y..r.bottom()).filter(|&y| !hits.iter().any(|(rr, _)| rr.y <= y && y < rr.bottom()) && !row_text(&new, 0, w, y).trim().is_empty());
-                let mut changed = vec![];
-                for (y, heading) in rows.zip(headings) {
-                    for x in 1..w - 1 {
-                        old[(x, y)] = ratatui::buffer::Cell::EMPTY;
-                    }
-                    text(&mut old, 1, y, w - 2, &clip_by_chars(&heading, (w - 2) as usize), th.s(th.dim).add_modifier(Modifier::BOLD));
-                    if (0..w).any(|x| new[(x, y)] != old[(x, y)]) {
-                        changed.push(y);
-                        assert!(heading.contains('夜') && row_text(&new, 1, w - 1, y).trim_end().ends_with('…'), "{w}×{h}: {heading:?}");
-                    }
-                }
-                // every other cell as before; only the wide heading ("Next from …"), when wider than the Pane, changed
-                assert!(r.positions().all(|p| new[p] == old[p] || changed.contains(&p.y)), "{w}×{h}, {name}");
-                let cut = name == wide && format!("Next from {name}").width() > (w - 2) as usize;
-                assert_eq!(changed.len(), usize::from(cut), "{w}×{h}, {name}");
-                changes += changed.len();
-            }
-        }
-        assert_eq!(changes, 2, "the wide heading is cut at the two narrower sizes");
+        // a queue with a length unknown counts its songs only
+        let mut app = full_app(9);
+        let line = |app: &mut App| row_text(&drawn(Rect::new(0, 0, 50, 20), app, draw).0, 0, 50, 3);
+        assert!(line(&mut app).ends_with("─ 3 songs · 6 min "), "{}", line(&mut app));
+        app.playback.queue[0].item.duration_ms = 0;
+        assert!(line(&mut app).ends_with("─ 3 songs "), "{}", line(&mut app));
     }
 
     #[test]
     fn small_queue_titles_are_cut_by_their_width_and_lengths_stay_in_the_pane() {
-        // a Pane well to the right, in a screen wider than it: nothing may be drawn outside it, or on its frame columns
+        // a Pane well to the right, in a screen wider than it: nothing may be drawn outside it, or words on its margins
         for pw in 10..=30u16 {
             let r = Rect::new(40, 1, pw, 30);
             let screen = Rect::new(0, 0, 100, 32);
@@ -736,9 +575,10 @@ mod tests {
             draw(&mut buf, r, &mut app, &th);
             let (x, w) = (r.x + 1, r.width - 2);
             for p in screen.positions() {
-                if p.x < x || p.x >= x + w || p.y < r.y || p.y >= r.bottom() {
+                if p.x < r.x || p.x >= r.right() || p.y < r.y || p.y >= r.bottom() {
                     assert_eq!(buf[p], ratatui::buffer::Cell::EMPTY, "{pw}: drawn outside the Pane at {p:?}");
                 }
+                assert!((p.x != r.x && p.x + 1 != r.right()) || buf[p].symbol() == " ", "{pw}: a word on the margin at {p:?}");
             }
             let q = &app.playback.queue;
             for (rr, h) in app.hits.clone() {
@@ -746,14 +586,14 @@ mod tests {
                 let row = row_text(&buf, x, x + w, rr.y);
                 let e = &q[i];
                 let dur = house::time(e.item.duration_ms);
-                let rw = if e.source == "autoplay" { 9 + 5 } else { 5 };
+                let rw = dur.len() as u16;
                 if rw <= w {
                     assert!(row.trim_end().ends_with(&dur), "{pw}, {i}: the length fits and shows: {row:?}");
                 } else {
-                    assert!(!row.contains(&dur) && !row.contains("autoplay"), "{pw}, {i}: a length wider than the Pane is left out: {row:?}");
+                    assert!(!row.contains(&dur), "{pw}, {i}: a length wider than the Pane is left out: {row:?}");
                 }
                 // a long title, wide or not, cut with its ellipsis in the cells left of the length
-                if i % 5 >= 3 && w > rw + 2 {
+                if i % 5 >= 3 && w > rw + 4 {
                     let title = row_text(&buf, x, x + w - rw - 1, rr.y);
                     assert!(title.trim_end().ends_with('…'), "{pw}, {i}: {title:?}");
                 }
@@ -771,16 +611,16 @@ mod tests {
         let mut app = full_app(27);
         let (buf, hits, (top, visible, list_y)) = drawn(r, &mut app, draw);
         // what's playing: its cover (missing here: a placeholder like Home's), then its words beside it
-        assert_eq!(buf[(1 + NOW_COVER.0 / 2, NOW_COVER.1 / 2)].symbol(), "♪", "the now-playing cover's placeholder");
+        assert_eq!(buf[(1 + NOW_COVER.0 / 2, 1 + NOW_COVER.1 / 2)].symbol(), "♪", "the now-playing cover's placeholder");
         let tx = 1 + NOW_COVER.0 + 2;
         for (k, want) in ["Now playing", "What Plays", "Nova Drift", "Orbit EP"].into_iter().enumerate() {
-            assert!(row_text(&buf, tx, r.width, 1 + k as u16).starts_with(want), "{want}");
+            assert!(row_text(&buf, tx, r.width, 2 + k as u16).starts_with(want), "{want}");
         }
-        assert_eq!(list_y, NOW_COVER.1 + 1);
+        assert_eq!(list_y, NOW_COVER.1 + 2);
         assert!(row_text(&buf, 1, r.width, list_y).starts_with("Next in queue"));
         // each song: two rows, its hit covering both; the cover's placeholder, the title and length, then the rest
         let rows: Vec<Rect> = (0..27).filter_map(|i| hits.iter().find_map(|(rr, h)| (*h == Hit::QueueRow(i)).then_some(*rr))).collect();
-        assert!(rows.len() >= 9 && rows.iter().all(|rr| rr.height == 2 && rr.width == r.width - 2), "{rows:?}");
+        assert!(rows.len() >= 9 && rows.iter().all(|rr| rr.height == 2 && rr.width == r.width), "{rows:?}");
         let first = rows[0];
         assert_eq!(buf[(1 + COVER.0 / 2, first.y + COVER.1 / 2)].symbol(), "♪");
         let tx = 1 + COVER.0 + 2;
@@ -822,11 +662,11 @@ mod tests {
             let dur = house::time(app.playback.queue[i].item.duration_ms);
             // the title's cells, up to the gap before the length (a cut by characters would lose the ellipsis to the
             // edge: a wide character takes two cells)
-            let gap = rr.right() - 5 - 1;
+            let gap = rr.right() - 1 - 5;
             let title = row_text(&buf, tx, gap, rr.y);
             assert!(title.trim_end().ends_with('…'), "{i}: {title:?}");
             assert_eq!(buf[(gap, rr.y)].symbol(), " ", "{i}: the title runs into its length");
-            assert!(row_text(&buf, gap, rr.right(), rr.y).ends_with(&dur), "{i}");
+            assert!(row_text(&buf, gap, rr.right(), rr.y).trim_end().ends_with(&dur), "{i}");
         }
     }
 
@@ -840,7 +680,7 @@ mod tests {
         let (buf, hits, _) = drawn(r, &mut app, draw);
         let first = hits.iter().find_map(|(rr, h)| (*h == Hit::QueueRow(0)).then_some(*rr)).unwrap();
         // the cell tier: half-blocks in the cover's colour, no placeholder
-        for (x, y) in [(1, first.y), (1 + COVER.0 - 1, first.y + 1), (1, 0), (NOW_COVER.0, NOW_COVER.1 - 1)] {
+        for (x, y) in [(1, first.y), (1 + COVER.0 - 1, first.y + 1), (1, 1), (NOW_COVER.0, NOW_COVER.1)] {
             let c = &buf[(x, y)];
             assert!(c.symbol() == "▀" || c.symbol() == "▄", "({x}, {y}): {:?}", c.symbol());
             assert_eq!(c.fg, ratatui::style::Color::Rgb(200, 40, 40));
@@ -870,8 +710,8 @@ mod tests {
             app.queue_view.sel = sel;
             let (_, hits, (top, visible, _)) = drawn(r, &mut app, draw);
             assert!(hits.iter().any(|(_, h)| *h == Hit::QueueRow(sel)), "{sel}: the highlighted song is drawn");
-            // the list moves a line or two at a time (a heading comes with its first song), never back while going down
-            assert!(top >= last_top && top <= last_top + 2, "{sel}: {last_top} → {top}");
+            // the list moves a line or two at a time (a heading comes with the blank row over it and its first song), never back while going down
+            assert!(top >= last_top && top <= last_top + 3, "{sel}: {last_top} → {top}");
             assert!(visible >= 9);
             last_top = top;
         }
@@ -883,17 +723,19 @@ mod tests {
 
     #[test]
     fn a_big_queue_shows_no_heading_without_its_first_song() {
-        // eleven queued songs fill 23 of the 24 rows under what's playing; "Next from" would sit alone on the 24th
+        // eleven queued songs fill the 23 rows under what's playing
         let r = Rect::new(0, 0, BIG.0, 31);
         let mut app = full_app(33);
         let (buf, _, (top, visible, list_y)) = drawn(r, &mut app, draw);
-        assert_eq!((top, list_y), (0, NOW_COVER.1 + 1));
+        assert_eq!((top, list_y), (0, NOW_COVER.1 + 2));
         let screen: Vec<String> = (0..r.height).map(|y| row_text(&buf, 0, r.width, y)).collect();
         assert!(!screen.iter().any(|l| l.contains("Next from")), "{screen:#?}");
         assert_eq!(visible, 12, "the queued songs and their heading");
-        // a row more and its first song comes with it
-        let (buf, _, _) = drawn(Rect { height: r.height + 2, ..r }, &mut app, draw);
-        assert!((0..r.height + 2).any(|y| row_text(&buf, 0, r.width, y).contains("Next from")));
+        // with a blank row and two more "Next from" would stand alone on the last; one more, and its song comes with it
+        for (more, shown) in [(3, false), (4, true)] {
+            let (buf, _, _) = drawn(Rect { height: r.height + more, ..r }, &mut app, draw);
+            assert_eq!((0..r.height + more).any(|y| row_text(&buf, 0, r.width, y).contains("Next from")), shown, "{more}");
+        }
     }
 
     #[test]

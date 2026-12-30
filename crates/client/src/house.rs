@@ -11,7 +11,7 @@ use ratatui::style::{Modifier, Style};
 use std::borrow::Cow;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// From this many rows inside its frame, a Pane leaves its first row blank.
+/// From this many rows inside its frame, a Pane leaves its first row blank, and its sections have a blank row between.
 pub const AIR: u16 = 12;
 
 /// The columns text may use inside `r`: one blank at each side.
@@ -94,6 +94,60 @@ pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
     }
 }
 
+/// A section's heading: its name, a hairline, and at the end what it adds up to, where there's room for all three.
+pub fn heading(buf: &mut Buffer, x: u16, y: u16, w: u16, name: &str, note: &str, th: &Theme) {
+    let name = clip(name, w);
+    let (nw, note_w) = (name.width() as u16, note.width() as u16);
+    text(buf, x, y, w, &name, th.s(th.fg).add_modifier(Modifier::BOLD));
+    let note_w = if note_w > 0 && nw + note_w + 6 < w { note_w + 1 } else { 0 };
+    for i in nw + 1..w.saturating_sub(note_w) {
+        text(buf, x + i, y, 1, "─", th.s(th.border));
+    }
+    if note_w > 0 {
+        right(buf, x + w, y, note, th.s(th.dim));
+    }
+}
+
+/// One row of a list. Its columns come from its width, never from its words, so they line up from row to row and from
+/// one Pane to the next.
+pub struct Row<'a> {
+    pub name: &'a str,
+    pub style: Style,
+    /// who made it, or what it is: dropped where it has no room for a column of its own
+    pub second: &'a str,
+    /// its length, in a list that has them (`""`: not known)
+    pub time: Option<&'a str>,
+    pub bg: ratatui::style::Color,
+}
+
+/// From this many columns beside the time a row has its second fact.
+const SECOND_FROM: u16 = 34;
+/// The time's column, with the gap before it.
+const TIME_W: u16 = 6;
+
+impl Row<'_> {
+    /// Draw it over `r` (one row), its name `indent` columns in (a folder's contents).
+    pub fn draw(&self, buf: &mut Buffer, r: Rect, indent: u16, th: &Theme) {
+        let (Rect { x, y, width: w, .. }, dim) = (r, th.s(th.dim).bg(self.bg));
+        let time = self.time.unwrap_or_default();
+        let tw = time.width() as u16;
+        let body = if self.time.is_some() { w.saturating_sub(TIME_W) } else { w };
+        // (an hour's time is wider than its column: the words give way on that row)
+        let end = if tw > 0 { body.min(w.saturating_sub(tw + 1)) } else { body };
+        let second = !self.second.is_empty() && body >= SECOND_FROM;
+        let at = if second { body * 55 / 100 } else { end };
+        let name_w = at.saturating_sub(indent + u16::from(second));
+        text(buf, x + indent, y, name_w, &clip(self.name, name_w), self.style.bg(self.bg));
+        if second {
+            text(buf, x + at, y, end - at, &clip(self.second, end - at), dim);
+        }
+        // (a length wider than a narrow Pane is left out, not drawn over its frame and the next Pane: #75)
+        if tw > 0 && tw <= w {
+            right(buf, x + w, y, time, dim);
+        }
+    }
+}
+
 /// A length or a position: `3:21`, `1:02:07`.
 pub fn time(ms: u64) -> String {
     let s = ms / 1000;
@@ -130,6 +184,33 @@ mod tests {
         for w in 0..20 {
             assert!(clip("光が曲がる光が曲がる", w).width() <= w as usize, "{w}");
         }
+    }
+
+    /// The words of a buffer `w` columns wide and one row tall that `f` drew in.
+    fn line(w: u16, f: impl Fn(&mut Buffer, &Theme)) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, 1));
+        f(&mut buf, &Theme::singularity());
+        (0..w).map(|x| buf[(x, 0)].symbol()).collect()
+    }
+
+    #[test]
+    fn a_headings_line_fills_what_its_name_and_note_leave() {
+        let at = |w, name: &'static str, note: &'static str| line(w, move |b, th| heading(b, 0, 0, w, name, note, th));
+        assert_eq!(at(30, "Next in queue", "3 songs"), "Next in queue ──────── 3 songs");
+        assert_eq!(at(24, "Next in queue", "3 songs"), "Next in queue ──────────", "no room for the note");
+        assert_eq!(at(8, "Next in queue", "3 songs"), "Next in…");
+    }
+
+    #[test]
+    fn a_rows_columns_come_from_its_width_alone() {
+        let at = |w, name: &'static str, second: &'static str, time: Option<&'static str>| {
+            line(w, move |b, th| Row { name, style: th.s(th.fg), second, time, bg: th.bg.color() }.draw(b, Rect::new(0, 0, w, 1), 0, th))
+        };
+        assert_eq!(at(40, "Salt Rooms", "Velvet Harbour", Some("3:21")), "Salt Rooms        Velvet Harbour    3:21");
+        assert_eq!(at(40, "Letters from the Northern Shore", "Mira Vale", Some("1:02:07")), "Letters from the… Mira Vale      1:02:07");
+        assert_eq!(at(39, "Letters from the Northern Shore", "Mira Vale", Some("3:21")), "Letters from the Northern Shore    3:21", "no second column");
+        assert_eq!(at(34, "Salt Rooms", "Velvet Harbour", None), "Salt Rooms        Velvet Harbour  ");
+        assert_eq!(at(3, "Salt Rooms", "", Some("3:21")), "   ");
     }
 
     #[test]

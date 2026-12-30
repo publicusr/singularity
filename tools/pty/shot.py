@@ -1399,7 +1399,7 @@ def queue_lift(t, out):
     mouse(t, 2, rx + 2, ry, wait=0.3)
     t.send(b"\x1b[B", 0.1); t.send(b"\r", 1.2)  # Play next
     t.shot(f"{out}/0-before.png")
-    src, dst = t.find("Described ctx4 ·"), t.find("Described fake6 ·")
+    src, dst = t.find("Described ctx4 "), t.find("Described fake6 ")
     if not src or not dst:
         print("rows:", [l.strip()[30:100] for l in t.screen.display if "Described" in l or "Next" in l])
         raise SystemExit("missing rows")
@@ -2554,8 +2554,8 @@ def gesture(t, out):
     t.send(b"\x1a", 0.6)
     dump("09-ctrl-z-again")
     # last (on main a seek drag left held swallows the next press): the seek bar, the player row's run of ━╸─
-    y = max(i for i, l in enumerate(t.screen.display) if re.search(r"\d:\d\d  [━╸─]", l))
-    x = re.search(r"\d:\d\d  ([━╸─])", t.screen.display[y]).start(1)
+    y = max(i for i, l in enumerate(t.screen.display) if re.search(r"\d:\d\d +[━╸─]", l))
+    x = re.search(r"\d:\d\d +([━╸─])", t.screen.display[y]).start(1)
     mouse(t, 0, x + 6, y); mouse(t, 32, x + 20, y); mouse(t, 32, x + 40, y, wait=0.4)
     dump("10-seek-mid-drag")
     # the release went to another window: the next we hear is a bare move
@@ -3285,7 +3285,7 @@ def paneless(t, out):
         mouse(t, 0, cx, y); mouse(t, 0, cx, y, release=True, wait=0.6)
 
     def order():
-        rows = sorted((at[1], n) for n in ("fake2", "fake4", "fake6") if (at := t.find(f"Described {n} ·")))
+        rows = sorted((at[1], n) for n in ("fake2", "fake4", "fake6") if (at := t.find(f"Described {n} ")))
         return [n for _, n in rows]
 
     palette("your library")
@@ -3306,7 +3306,7 @@ def paneless(t, out):
     palette("queue")
     t.shot(f"{out}/05-queue-popup.png")
     print("queue in the popup:", order())
-    (sx, sy), (dx, dy) = t.find("Described fake2 ·"), t.find("Described fake6 ·")
+    (sx, sy), (dx, dy) = t.find("Described fake2 "), t.find("Described fake6 ")
     mouse(t, 0, sx + 2, sy)
     mouse(t, 32, sx + 2, sy - 1, wait=0.15)
     mouse(t, 32, dx + 2, dy, wait=0.3)
@@ -3484,7 +3484,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
         if scenario == "design-sizes":
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
-        if scenario == "sizes":
+        if scenario in ("sizes", "mini"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
         # kitty's layer under cell backgrounds (#41); the harness composites it as kitty does
         env["SINGULARITY_BELOW_BG"] = "1" if scenario in ("popup", "ambient") else "0"
@@ -3783,15 +3783,15 @@ def main():
             t.shot(f"{out}/0-queued.png")
             # #32: drag the last queued song (track 3, "fake2") onto the first (track 7, "fake6"): press, move (32 = left
             # held), release
-            (sx, sy), (dx, dy) = t.find("Described fake2 ·"), t.find("Described fake6 ·")
+            (sx, sy), (dx, dy) = t.find("Described fake2 "), t.find("Described fake6 ")
             mouse(t, 0, sx + 2, sy)
             mouse(t, 32, sx + 2, sy - 1, wait=0.15)
             mouse(t, 32, dx + 2, dy, wait=0.3)
             t.shot(f"{out}/1-dragging.png")
             mouse(t, 0, dx + 2, dy, release=True, wait=1.0)
             t.shot(f"{out}/2-dropped.png")
-            order = [n for n in ("fake2", "fake4", "fake6") if t.find(f"Described {n} ·")]
-            rows = sorted((t.find(f"Described {n} ·")[1], n) for n in order)
+            order = [n for n in ("fake2", "fake4", "fake6") if t.find(f"Described {n} ")]
+            rows = sorted((t.find(f"Described {n} ")[1], n) for n in order)
             print("queue after the drop:", [n for _, n in rows])
             t.send(b"q", 0.5)
             return

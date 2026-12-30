@@ -163,6 +163,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let mut side = app.sidebar;
     // one list, or columns of bigger covers in a wide, big Pane (#56)
     let shape = Shape::of(r.width, r.height);
+    let r = house::below_air(r);
     let (cover, pitch) = (shape.cover, shape.pitch());
     side.cols = shape.cols as usize;
     side.rows = shape.rows(r.height, n);
@@ -216,16 +217,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 }
             }
             let tx = x + cw + gap;
-            let w = e.right().saturating_sub(tx);
-            if sub.is_empty() {
-                // Home: one line, level with the others' names
-                text(buf, tx, y, w, &name, st.bg(bg));
-            } else {
-                text(buf, tx, y, w, &name, st.add_modifier(Modifier::BOLD).bg(bg));
-                // (in columns, a tag too long for its column ends in an ellipsis)
-                let sub = if shape.cols > 1 { house::clip(&sub, w).into_owned() } else { sub };
-                text(buf, tx, y + 1, w, &sub, th.s(th.dim).bg(bg));
-            }
+            let w = e.right().saturating_sub(tx + 1);
+            text(buf, tx, y, w, &house::clip(&name, w), st.add_modifier(Modifier::BOLD).bg(bg));
+            text(buf, tx, y + 1, w, &house::clip(&sub, w), th.s(th.dim).bg(bg));
             continue;
         }
         // a miniature of the cover where there is one and it has arrived (two cells: about square), else the glyph
@@ -234,13 +228,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             Some(url) => crate::home::cover(buf, Rect::new(x, y, gw, 1), &url, g, app, th),
             None => text(buf, x, y, gw, g, th.s(if current { th.accent } else { th.dim }).bg(bg)),
         }
-        let w = e.right().saturating_sub(x + 3);
-        let name_w = name.chars().count() as u16;
-        text(buf, x + 3, y, w, &name, st.bg(bg));
-        // the subtitle fills whatever room the name leaves
-        if name_w + 3 < w && !sub.is_empty() {
-            text(buf, x + 4 + name_w, y, w - name_w - 1, &sub, th.s(th.dim).bg(bg));
-        }
+        // (a folder's contents are indented, their subtitles in line with the others')
+        let words = Rect::new(e.x + 4, y, e.width.saturating_sub(5), 1);
+        house::Row { name: &name, style: st, second: &sub, time: None, bg }.draw(buf, words, depth * 2, th);
     }
     if app.library.is_none() && r.height > 2 {
         text(buf, r.x + 1, r.y + 2, r.width.saturating_sub(2), "loading your library…", th.s(th.dim));

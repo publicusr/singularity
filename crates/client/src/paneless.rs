@@ -82,9 +82,9 @@ impl App {
 }
 
 pub fn library_rect(area: Rect, app: &App) -> Rect {
-    // borders, the list, the hint
+    // borders, the list (under a blank row from where a Pane has one), the hint
     let n = crate::sidebar::len(app) as u16;
-    centered(area, 56, (n + 3).clamp(6, MAX_H))
+    centered(area, 56, (n + u16::from(n >= crate::house::AIR) + 3).clamp(6, MAX_H))
 }
 
 pub fn queue_rect(area: Rect, app: &App) -> Rect {
@@ -95,9 +95,8 @@ pub fn queue_rect(area: Rect, app: &App) -> Rect {
     {
         return centered(area, 64, *h);
     }
-    // borders, what's playing and a gap, the list, the hint
-    let n = crate::queue::lines(app).len().max(1) as u16;
-    centered(area, 64, (n + 5).clamp(7, MAX_H))
+    // borders, what's playing and the list, the hint
+    centered(area, 64, (crate::queue::rows_wanted(app) + 3).clamp(7, MAX_H))
 }
 
 /// The library popup: the library Pane's list in a box, titled as the Design titles its Pane.
