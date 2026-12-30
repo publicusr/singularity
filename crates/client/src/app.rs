@@ -415,6 +415,8 @@ pub enum Hit {
     SortCol(Col),
     /// the gravity well: a click cycles the Disk look
     Well,
+    /// the oscilloscope's picture: a click goes to its next look
+    Osc,
     /// ▶ Play on the open track list
     PlayView,
     /// a search filter chip
@@ -828,6 +830,8 @@ pub struct App {
     pub widgets: crate::widgets::State,
     /// the ambient Widgets' own state (starfield, marquee, glow)
     pub ambient: crate::ambient::State,
+    /// the oscilloscope's samples and picture (D96)
+    pub osc: crate::osc::State,
     /// Arrange mode (D87, its own module since D89): on or off, a Widget held by its Pane's title or picked up with
     /// Enter, a divider held, and layout undo
     pub arrange: crate::arrange::Arrange,
@@ -847,6 +851,8 @@ pub struct App {
     pub covers_was: HashMap<String, (Option<String>, Option<String>)>,
     /// whether we asked the Daemon for spectrum frames
     spectrum_on: bool,
+    /// whether we asked it for samples (the osc)
+    scope_on: bool,
     /// the idle takeover (#17): the last input, since when the hole is out, a preview asked for, and where the hole
     /// sat in its Pane (where it breaks out from)
     last_input: Instant,
@@ -950,6 +956,7 @@ impl App {
             theme_dir: None,
             widgets: Default::default(),
             ambient: Default::default(),
+            osc: Default::default(),
             arrange: Default::default(),
             mini: false,
             body: Rect::default(),
@@ -959,6 +966,7 @@ impl App {
             input_at: None,
             covers_was: HashMap::new(),
             spectrum_on: false,
+            scope_on: false,
             last_input: Instant::now(),
             idle_since: None,
             idle_preview: false,
@@ -1297,6 +1305,8 @@ impl App {
     /// After (re)connecting: ask for spectrum frames if an audio Widget is on screen.
     pub fn on_connected(&mut self) {
         self.spectrum_on = false;
+        self.scope_on = false;
+        self.osc.connected();
         self.lyrics.reconnected();
         self.search.reconnected();
         self.ask_unfinished_page();
@@ -1350,6 +1360,15 @@ impl App {
         if on != self.spectrum_on && matches!(self.link, Link::Connected { .. }) {
             self.spectrum_on = on;
             self.send(Command::Spectrum { on });
+        }
+        // the osc draws the sound's own samples (D96)
+        let on = self.layout.has(Widget::Scope);
+        if on != self.scope_on && matches!(self.link, Link::Connected { .. }) {
+            self.scope_on = on;
+            self.send(Command::Scope { on });
+            if on {
+                self.osc.asked();
+            }
         }
     }
 
@@ -1496,7 +1515,10 @@ impl App {
             Action::NextLook => {
                 // an empty Pane has nothing to swap, and isn't the hole's: nothing happens
                 let empty = self.focus.and_then(|p| self.layout.get(p)).is_some_and(|p| p.widget.is_none());
-                if !empty && !self.focus.is_some_and(|p| self.swap_widget(p, 1)) {
+                // the osc's own looks, as the hole's (its ◂ ▸ swap it)
+                if self.is_focused(Widget::Scope) && self.osc_look().is_some() {
+                    self.osc_next_look();
+                } else if !empty && !self.focus.is_some_and(|p| self.swap_widget(p, 1)) {
                     self.hole.next_look();
                     self.say(format!("Disk look: {}", self.hole.look().name));
                 }
@@ -3215,6 +3237,10 @@ impl App {
                     Some(Hit::Well) => {
                         self.focus_on(if self.layout.has(Widget::Hole) { Widget::Hole } else { Widget::Well });
                         self.run(Action::NextLook);
+                    }
+                    Some(Hit::Osc) => {
+                        self.focus_on(Widget::Scope);
+                        self.osc_next_look();
                     }
                     Some(Hit::Card(c)) => {
                         self.focus_on(Widget::Home);

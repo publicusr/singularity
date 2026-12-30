@@ -8,7 +8,7 @@ const WINDOW: Rect = Rect { x: 0, y: 0, width: 120, height: 40 };
 
 /// The plain values a plan is worked out from: `layout` in a 120×40 window, nothing focused, held or numbered.
 fn facts(layout: &Arrangement) -> Facts<'_> {
-    Facts { window: WINDOW, arranging: false, layout, focus: None, moving: None, design: 0, numbered: false, main_title: None, top_week_tracks: false, history: false }
+    Facts { window: WINDOW, arranging: false, layout, focus: None, moving: None, design: 0, numbered: false, main_title: None, top_week_tracks: false, osc_look: None, history: false }
 }
 
 /// Home on the left, `w` on the right (`cells` wide, or half the screen).

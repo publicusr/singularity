@@ -111,6 +111,9 @@ pub struct Hub {
     pub spectrum: broadcast::Sender<proto::SpectrumFrame>,
     pub spectrum_listeners: std::sync::atomic::AtomicUsize,
     pub spectrum_wake: tokio::sync::Notify,
+    /// the tap's samples for the oscilloscope (D96), and how many Clients want those
+    pub scope: broadcast::Sender<proto::ScopeFrame>,
+    pub scope_listeners: std::sync::atomic::AtomicUsize,
     /// a Client asked this Daemon to make way for a newer one
     pub shutdown: tokio::sync::Notify,
     /// the listening log and library backups (LocalStore); None: off (tests, fake Daemons)
@@ -440,6 +443,8 @@ pub async fn serve_with(listener: UnixListener, engine: Box<dyn Engine>, catalog
         spectrum: broadcast::channel(8).0,
         spectrum_listeners: Default::default(),
         spectrum_wake: Default::default(),
+        scope: broadcast::channel(8).0,
+        scope_listeners: Default::default(),
         shutdown: Default::default(),
         store,
         demo_store,
@@ -1078,6 +1083,43 @@ fn catalogue_cmd(cmd: &Command) -> Option<Result<CatCmd, &'static str>> {
     Some(Ok(c))
 }
 
+/// Turn a Client's subscription to one kind of the tap's frames `on` or off: `task` forwards them to it, and
+/// `listeners` tells the tap whether anyone wants them (`wake` starts an idle one).
+fn subscribe<T: Clone + Send + 'static>(
+    on: bool,
+    task: &mut Option<tokio::task::JoinHandle<()>>,
+    frames: &broadcast::Sender<T>,
+    listeners: &std::sync::atomic::AtomicUsize,
+    wake: &tokio::sync::Notify,
+    out: &mpsc::Sender<DaemonMsg>,
+    event: fn(T) -> Event,
+) {
+    use std::sync::atomic::Ordering;
+    if on && task.is_none() {
+        let mut frames = frames.subscribe();
+        let tx = out.clone();
+        *task = Some(tokio::spawn(async move {
+            loop {
+                match frames.recv().await {
+                    // frames are disposable: a slow Client skips some rather than queueing them
+                    Ok(f) => {
+                        if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(DaemonMsg::Event(event(f))) {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        }));
+        listeners.fetch_add(1, Ordering::SeqCst);
+        wake.notify_waiters();
+    } else if !on && let Some(t) = task.take() {
+        t.abort();
+        listeners.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()> {
     let (mut rd, mut wr) = stream.into_split();
     let hello: Option<ClientMsg> = proto::read_msg(&mut rd).await?;
@@ -1185,8 +1227,9 @@ async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()
             }
         }
     });
-    // this Client's spectrum subscription: a forwarder task while it's on
+    // this Client's subscriptions to the tap's frames (spectrum, samples): a forwarder task while one is on
     let mut spectrum: Option<tokio::task::JoinHandle<()>> = None;
+    let mut scope: Option<tokio::task::JoinHandle<()>> = None;
     let reading = async {
         while let Some(msg) = proto::read_msg::<_, ClientMsg>(&mut rd).await? {
             // asked to play: a start-up login is tried at once (#168, #175), and the play waits for it if it needs it
@@ -1199,32 +1242,8 @@ async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()
                 to_player(&hub, Command::Logout).await;
             }
             match msg {
-                ClientMsg::Command(Command::Spectrum { on }) => {
-                    use std::sync::atomic::Ordering;
-                    if on && spectrum.is_none() {
-                        let mut frames = hub.spectrum.subscribe();
-                        let tx = out_tx.clone();
-                        spectrum = Some(tokio::spawn(async move {
-                            loop {
-                                match frames.recv().await {
-                                    // frames are disposable: a slow Client skips some rather than queueing them
-                                    Ok(f) => {
-                                        if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(DaemonMsg::Event(Event::Spectrum(f))) {
-                                            break;
-                                        }
-                                    }
-                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                                    Err(_) => break,
-                                }
-                            }
-                        }));
-                        hub.spectrum_listeners.fetch_add(1, Ordering::SeqCst);
-                        hub.spectrum_wake.notify_waiters();
-                    } else if !on && let Some(t) = spectrum.take() {
-                        t.abort();
-                        hub.spectrum_listeners.fetch_sub(1, Ordering::SeqCst);
-                    }
-                }
+                ClientMsg::Command(Command::Spectrum { on }) => subscribe(on, &mut spectrum, &hub.spectrum, &hub.spectrum_listeners, &hub.spectrum_wake, &out_tx, Event::Spectrum),
+                ClientMsg::Command(Command::Scope { on }) => subscribe(on, &mut scope, &hub.scope, &hub.scope_listeners, &hub.spectrum_wake, &out_tx, Event::Scope),
                 ClientMsg::Ping { id } => {
                     let _ = out_tx.send(DaemonMsg::Pong { id }).await;
                 }
@@ -1295,10 +1314,8 @@ async fn client_session(stream: UnixStream, hub: Arc<Hub>) -> std::io::Result<()
         r = reading => r,
         _ = &mut writer => Ok(()),
     };
-    if let Some(t) = spectrum.take() {
-        t.abort();
-        hub.spectrum_listeners.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+    subscribe(false, &mut spectrum, &hub.spectrum, &hub.spectrum_listeners, &hub.spectrum_wake, &out_tx, Event::Spectrum);
+    subscribe(false, &mut scope, &hub.scope, &hub.scope_listeners, &hub.spectrum_wake, &out_tx, Event::Scope);
     forwarder.abort();
     writer.abort();
     result
@@ -1524,6 +1541,8 @@ mod tests {
             spectrum: broadcast::channel(1).0,
             spectrum_listeners: Default::default(),
             spectrum_wake: Default::default(),
+            scope: broadcast::channel(1).0,
+            scope_listeners: Default::default(),
             shutdown: Default::default(),
             store: None,
             demo_store: None,

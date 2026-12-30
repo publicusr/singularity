@@ -264,6 +264,53 @@ async fn two_clients_share_one_tap_and_frames_stop_when_paused() {
     assert!(last.is_some_and(|f| f.bands.iter().all(|v| *v == 0)), "the last frame clears the bars");
 }
 
+/// D96: samples go only to the Client that asked, only while it does, and the Daemon stops making them when nobody looks.
+#[tokio::test]
+async fn scope_frames_go_only_to_who_asked_and_stop_when_nobody_looks() {
+    use singularity_proto::Command;
+    let dir = common::scratch();
+    let path = dir.path().join("o.sock");
+    let listener = singularityd::bind(&path).unwrap();
+    tokio::spawn(singularityd::serve(listener, Box::new(singularityd::engine::FakeEngine), None, Some(singularityd::tap::TapSource::Synthetic)));
+    let mut a = connect(&path).await;
+    let mut b = connect(&path).await;
+    let cmd = ClientMsg::Command;
+    /// (spectrum frames, sample frames) that arrive within `ms`
+    async fn heard(s: &mut UnixStream, ms: u64) -> (usize, Vec<singularity_proto::ScopeFrame>) {
+        let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let (mut bands, mut scope) = (0, vec![]);
+        while let Ok(m) = tokio::time::timeout_at(end, proto::read_msg::<_, DaemonMsg>(s)).await {
+            match m.unwrap().unwrap() {
+                DaemonMsg::Event(Event::Spectrum(_)) => bands += 1,
+                DaemonMsg::Event(Event::Scope(f)) => scope.push(f),
+                _ => {}
+            }
+        }
+        (bands, scope)
+    }
+    proto::write_msg(&mut a, &cmd(Command::Play { uri: None })).await.unwrap();
+    // b is a Client that only knows the spectrum; a asks for both
+    for s in [&mut a, &mut b] {
+        proto::write_msg(s, &cmd(Command::Spectrum { on: true })).await.unwrap();
+    }
+    proto::write_msg(&mut a, &cmd(Command::Scope { on: true })).await.unwrap();
+    let (bands, scope) = heard(&mut a, 1500).await;
+    assert!(bands > 20 && scope.len() > 20, "{bands} and {}", scope.len());
+    assert!(scope.iter().all(|f| f.samples.len() == 2 * singularity_proto::SCOPE_HOP) && scope.windows(2).all(|w| w[1].seq == w[0].seq + 1));
+    assert!(scope.iter().any(|f| f.samples.iter().any(|s| *s > 60)), "music in them");
+    let (bands, none) = heard(&mut b, 300).await;
+    assert!(bands > 5 && none.is_empty(), "never sent to a Client that didn't ask");
+    // no osc on screen any more: the spectrum goes on, the samples don't
+    proto::write_msg(&mut a, &cmd(Command::Scope { on: false })).await.unwrap();
+    heard(&mut a, 200).await;
+    let (bands, none) = heard(&mut a, 500).await;
+    assert!(bands > 5 && none.is_empty(), "{bands} and {}", none.len());
+    // asked again: they come back, after a break in the sequence (the Daemon made none meanwhile)
+    proto::write_msg(&mut a, &cmd(Command::Scope { on: true })).await.unwrap();
+    let (_, again) = heard(&mut a, 600).await;
+    assert!(!again.is_empty() && again[0].seq <= scope.last().unwrap().seq + 12, "{} after {}", again[0].seq, scope.last().unwrap().seq);
+}
+
 #[tokio::test]
 async fn shutdown_makes_way_for_a_newer_daemon() {
     use singularity_proto::Command;

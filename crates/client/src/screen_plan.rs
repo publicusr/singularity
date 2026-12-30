@@ -131,6 +131,8 @@ pub struct Facts<'a> {
     /// the main Pane's title, after the page it shows (None: its Widget's own)
     pub main_title: Option<String>,
     pub top_week_tracks: bool,
+    /// the osc's look, which its title says where there's room (None: a Daemon without the samples, no looks)
+    pub osc_look: Option<&'static str>,
     /// there are pages to go back or forward to (the main Pane's ← →)
     pub history: bool,
 }
@@ -214,7 +216,10 @@ fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
     // the cells before the ◂ ▸ (their leading space ends the title): in a Pane too narrow for `room`, the title used
     // to run on under the arrows and its last letter showed between them and the corner ("lis ◂ ▸ g┐")
     let before_arrows = rect.width as i32 - 2 - used as i32 - 6 - tail as i32;
-    let title = if title.chars().count() < room {
+    let look = f.osc_look.filter(|_| w == Some(Widget::Scope)).map(|l| format!("{title} · {l}"));
+    let title = if let Some(t) = look.filter(|t| t.chars().count() < room) {
+        t
+    } else if title.chars().count() < room {
         title
     } else if room > 1 {
         title.chars().take(room - 2).collect::<String>() + "…"
@@ -332,6 +337,7 @@ impl App {
             numbered: self.theme.numbered,
             main_title,
             top_week_tracks: self.top_week_tracks,
+            osc_look: self.osc_look(),
             history: !self.back.is_empty() || !self.forward.is_empty(),
         }
     }

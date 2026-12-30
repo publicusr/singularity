@@ -43,6 +43,7 @@ pub struct Config {
     pub idle: Idle,
     pub engine: EngineChoice,
     pub lyrics: LyricsSync,
+    pub osc: Osc,
 }
 
 /// Lyrics against the music (D67): a constant shift for the lyrics and karaoke Widgets, for an output that plays
@@ -58,6 +59,65 @@ impl LyricsSync {
     /// `delay_ms` within ±5 s (a bigger shift is a mistake in the file).
     pub fn delay(&self) -> i64 {
         self.delay_ms.clamp(-5_000, 5_000) as i64
+    }
+}
+
+/// The oscilloscope Widget (D96): its look, and the few settings that matter.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Osc {
+    pub look: OscLook,
+    /// trace: ms of sound across it
+    pub timebase: f32,
+    /// trace and ring: seconds the line is averaged over
+    pub average: f32,
+    /// sweep: seconds across it
+    pub window: f32,
+    /// phosphor: seconds a pass of the beam glows
+    pub persistence: f32,
+}
+
+impl Default for Osc {
+    fn default() -> Self {
+        Osc { look: OscLook::Trace, timebase: 40.0, average: 0.1, window: 6.0, persistence: 0.4 }
+    }
+}
+
+/// How the oscilloscope draws the sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OscLook {
+    /// one steady line
+    #[default]
+    Trace,
+    /// the last seconds, written by a moving line
+    Sweep,
+    /// mountain lines, each a slice of the wave, drifting back
+    Ridge,
+    /// the wave bent into a circle, stereo as a second one inside
+    Ring,
+    /// every pass of the beam on top of each other, glowing
+    Phosphor,
+}
+
+impl OscLook {
+    /// Every look, in the order a click goes through them.
+    pub const ALL: &[OscLook] = &[OscLook::Trace, OscLook::Sweep, OscLook::Ridge, OscLook::Ring, OscLook::Phosphor];
+
+    /// As `config.toml` and the Pane's title say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            OscLook::Trace => "trace",
+            OscLook::Sweep => "sweep",
+            OscLook::Ridge => "ridge",
+            OscLook::Ring => "ring",
+            OscLook::Phosphor => "phosphor",
+        }
+    }
+
+    pub fn next(self) -> OscLook {
+        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 }
 
@@ -239,6 +299,20 @@ cache_gb = 5
 # how much later (in ms) the lyrics and karaoke follow the music: raise it if the words light up before they're sung
 # (Bluetooth headphones lag ~150–250 ms), lower it (below 0) if they come after
 delay_ms = 0
+
+[osc]
+# how the osc Widget draws the sound: "trace" (one steady line), "sweep" (the last seconds, written by a moving line),
+# "ridge" (mountain lines), "ring" (a circle, stereo inside it) or "phosphor" (a glowing cloud); a click on its picture
+# goes to the next
+look = "trace"
+# trace: how many ms of sound it shows (10–80)
+timebase = 40
+# trace and ring: seconds the line is averaged over (0–0.3); more is calmer, but trails the music
+average = 0.1
+# sweep: how many seconds it shows (3–30)
+window = 6
+# phosphor: seconds the beam's glow lasts (0.2–3)
+persistence = 0.4
 "#;
 
 /// What a fresh `keys.toml` says.
@@ -713,6 +787,11 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine.kind", Kind::Choice(&["auto", "soloist", "spotify-app", "librespot"])),
     ("engine.cache_gb", Kind::Number { min: 0.0, max: 500.0, step: 1.0, whole: false }),
     ("lyrics.delay_ms", Kind::Number { min: -2_000.0, max: 2_000.0, step: 25.0, whole: true }),
+    ("osc.look", Kind::Choice(&["trace", "sweep", "ridge", "ring", "phosphor"])),
+    ("osc.timebase", Kind::Number { min: 10.0, max: 80.0, step: 10.0, whole: false }),
+    ("osc.average", Kind::Number { min: 0.0, max: 0.3, step: 0.05, whole: false }),
+    ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),
+    ("osc.persistence", Kind::Number { min: 0.2, max: 3.0, step: 0.2, whole: false }),
 ];
 
 /// One row of the Settings page: a setting as the file has it (or its default, if the file leaves it out).
@@ -877,6 +956,31 @@ mod tests {
         assert!(again.migrated.is_none());
     }
 
+    /// D96: `[osc]` came without a schema change, so a file from before it reads as the defaults and isn't touched; the
+    /// first look picked writes just that.
+    #[test]
+    fn a_file_without_an_osc_section_uses_the_defaults_and_takes_a_look() {
+        let old = DEFAULT_CONFIG.split("\n[osc]").next().unwrap();
+        let r = parse::<Config>("config.toml", old, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        assert_eq!((r.value, r.problems.len(), r.migrated), (Config::default(), 0, None));
+        assert_eq!(entries(old).iter().find(|e| e.key == "osc.window").unwrap().value.as_integer(), Some(6), "the Settings page has it all the same");
+        let mut doc: DocumentMut = old.parse().unwrap();
+        set_value(&mut doc, "osc.look", Value::from("ring"));
+        assert_eq!(doc.to_string(), format!("{old}\n[osc]\nlook = \"ring\"\n"));
+        let odd = parse::<Config>("config.toml", "schema = 7\n[osc]\nlook = \"bands\"\nwindow = 9\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        assert_eq!((odd.value.osc.look, odd.value.osc.window), (OscLook::Trace, 9.0));
+        assert!(odd.problems[0].contains("osc.look = \"bands\" isn't known; using trace"), "{:?}", odd.problems);
+        // every look has its name in the file, on the Settings page and in the order of the clicks
+        let mut l = OscLook::Trace;
+        let Some((_, Kind::Choice(names))) = SETTINGS.iter().find(|(k, _)| *k == "osc.look") else { panic!() };
+        for name in *names {
+            assert_eq!(l.name(), *name);
+            assert_eq!(parse::<Config>("config.toml", &format!("schema = 7\n[osc]\nlook = \"{name}\"\n"), CONFIG_MIGRATIONS, CONFIG_SCHEMA).value.osc.look, l);
+            l = l.next();
+        }
+        assert_eq!((l, names.len()), (OscLook::Trace, OscLook::ALL.len()));
+    }
+
     /// `config.toml` as schema 1 wrote it.
     const DEFAULT_CONFIG_V1: &str = r#"# Singularity settings. Changes apply as soon as you save this file.
 # (Don't change `schema`: Singularity uses it to update this file when settings change between versions.)
@@ -913,7 +1017,8 @@ minutes = 3
     fn a_schema_1_config_gains_tint_art_with_its_comment() {
         let r = parse::<Config>("config.toml", DEFAULT_CONFIG_V1, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
-        assert_eq!(r.migrated.as_deref(), Some(DEFAULT_CONFIG), "an untouched old file becomes today's default");
+        // (but for `[osc]`, which came without a migration)
+        assert_eq!(r.migrated.as_deref(), DEFAULT_CONFIG.split("\n[osc]").next(), "an untouched old file becomes today's default");
         // a user's own choices and comments stay; a [ui] without the key gets it, switched on
         let mine = "schema = 1\n[ui]\ndesign = \"cockpit\" # mine\n";
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);

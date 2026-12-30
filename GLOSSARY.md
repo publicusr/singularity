@@ -354,6 +354,11 @@ A named preset for the black hole's accretion disk: temperature, tilt, thickness
 Gargantua, M87*, Quasar, Blazar, Face-on ember).
 _Avoid_: black hole theme, skin
 
+**Osc look**:
+One of the ways the oscilloscope Widget (`osc`) draws the music's own samples: trace (one steady line), sweep (a strip
+recorder of the last seconds), ridge (mountain lines), ring (the wave as a circle) or phosphor (a glowing beam).
+_Avoid_: scope mode, osc theme
+
 **Pane**:
 A rectangular region of the screen that holds one Widget or view, or nothing while you rearrange (an empty Pane).
 _Avoid_: window, panel, split

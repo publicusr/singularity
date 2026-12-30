@@ -82,7 +82,7 @@ pub fn facts(w: Widget) -> Facts {
         Fft => plain("fft", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::spectrum(b, i, &a.meters, t)),
         Loudness => plain("loudness", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::loudness(b, i, &a.meters, t)),
         Levels => plain("levels", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::levels(b, i, a, t)),
-        Scope => plain("osc", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::scope(b, i, a, t)),
+        Scope => plain("osc", (20, 6), Some(Instruments), MOVES, |b, _, i, a, t| crate::osc::draw(b, i, a, t)),
         Rain => plain("rain", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::rain(b, i, a, t)),
         Starfield => plain("starfield", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::ambient::starfield(b, i, a, t)),
         Lyrics => plain("tail -f lyrics.log", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::lyrics::draw(b, i, a, t)),
