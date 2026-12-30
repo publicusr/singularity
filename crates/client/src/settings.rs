@@ -566,8 +566,8 @@ mod tests {
         // on/off flips with Enter
         select(&mut app, "idle.enabled");
         key(&mut app, KeyCode::Enter);
-        assert!(!app.config.idle.enabled);
-        assert!(file().contains("enabled = false") && file().contains("# after this many minutes without input"), "{}", file());
+        assert!(app.config.idle.enabled);
+        assert!(file().contains("enabled = true") && file().contains("# after this many minutes without input"), "{}", file());
         // a list steps with →, wrapping round
         select(&mut app, "visuals.gpu");
         key(&mut app, KeyCode::Right);

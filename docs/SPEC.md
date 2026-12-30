@@ -29,8 +29,8 @@ audio, and looks spectacular.
 - **Mouse and keyboard as equals:** everything is clickable, scrollable and draggable. A command palette and on-screen
   hints mean nothing has to be memorised.
 - **Built-in, audio-reactive Visuals that never get in the way:** a GPU-rendered black hole in its own gravity-well
-  Pane, spectrum, loudness history and lyrics. When the app is idle, the hole breaks out and swallows the UI until you
-  touch a key.
+  Pane, spectrum, loudness history and lyrics. If you switch it on, the hole breaks out when the app
+  is idle and swallows the UI for a while, or until you touch a key.
 - **btop-style theming:** six designs (Singularity, Event Horizon, Classic+, Cockpit, Terminal, Karaoke), all OLED black,
   palette variants, theme files you can share.
 
@@ -91,8 +91,8 @@ audio, and looks spectacular.
 ### Visuals
 36. As a user, I want the black hole in its own gravity-well Pane, its gravity bending the borders around it but never my content, so that it looks incredible without costing usability.
 37. As a user, I want to change the hole's Disk look (Pixel ember, Inferno, Gargantua, M87*, Quasar, Blazar, Face-on ember) by clicking it or pressing `v`, so that I can make it mine.
-38. As a user, I want, after 3 idle minutes, the hole to break out of its Pane and swallow the UI, ending the moment I touch anything, so that the app doubles as a screensaver.
-39. As a user, I want to switch the idle takeover off or change its delay (Shift+I, palette, config), so that it never annoys me.
+38. As a user, I want, if I switched it on (D95), the hole to break out of its Pane after 3 idle minutes and swallow the UI for two, ending the moment I touch anything, so that the app doubles as a screensaver.
+39. As a user, I want to switch the idle takeover on and off (off by default) or change its delay (Shift+I, palette, config), so that it never annoys me.
 40. As a user, I want a cava-style spectrum, loudness history, VU meters and a waveform seek bar that react to what's playing, so that the UI feels alive.
 41. As a user, I want Visuals to be calm (no strobing, smoothed motion) and theme-coloured, so that they're easy on the eyes and on-brand.
 42. As a user, I want Visuals to cost little CPU (GPU-rendered) and to pause when the window is hidden, so that leaving Singularity open all day is free.
@@ -236,7 +236,7 @@ audio, and looks spectacular.
   model (credited, MIT); the Pixel ember look renders at reduced resolution with ordered dithering. Visuals render at most
   30 fps, pause when hidden, and cap resolution.
 - **Gravity well & idle**: the hole lives in its own Pane; neighbouring border lines are re-drawn as braille displaced
-  sideways toward it, with a moat around the well. Idle mode (default 3 min, switchable off) moves *that* hole out of its
+  sideways toward it, with a moat around the well. Idle mode (off by default; after 3 min, for 2 min) moves *that* hole out of its
   Pane, lensing the whole body; any input wakes the UI and is swallowed.
 - Code from the prototype (`prototypes/design-directions`, in the git history) seeds the Visual engine, theme tokens, cell/pixel tiers and
   the hit-testing approach, rewritten to production standards rather than copied wholesale.

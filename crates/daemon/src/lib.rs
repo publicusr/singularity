@@ -2386,13 +2386,17 @@ mod tests {
         let task = tokio::spawn(os_media::mpris::run_rechecking(test_hub(), opts, Duration::from_millis(100)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!task.is_finished(), "a missing bus ended the task");
+        // the bus starts at another path and moves here once it listens: a socket that's there but refuses is the next
+        // test's case, and would end the task
+        let starting = dir.path().join("starting");
         let conf = dir.path().join("bus.conf");
         std::fs::write(
             &conf,
             format!(
                 r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig><type>session</type><listen>{address}</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#
+<busconfig><type>session</type><listen>unix:path={}</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#,
+                starting.display()
             ),
         )
         .unwrap();
@@ -2402,6 +2406,10 @@ mod tests {
             return;
         };
         let served = tokio::time::timeout(Duration::from_secs(10), async {
+            while tokio::net::UnixStream::connect(&starting).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            std::fs::rename(&starting, &path).unwrap();
             loop {
                 if let Ok(c) = zbus::connection::Builder::address(address.as_str()).build().await
                     && let Ok(dbus) = zbus::fdo::DBusProxy::new(&c).await

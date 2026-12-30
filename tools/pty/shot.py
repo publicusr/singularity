@@ -2316,6 +2316,56 @@ def karaoke(t, out):
     t.send(b"q", 0.5)
 
 
+def cell_size(t, out):
+    """The window moves to a display with another scale (the TV at 150 %): the grid stays, the cells grow. Everything drawn
+    as pixels must come again in the new size, and the text stay. Then the focused Pane's highlight: none at the start,
+    Tab lights one, it goes by itself, and at once when the terminal loses the focus (#236)."""
+    ok = True
+    def check(what, good):
+        nonlocal ok
+        ok &= bool(good)
+        print(f"{'ok  ' if good else 'FAIL'} {what}")
+    def sharp():
+        # each placed picture's own pixels against the cells it covers (a crop: the part shown)
+        return [((crop[2:] if crop else t.images[i].size), (c * CW, r * CH)) for (i, _), (_, _, c, r, crop, _) in t.placed.items() if i in t.images]
+    def frames():
+        # the colour of each Pane's top left corner
+        b = t.screen.buffer
+        return {(x, y): b[y][x].fg for y in range(ROWS) for x in range(COLS) if b[y][x].data in "┌╭"}
+    t.pump(1.0)
+    plain = frames()
+    t.send(b" ", 0.3)
+    t.send(b"n", 3.5)
+    t.shot(f"{out}/0-before.png")
+    before, words = sharp(), t.text()
+    set_cell_px(CW * 3 // 2, CH * 3 // 2)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, COLS * CW, ROWS * CH))
+    t.pump(0.6)
+    t.shot(f"{out}/1-bigger-cells.png")
+    after = sharp()
+    check("there are pictures before and after", before and after)
+    # (a soft field, the glow's, is drawn at half the pixels on purpose; one left over from the old cells has two thirds)
+    fits = lambda a, b: any(abs(a[0] * k - b[0]) <= 2 and abs(a[1] * k - b[1]) <= 2 for k in (1, 2))
+    check("every picture was drawn for its cells", all(fits(a, b) for a, b in before + after))
+    same = sum(a == b for a, b in zip(words, t.text())) / max(1, len(words))
+    check(f"the text stayed ({same:.0%} of the cells)", same > 0.9)
+    t.send(b" ", 0.5)
+    check("no Pane lit at the start or by Space", frames() == plain)
+    t.send(b"\t", 0.4)
+    t.shot(f"{out}/2-tab.png")
+    check("Tab lights one Pane", sum(frames()[k] != plain[k] for k in plain) == 1)
+    t.pump(4.5)
+    t.shot(f"{out}/3-gone.png")
+    check("the highlight went by itself", frames() == plain)
+    t.send(b"\t", 0.4)
+    check("Tab again lights one", frames() != plain)
+    t.send(b"\x1b[O", 0.3)
+    check("losing the focus clears it at once", frames() == plain)
+    t.send(b"q", 0.5)
+    if not ok:
+        sys.exit(1)
+
+
 def themes(t, out):
     """The shared palettes: the theme picker (scrolling list, live preview), then every new one with `t` on
     Singularity and on Cockpit (the black hole and the meters in the theme's colours)."""
@@ -3347,10 +3397,10 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
-        env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "arrange-fixes") else "0"
+        env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
         if scenario == "design-sizes":
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         if scenario == "sizes":
@@ -3398,7 +3448,7 @@ def main():
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity/layouts", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/layouts/wide.toml", "w").write(RESIZE_LAYOUT)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "cockpit"\ntheme = "ember"\nlayout = "wide"\n')
-    if scenario.startswith("karaoke"):
+    if scenario.startswith("karaoke") or scenario == "cell-size":
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write('schema = 6\n[ui]\ndesign = "karaoke"\n')
     if scenario == "quiet":
@@ -3495,6 +3545,8 @@ def main():
             return themes(t, out)
         if scenario.startswith("karaoke"):
             return karaoke(t, out)
+        if scenario == "cell-size":
+            return cell_size(t, out)
         if scenario == "queue-wheel":
             return queue_wheel(t, out)
         if scenario == "queue-lift":
