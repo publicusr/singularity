@@ -277,6 +277,15 @@ _Avoid_: preferences, options, settings screen (the spec's old word)
 The smallest Pane (columns × rows, frame included) a Widget is still usable in; the black hole's is its shape rule. In a smaller Pane the Widget gives way to one dim, centred line, `needs 30 × 10` (down the Pane, a character a row, where it is too thin for it across; the shortest `30×10` where neither fits); a Pane too small even for that shows only its frame, the Widget's name in its title.
 _Avoid_: minimum size (that's the Pane's own, which the floor plan keeps), min dimensions
 
+**House style**:
+What every Widget shares so one screen reads as one app: the margins in a Pane, a section's heading, a list row's columns,
+how times and cut names are written, the empty Pane's sentence (D99).
+_Avoid_: look (an oscilloscope's or a Visual's), theme (that's the colours), style guide
+
+**Line of places**:
+Home and Liked Songs on one line over a large library's columns: where you go, not covers among covers.
+_Avoid_: header, tabs, shortcuts (those are Home's)
+
 **Mini-player**:
 What Singularity becomes in a terminal too small for any layout (under 50×14): title, controls and progress only.
 _Avoid_: compact mode, tiny mode

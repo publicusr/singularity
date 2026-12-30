@@ -228,7 +228,10 @@ audio, and looks spectacular.
 - **Input**: hit-testing for every interactive element (click, drag, scroll, right-click), a command palette, which-key
   popups, a hint bar, a standard keymap with a vim preset, and back/forward history.
 - **Theme**: tokens (bg, panel, fg, dim, accent, accent2, border, selection, ramp, per-box borders) per design and palette
-  variant; every Widget and Visual takes colours only from tokens. All backgrounds are pure black.
+  variant; every Widget and Visual takes colours only from tokens. All backgrounds are pure black, and dim text keeps a
+  contrast of at least 4.5:1 on them.
+- **House style** (D99): the margins, headings, list rows, times and empty Panes every Widget shares are in `house.rs`;
+  the play button and the progress line of the player bar and the mini-player in `transport.rs`.
 - **Render tiers** (D5): *pixel* via the kitty graphics protocol (kitty, Ghostty, WezTerm) is the primary target. Frames go
   through shared memory on kitty (`t=s`, swept if never consumed), otherwise direct. The *cell* tier (half-blocks, braille,
   truecolor) is the fallback. Synchronized output (mode 2026) every frame.
@@ -297,7 +300,7 @@ audio, and looks spectacular.
 71. As a user, I want small "today" (minutes, tracks, streak) and "top this week" Widgets for the side Slots, so that stats can sit next to the music.
 
 ### Unbuilt v1 items and polish (batch 2, D30, D34)
-72. ~~As a listener, I want the seek bar to be the track's waveform, built up from the captured audio (spec story 40).~~ Dropped (D46): the seek bar stays a plain line; the audio Widgets show loudness.
+72. ~~As a listener, I want the seek bar to be the track's waveform, built up from the captured audio (spec story 40).~~ Dropped (D46): the seek bar stays a line, in the Theme's colours (D99); the audio Widgets show loudness.
 73. As a user, I want Singularity to shrink to a mini-player in a tiny split instead of "terminal too small" (story 67).
 74. As a mouse user, I want my mouse's back/forward buttons to go back and forward (story 50).
 75. As a user, I want a ♥ on every track row that shows and toggles whether it's liked.
