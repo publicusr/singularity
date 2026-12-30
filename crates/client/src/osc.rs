@@ -4,6 +4,7 @@
 //! A Daemon from before the samples answers nothing: then today's drawing from the bands stays (`widgets::scope`).
 
 mod dots;
+mod phosphor;
 mod ridge;
 mod ring;
 mod stream;
@@ -79,6 +80,7 @@ fn new_look(look: OscLook) -> Box<dyn Look> {
         OscLook::Sweep => Box::<sweep::Sweep>::default(),
         OscLook::Ridge => Box::<ridge::Ridge>::default(),
         OscLook::Ring => Box::<ring::Ring>::default(),
+        OscLook::Phosphor => Box::<phosphor::Phosphor>::default(),
     }
 }
 
