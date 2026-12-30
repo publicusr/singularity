@@ -79,7 +79,7 @@ audio, and looks spectacular.
 30. As a listener, I want music to keep playing when I close every terminal, so that the window is not the player.
 
 ### Devices
-31. As a listener, I want to see all my Spotify Connect devices and transfer playback between them, so that music moves between rooms.
+31. As a listener, I want to see all my Spotify Connect devices and transfer playback between them, so that music moves between rooms. They show as a patch bay: a cable from the song to the device playing it, as a Widget and in the devices popup (D101).
 32. As a listener, I want to control my phone's or speaker's playback from Singularity, so that it doubles as a remote.
 
 ### Lyrics

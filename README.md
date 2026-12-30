@@ -132,7 +132,7 @@ All of them show up in Spotify's device pickers and are driven the same way; the
 - Ctrl+K → "Health check" shows what's working (player, login, network, audio output, stream quality).
 - **Browsing**: Ctrl+K → "Log in to Spotify" (approve the code at spotify.com/pair). Home, the library sidebar and
   track lists appear once logged in.
-- **Jam**: `d` opens the device picker; its last row starts a Jam on this device (`j` there too). Friends scan the QR
+- **Jam**: `d` opens the device picker (a patch bay: a cable from the song to the device playing it); its last row starts a Jam on this device (`j` there too). Friends scan the QR
   or open the link to add songs and skip; Enter on the row twice ends it, and the music keeps playing. Hosting needs
   Premium.
 - Keys worth knowing: Space play/pause, Shift+←/→ seek, Ctrl+K palette, Ctrl+L search, `d` devices, `v` swaps the focused Pane's Widget (on the black hole: its Disk look; on the oscilloscope: its next look), `w` picks any Widget for it,
