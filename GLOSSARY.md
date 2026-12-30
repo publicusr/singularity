@@ -394,7 +394,8 @@ _Avoid_: core Widget, core four
 
 **Arrange mode**:
 The state in which Free tiling happens: the Tray shows, empty Panes say so, each Pane gets split and close buttons, and
-Done (once every required Widget has a Pane) or Esc ends it. Dragging a title enters it. "New design…" starts it from
+Done (once every required Widget has a Pane) or Esc ends it. Dragging a title turns it on for that drag
+only, unless the Widget is dropped in the Tray (D98). "New design…" starts it from
 one empty Pane filling the screen, with the required Widgets waiting in the Tray (D87).
 _Avoid_: edit mode, layout mode, builder
 

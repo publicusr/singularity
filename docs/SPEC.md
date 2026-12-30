@@ -360,7 +360,8 @@ audio, and looks spectacular.
     "swap with …" / "put here") and a chip with the Widget's name by the pointer. The edge and screen-edge zones, the
     live reflow, the dwell, the floating Pane and its springs, and Move mode's ⇧arrows are gone; every drop is
     allowed. All edits go through Arrangement (the floor plan, which Widget is in which Pane, and the Tray).
-    **Arrange mode and the Tray (D87, #41):** a title drag, Ctrl+K → Arrange, the Pane menu's Arrange (it replaced
+    **Arrange mode and the Tray (D87, #41):** a title drag (for that drag only, D98: it ends with the release, asking no
+    name, unless the Widget went into the Tray), Ctrl+K → Arrange, the Pane menu's Arrange (it replaced
     Move pane) or Esc in a split's picker start Arrange mode; Done or Esc end it once Home has a Pane ("Home still needs
     a Pane"). The Tray sits under the player bar, which stays usable (Q39, #69: the Panes' area is the Tray's height
     shorter while arranging, the floor plan's proportions and the saved Design unchanged), each Pane gets split and close buttons, a one-line

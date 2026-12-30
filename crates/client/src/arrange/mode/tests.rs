@@ -178,7 +178,7 @@ fn a_title_press_without_movement_is_a_click() {
 }
 
 #[test]
-fn dragging_a_title_onto_another_pane_swaps_their_widgets_and_turns_arrange_mode_on() {
+fn dragging_a_title_onto_another_pane_swaps_their_widgets_with_arrange_mode_on_for_that_drag_only() {
     let mut b = Bench::new();
     let (stream, queue) = (b.pid(Widget::Stream), b.pid(Widget::Queue));
     let before = b.layout.clone();
@@ -197,7 +197,7 @@ fn dragging_a_title_onto_another_pane_swaps_their_widgets_and_turns_arrange_mode
     assert_eq!(b.g.carry().unwrap().over, Some(queue));
     assert_eq!(Arrange::drag_marks(&b.g, &b.layout, 0).unwrap().0.map(|(_, l)| l), Some("swap with queue".into()));
     b.release(q);
-    assert!(b.g.carry().is_none() && b.a.is_on(), "a quick swap is one gesture: the mode stays on");
+    assert!(b.g.carry().is_none() && !b.a.is_on(), "a quick swap is one gesture: the mode goes with it (D98)");
     assert_eq!((b.layout.widget_in(queue), b.layout.widget_in(stream)), (Some(Widget::Stream), Some(Widget::Queue)));
     assert!(same_floor(&b.layout, &before));
     assert_eq!(b.focused(), Some(Widget::Stream), "the focus goes with the Widget");

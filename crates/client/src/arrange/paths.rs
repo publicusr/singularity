@@ -772,11 +772,15 @@ fn a_resize_mid_drag_drops_on_a_pane_of_the_new_window() {
     // under the pointer in the new window, never the one the old window had there
     // (the release 20 ms after the resize, or in the same batch of input: before any frame is drawn at the new size)
     for ((x, y), gap) in [(20u16, 8u16), (40, 15), (60, 20), (80, 10), (30, 22), (85, 24)].into_iter().flat_map(|p| [(p, 20.0), (p, 0.0)]) {
-        for (what, r) in every_way(&format!("rest at {x},{y}, resized, let go {gap} ms later"), |r, h| {
+        for (what, mut r) in every_way(&format!("rest at {x},{y}, resized, let go {gap} ms later"), |r, h| {
             let (tx, ty) = r.title(held(r));
             h.press(tx, ty).glide(x as f64, y as f64, 200.0).rest(250.0).then(1.0, Ev::Drag(x, y)).then(5.0, Ev::Resize(100, 30)).then(gap, Ev::Release(x, y));
         }) {
             let me = pid(&r.start, held_in(&r.start));
+            // the Panes as they were at the drop: with room for the Tray, which went with the drag (D98)
+            if r.a.arrange.on.is_none() {
+                r.a.run(Action::Arrange);
+            }
             let area = r.a.pane_area();
             let here = r.start.compute(area).panes.into_iter().find(|(_, q)| x >= q.x && x < q.right() && y >= q.y && y < q.bottom()).map(|(p, _)| p.id).filter(|p| *p != me);
             let new = here.map(|p| r.start.swap(me, p).unwrap());

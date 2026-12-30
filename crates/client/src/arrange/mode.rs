@@ -65,6 +65,9 @@ pub enum Aim {
 /// `s` waits for the arrow that says which way to split, and the Widget in the Tray the keyboard's focus is on.
 pub struct Arranging {
     since: Arrangement,
+    /// a title drag turned it on, for that one drag: it goes off again when the drag ends (D98), unless the drop left
+    /// something waiting in the Tray
+    once: bool,
     /// an edit was made in it (previewing other Designs in the picker isn't one)
     edited: bool,
     pub tray_first: usize,
@@ -477,6 +480,8 @@ impl Arrange {
     /// previews one: a preview isn't a Design you have).
     pub fn homeless(&mut self, sc: &Scene, g: &mut Option<Gesture>, previewing: bool) -> Vec<Out> {
         let mut w = Work::new(sc, g);
+        // (a title drag that ended without a release: Esc, a popup, the terminal losing the pointer)
+        self.end_once(&mut w);
         if self.on.is_none() && !previewing && w.layout.unplaced().is_some() {
             self.enter_in(&mut w);
         }
@@ -805,7 +810,7 @@ impl Arrange {
 
     fn enter_in(&mut self, w: &mut Work) {
         if self.on.is_none() {
-            self.on = Some(Arranging { since: w.layout.clone().into_owned(), edited: false, tray_first: 0, split_next: false, tray_focus: None, fresh: None });
+            self.on = Some(Arranging { since: w.layout.clone().into_owned(), once: false, edited: false, tray_first: 0, split_next: false, tray_focus: None, fresh: None });
             self.relayout(w);
         }
     }
@@ -863,8 +868,13 @@ impl Arrange {
             return;
         }
         let (own, from_tray) = (t.pane.id, t.from_tray);
-        // on while the Widget is held, and after the drop: a quick swap stays one gesture (D87)
-        self.enter_in(w);
+        // on while the Widget is held (the Tray is a place to drop it): a quick swap is one gesture (D87, D98)
+        if self.on.is_none() {
+            self.enter_in(w);
+            if let Some(a) = self.on.as_mut() {
+                a.once = true;
+            }
+        }
         let (over, tray) = self.aim(w, x, y, own, from_tray);
         if let Some(t) = w.g.carry_mut() {
             t.live = true;
@@ -872,6 +882,16 @@ impl Arrange {
             t.over = over;
             t.tray = tray;
         }
+    }
+
+    /// The title drag Arrange mode was on for has ended: it goes off, asking nothing (the bar offers the undo). A Widget
+    /// dropped in the Tray keeps it on, as there is more to do.
+    fn end_once(&mut self, w: &mut Work) {
+        if w.g.carry().is_some() || !self.on.as_ref().is_some_and(|a| a.once) {
+            return;
+        }
+        self.on = None;
+        self.relayout(w);
     }
 
     fn tile_resized(&mut self, w: &mut Work) {
@@ -903,7 +923,7 @@ impl Arrange {
             (true, Some(wd), Some(to)) => w.layout.out_of_tray(wd, to).map(|a| (a, Some(to))),
             (false, _, _) if t.tray => w.layout.to_tray(t.pane.id).map(|a| (a, None)),
             (false, _, Some(to)) => w.layout.swap(t.pane.id, to).map(|a| (a, Some(to))),
-            _ => return,
+            _ => return self.end_once(w),
         };
         match edit {
             Ok((a, to)) => {
@@ -911,9 +931,13 @@ impl Arrange {
                     w.focus_to(to);
                 }
                 self.commit_in(w, a, None);
+                if to.is_none() && let Some(a) = self.on.as_mut() {
+                    a.once = false;
+                }
             }
             Err(e) => w.refused(e),
         }
+        self.end_once(w);
     }
 
     fn divider_move(&mut self, w: &mut Work, x: u16, y: u16) {
