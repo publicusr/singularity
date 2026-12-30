@@ -154,7 +154,8 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   border, a split or a close changes those. While the chip moves the Client draws at `visuals.motion_fps` (Settings;
   30–240, default 120: set it to your monitor's refresh rate). Your terminal caps it too: Ghostty follows the
   monitor; in kitty lower `repaint_delay` (and keep `sync_to_monitor`); otherwise see your terminal's repaint
-  settings. Dragging a title starts **Arrange mode** (so does `m`, Ctrl+K → Arrange, or Arrange in a Pane's menu): the
+  settings. One drag is one change: let go and it's done. For more, **Arrange mode** (`m`, Ctrl+K → Arrange, or Arrange in
+  a Pane's menu; dragging a title shows it while you drag, and a Widget dropped on the Tray keeps it on): the
   **Tray** shows under the player bar (which keeps working, so the music goes on; the Panes give up the Tray's rows
   until Done), each Pane gets ` ⊞ ` (split) and `×` (close), and the bottom line
   shows the keys and **Done** (or Esc). Drop a Widget on the Tray to set it aside (its Pane stays, empty); drag it from

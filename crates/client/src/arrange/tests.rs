@@ -129,9 +129,42 @@ fn dragging_a_title_onto_another_pane_swaps_their_widgets_and_nothing_moves_mean
     assert_eq!((a.layout.widget_in(queue), a.layout.widget_in(stream)), (Some(Widget::Stream), Some(Widget::Queue)));
     assert_eq!(crate::arrangement::outline(a.layout.plan()), crate::arrangement::outline(before.plan()));
     assert_eq!(a.focused(), Some(Widget::Stream), "the focus goes with the Widget");
+    // one and done (D98): Arrange mode went with the drag, asking nothing, and the undo is offered
+    assert!(a.arrange.on.is_none() && a.naming().is_none());
     let after = render(&mut a, W, H);
-    assert_eq!(drawn_panes(&a), floor);
-    assert!(!after.contains('⠿') && !after.contains("swap with"), "it is down");
+    assert_eq!(drawn_panes(&a), laid_out(&a), "the Panes have the Tray's rows back");
+    assert!(!after.contains('⠿') && !after.contains("swap with") && !after.contains("ARRANGE"), "it is down");
+    assert!(after.contains("↶ undo"), "{after}");
+}
+
+#[test]
+fn a_title_drag_that_comes_to_nothing_leaves_arrange_mode_too() {
+    // let go on its own Pane, or Esc while it is held
+    for esc in [false, true] {
+        let mut a = app();
+        let before = a.layout.clone();
+        let (x, y) = title_spot(&a, Widget::Stream);
+        press(&mut a, x, y);
+        drag(&mut a, x + 4, y + 3);
+        assert!(a.arrange.on.is_some());
+        if esc { key(&mut a, KeyCode::Esc) } else { release(&mut a, x + 4, y + 1) }
+        render(&mut a, W, H);
+        assert!(a.arrange.on.is_none() && a.gesture.carry().is_none(), "esc: {esc}");
+        assert_eq!(a.layout, before);
+    }
+}
+
+#[test]
+fn a_title_drag_in_arrange_mode_leaves_it_on() {
+    let mut a = app();
+    a.run(Action::Arrange);
+    render(&mut a, W, H);
+    let (from, to) = (title_spot(&a, Widget::Stream), centre(pane(&a, Widget::Queue)));
+    press(&mut a, from.0, from.1);
+    drag(&mut a, to.0, to.1);
+    release(&mut a, to.0, to.1);
+    render(&mut a, W, H);
+    assert!(a.arrange.on.is_some(), "switched on by hand, it ends with Done");
 }
 
 #[test]
@@ -215,6 +248,8 @@ fn right_clicking_a_title_offers_replace_split_close_and_move() {
 fn edits_to_a_built_in_design_are_kept_as_edited_and_done_asks_for_a_name() {
     let (mut a, dir) = with_dirs();
     let layouts = dir.path().join("layouts");
+    a.run(Action::Arrange);
+    render(&mut a, W, H);
     let (x, y) = title_spot(&a, Widget::Stream);
     let q = pane(&a, Widget::Queue);
     press(&mut a, x, y);
@@ -1234,6 +1269,8 @@ fn the_chip_follows_the_pointer_and_the_highlight_says_what_a_release_does() {
 fn ctrl_z_undoes_a_drop_and_ctrl_y_redoes_it_and_the_bar_offers_it() {
     let mut a = app();
     let before = a.layout.clone();
+    a.run(Action::Arrange);
+    render(&mut a, W, H);
     let (x, y) = title_spot(&a, Widget::Stream);
     let q = pane(&a, Widget::Queue);
     press(&mut a, x, y);
@@ -1339,7 +1376,9 @@ fn undo_of_the_first_edit_of_a_built_in_design_goes_back_to_it_and_leaves_no_fil
     let layouts = dir.path().join("layouts");
     let files = || crate::layouts::load_dir(&layouts).0;
     let built_in = a.layout.clone();
+    // (in Arrange mode, whose Done asks for a name)
     let swap = |a: &mut App| {
+        a.run(Action::Arrange);
         render(a, W, H);
         let (x, y) = title_spot(a, Widget::Stream);
         let q = pane(a, Widget::Queue);

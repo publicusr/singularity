@@ -9,7 +9,8 @@ smallest target, and dropping a Pane where you pictured it felt almost impossibl
 moves **contents**: onto another Pane (the two Widgets swap, or it fills an empty one) or onto the **Tray**, where it
 waits. The **floor plan** changes only by its own explicit edits: dragging the line between two Panes, splitting,
 closing. While you drag, nothing moves but a highlight and a small chip. This lives in an **Arrange mode** (Tray, empty
-Panes, split and close buttons, Done), which a title drag enters, so a quick swap is still one gesture.
+Panes, split and close buttons, Done), which a title drag enters, so a quick swap is still one gesture
+(since D98 only for that drag: it ends with the release, unless the Widget went into the Tray).
 
 ## Considered options
 
