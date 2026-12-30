@@ -968,7 +968,7 @@ impl App {
                     d.file.library.push(uri.to_string());
                 }
                 if let Some(l) = self.demo.as_mut().and_then(|d| d.library_again()) {
-                    self.library = Some(l);
+                    self.change_library(|lib| *lib = Some(l));
                 }
                 self.say(format!("Added {name} to demo.toml"));
             }

@@ -78,6 +78,22 @@ pub struct Playlists {
 }
 
 impl App {
+    /// Change the library (a refresh, a playlist made, renamed or deleted): the sidebar's highlight and the "Add to
+    /// playlist" picker's stay on what they were on, wherever that is now; if it's gone, on the row that took its
+    /// place, as an open Track list's does.
+    pub(crate) fn change_library(&mut self, change: impl FnOnce(&mut Option<singularity_proto::Library>)) {
+        let side = self.sidebar.sel.checked_sub(crate::sidebar::FIXED).and_then(|i| self.library.as_ref()?.items.get(i)).cloned();
+        let pick = self.adding().map(|a| a.sel).and_then(|i| self.adding_rows().into_iter().nth(i)).and_then(|(uri, _)| uri);
+        change(&mut self.library);
+        let now = side.and_then(|was| self.library.as_ref()?.items.iter().position(|i| i.uri == was.uri && (!was.uri.is_empty() || i.name == was.name)));
+        self.sidebar.sel = now.map_or(self.sidebar.sel, |i| i + crate::sidebar::FIXED).min(crate::sidebar::len(self).saturating_sub(1));
+        let rows = self.adding_rows();
+        if let Some(a) = self.adding_mut() {
+            let now = pick.and_then(|was| rows.iter().position(|(uri, _)| uri.as_ref() == Some(&was)));
+            a.sel = now.unwrap_or(a.sel).min(rows.len().saturating_sub(1));
+        }
+    }
+
     /// The library entry for `uri`, if it's a playlist of yours.
     pub fn own_playlist(&self, uri: &str) -> Option<&LibraryItem> {
         self.library.as_ref()?.items.iter().find(|i| i.uri == uri && i.own)
@@ -129,12 +145,14 @@ impl App {
             return;
         }
         self.playlists.creating = None;
-        if let Some(lib) = self.library.as_mut()
-            && !lib.items.iter().any(|i| i.uri == uri)
-        {
-            let at = lib.items.iter().position(|i| i.kind != "liked").unwrap_or(lib.items.len());
-            lib.items.insert(at, LibraryItem { uri: uri.into(), name: name.into(), subtitle: "Playlist".into(), kind: "playlist".into(), image_url: None, depth: 0, own: true, authors: vec![] });
-        }
+        self.change_library(|lib| {
+            if let Some(lib) = lib
+                && !lib.items.iter().any(|i| i.uri == uri)
+            {
+                let at = lib.items.iter().position(|i| i.kind != "liked").unwrap_or(lib.items.len());
+                lib.items.insert(at, LibraryItem { uri: uri.into(), name: name.into(), subtitle: "Playlist".into(), kind: "playlist".into(), image_url: None, depth: 0, own: true, authors: vec![] });
+            }
+        });
         self.open(uri, name, "Playlist", "playlist");
         self.say(format!("Created {name}"));
     }
@@ -149,10 +167,11 @@ impl App {
             self.playlists.confirm = Some((uri.to_string(), Instant::now()));
             return self.say(format!("Delete “{name}”? Choose Delete again within 10 s"));
         }
-        if let Some(lib) = self.library.as_mut() {
-            lib.items.retain(|i| i.uri != uri);
-        }
-        self.sidebar.sel = self.sidebar.sel.min(crate::sidebar::len(self).saturating_sub(1));
+        self.change_library(|lib| {
+            if let Some(lib) = lib {
+                lib.items.retain(|i| i.uri != uri);
+            }
+        });
         if self.shows_list(uri) {
             self.navigate(PageName::Home);
         }
@@ -278,9 +297,11 @@ impl App {
 
     /// A name and description everywhere they show: the sidebar, the page and its header, back/forward.
     fn show_details(&mut self, uri: &str, name: &str, description: &str) {
-        if let Some(lib) = self.library.as_mut() {
-            lib.items.iter_mut().filter(|i| i.uri == uri).for_each(|i| i.name = name.into());
-        }
+        self.change_library(|lib| {
+            if let Some(lib) = lib {
+                lib.items.iter_mut().filter(|i| i.uri == uri).for_each(|i| i.name = name.into());
+            }
+        });
         if let Some(v) = self.open.view_mut(uri) {
             v.title = name.into();
         }
@@ -873,6 +894,40 @@ mod tests {
         // albums don't go into playlists
         app.ask_add(vec!["spotify:album:a".into()], "Album");
         assert!(app.adding().is_none());
+    }
+
+    /// The library changing under the highlight (another Client's new playlist on top, a refresh): Enter acts on the
+    /// playlist that was highlighted, in the picker and in the sidebar.
+    #[test]
+    fn a_library_refresh_keeps_the_highlight_on_its_playlist() {
+        use ratatui::crossterm::event::KeyCode;
+        let lib = |names: &[&str]| singularity_proto::Event::Library(Library { items: names.iter().map(|n| item(&format!("spotify:playlist:{n}"), n, true)).collect() });
+        let picked = |filter: &str, down: usize, after: &[&str]| {
+            let (mut app, mut rx) = app();
+            app.hear(lib(&["alpha", "beta", "gamma"]));
+            app.ask_add(vec!["spotify:track:x".into()], "X");
+            typed(&mut app, filter);
+            (0..down).for_each(|_| key(&mut app, KeyCode::Down));
+            app.hear(lib(after));
+            key(&mut app, KeyCode::Enter);
+            sent(&mut rx).into_iter().find_map(|c| if let Command::AddToPlaylist { name, .. } = c { Some(name) } else { None })
+        };
+        assert_eq!(picked("", 2, &["new", "alpha", "beta", "gamma"]).as_deref(), Some("beta"));
+        assert_eq!(picked("", 2, &["alpha", "beta", "gamma", "new"]).as_deref(), Some("beta"));
+        assert_eq!(picked("a", 3, &["gala", "alpha", "beta", "gamma"]).as_deref(), Some("gamma"), "among the filtered rows");
+        assert_eq!(picked("", 3, &["alpha", "beta"]).as_deref(), Some("beta"), "gone: the highlight stays within the list");
+        let opened = |after: &[&str]| {
+            let (mut app, _rx) = app();
+            app.hear(lib(&["alpha", "beta", "gamma"]));
+            app.focus_on(crate::layout::Widget::Library);
+            (0..2).for_each(|_| key(&mut app, KeyCode::Down));
+            app.hear(lib(after));
+            key(&mut app, KeyCode::Enter);
+            app.page.list().map(String::from)
+        };
+        assert_eq!(opened(&["new", "alpha", "beta", "gamma"]).as_deref(), Some("spotify:playlist:beta"));
+        assert_eq!(opened(&["beta", "gamma"]).as_deref(), Some("spotify:playlist:beta"));
+        assert_eq!(opened(&["alpha"]).as_deref(), Some("spotify:playlist:alpha"));
     }
 
     #[test]

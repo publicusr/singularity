@@ -67,9 +67,7 @@ impl App {
                 }
                 self.home = Some(h);
             }
-            ConnEvent::Msg(DaemonMsg::Event(Event::Library(l))) => {
-                self.library = Some(l);
-            }
+            ConnEvent::Msg(DaemonMsg::Event(Event::Library(l))) => self.change_library(|lib| *lib = Some(l)),
             ConnEvent::Msg(DaemonMsg::Event(Event::PlaylistCreated { uri, name })) => {
                 // demo mode: a playlist this Client made in this session stays in the library
                 if self.asked_to_create(&name)
@@ -77,7 +75,7 @@ impl App {
                 {
                     d.created(&uri);
                     if let Some(l) = d.library_again() {
-                        self.library = Some(l);
+                        self.change_library(|lib| *lib = Some(l));
                     }
                 }
                 self.playlist_created(&uri, &name)
