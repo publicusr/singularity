@@ -100,7 +100,6 @@ pub struct Row {
 pub struct Metrics {
     pub card_w: u16,
     pub cover_h: u16,
-    pub tile_w: u16,
     pub tile_cover_w: u16,
 }
 
@@ -110,37 +109,46 @@ const CARD_GAP: u16 = 2;
 const TILE_MIN: u16 = 18;
 /// covers never shrink below this many rows
 const COVER_MIN_H: u16 = 4;
+/// from this many columns a Shelf's heading says which of its Cards show
+const RANGE_FROM: u16 = 40;
 const TILE_H: u16 = 2;
 /// a Home under this many rows (under its search bar) is short: its shortcuts' lines get room between them (#55)
 const SHORT_H: u16 = 10;
 
+/// The left edge of the `i`-th of `n` things `c` cells wide across `w` cells: the first at the left margin, the last
+/// ending at the right one, the cells left over shared between the gaps, so nothing trails a row at any width (D99).
+fn spread(i: usize, n: usize, c: u16, w: u16) -> u16 {
+    let (i, n) = (i as u32, n.max(2) as u32 - 1);
+    ((2 * i * w.saturating_sub(c) as u32 + n) / (2 * n)) as u16
+}
+
 /// Lay out the feed for a Pane of `width`×`height` cells; `aspect` is a cell's height / width in pixels (≈2).
 pub fn rows(feed: &HomeFeed, width: u16, height: u16, aspect: f64) -> (Vec<Row>, Metrics) {
     let w = width.saturating_sub(2).max(1); // one cell of margin each side
-    let mut per_view = (((w + CARD_GAP) / (CARD_MIN + CARD_GAP)) as usize).max(1);
-    let mut card_w = ((w + CARD_GAP) / per_view as u16).saturating_sub(CARD_GAP).clamp(1, CARD_MAX);
+    let across = |n: usize| ((w + CARD_GAP) / n as u16).saturating_sub(CARD_GAP).max(1);
+    // (one Card too wide to be as tall is two)
+    let mut per_view = (((w + CARD_GAP) / (CARD_MIN + CARD_GAP)) as usize).max(if w > CARD_MAX { 2 } else { 1 });
+    let mut card_w = across(per_view).min(CARD_MAX);
     // square covers, as tall as the width allows, but a Shelf takes at most about half the Pane
-    let mut cover_h = ((card_w as f64 / aspect).round() as u16).max(1);
-    let max_h = (height.saturating_sub(4) / 2).max(COVER_MIN_H);
-    if cover_h > max_h {
-        cover_h = max_h;
-        card_w = ((cover_h as f64 * aspect).round() as u16).clamp(1, w);
-        per_view = (((w + CARD_GAP) / (card_w + CARD_GAP)) as usize).max(1);
+    let tall = |w: u16| ((w as f64 / aspect).round() as u16).max(1);
+    let max_h = (height.saturating_sub(2) / 2).max(COVER_MIN_H);
+    let max_w = ((max_h as f64 * aspect).round() as u16).clamp(1, w);
+    if tall(card_w) > max_h {
+        // smaller covers, as many as fill the width
+        per_view = ((w + CARD_GAP).div_ceil(max_w + CARD_GAP) as usize).max(1);
+        card_w = across(per_view).min(max_w);
     }
     // a wide Pane with room for more Cards than its longest Shelf has: bigger Cards (up to half as big again), so the
     // Shelves still reach across instead of stopping halfway
     let most = feed.shelves.iter().filter(|s| !matches!(s.kind.as_str(), "shortcuts" | "feed" | "grid")).map(|s| s.cards.len()).max().unwrap_or(0);
     if most > 1 && per_view > most {
-        let wider = ((w + CARD_GAP) / most as u16).saturating_sub(CARD_GAP).min(CARD_MAX * 3 / 2);
-        let h = ((wider as f64 / aspect).round() as u16).max(1);
-        if wider > card_w && h <= max_h {
-            (card_w, cover_h, per_view) = (wider, h, most);
-        }
+        per_view = most;
+        card_w = across(most).min(CARD_MAX * 3 / 2).min(max_w);
     }
+    let cover_h = tall(card_w);
     let cols = ((w + 1) / (TILE_MIN + 1)).clamp(1, 4) as usize;
-    let tile_w = (w + 1) / cols as u16 - 1;
     let tile_cover_w = ((TILE_H as f64 * aspect).round() as u16).max(1);
-    let m = Metrics { card_w, cover_h, tile_w, tile_cover_w };
+    let m = Metrics { card_w, cover_h, tile_cover_w };
     let card_row_h = cover_h + 2 + 1;
     // a narrow Home (one column of shortcuts) or a short one shows mostly shortcuts, and their covers would sit on top of
     // each other: there a blank row follows every line of the grid (#55). Medium and larger Homes keep it tight. By the
@@ -386,7 +394,7 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
     let focused = app.is_focused(crate::layout::Widget::Home);
     view.height = r.height;
     view.offset = view.offset.min(view.max_offset());
-    let x0 = r.x + 1;
+    let (x0, w) = house::sides(r);
     let (top, bottom) = (r.y as i32, r.bottom() as i32);
     let on = |y: i32| y >= top && y < bottom;
     // a rect from line `y` down `h` lines, cut to the Pane
@@ -411,16 +419,20 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
         if let Some(t) = &row.title {
             if on(cy) {
                 let ty = cy as u16;
-                text(buf, x0, ty, r.width.saturating_sub(10), &house::clip(t, r.width.saturating_sub(10)), th.title());
-                if row.kind == RowKind::Shelf && row.cards.len() > row.per_view {
+                if row.kind != RowKind::Shelf || row.cards.len() <= row.per_view || w < 8 {
+                    house::heading(buf, x0, ty, w, t, "", th);
+                } else {
+                    // which of its Cards show, and the arrows that move them
                     let first = view.first(row.cards[0].shelf);
-                    let (lx, rx) = (r.right().saturating_sub(6), r.right().saturating_sub(3));
+                    let range = if w >= RANGE_FROM { format!("{}–{} of {}", first + 1, first + row.per_view, row.cards.len()) } else { String::new() };
+                    house::heading(buf, x0, ty, w - if range.is_empty() { 4 } else { 5 }, t, &range, th);
+                    let (lx, rx) = (x0 + w - 3, x0 + w - 1);
                     let can_l = first > 0;
                     let can_r = first + row.per_view < row.cards.len();
-                    text(buf, lx, ty, 2, "‹", th.s(if can_l { th.fg } else { th.border }));
-                    text(buf, rx, ty, 2, "›", th.s(if can_r { th.fg } else { th.border }));
-                    app.hit(Rect::new(lx.saturating_sub(1), ty, 3, 1), Hit::ShelfScroll(ri, -1));
-                    app.hit(Rect::new(rx.saturating_sub(1), ty, 3, 1), Hit::ShelfScroll(ri, 1));
+                    text(buf, lx, ty, 1, "‹", th.s(if can_l { th.fg } else { th.border }));
+                    text(buf, rx, ty, 1, "›", th.s(if can_r { th.fg } else { th.border }));
+                    app.hit(Rect::new(lx - 2, ty, 3, 1), Hit::ShelfScroll(ri, -1));
+                    app.hit(Rect::new(rx - 1, ty, 3, 1), Hit::ShelfScroll(ri, 1));
                 }
             }
             cy += 1;
@@ -439,8 +451,8 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
             let url = card.image_url.clone().unwrap_or_default();
             if row.kind == RowKind::Shortcuts {
                 // a short last line stretches its tiles across the Pane
-                let tile_w = (r.width.saturating_sub(2) + 1) / row.per_view.max(1) as u16 - 1;
-                let x = x0 + i as u16 * (tile_w + 1);
+                let tile_w = (w + 1) / row.per_view.max(1) as u16 - 1;
+                let x = x0 + spread(i, row.per_view, tile_w, w);
                 let cw = m.tile_cover_w.min(tile_w);
                 let tw = tile_w.saturating_sub(cw + 1);
                 let bg = if selected { th.selection.color() } else { th.bg.color() };
@@ -483,11 +495,11 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
                         text(buf, tx, ly as u16, tw, line, *st);
                     }
                 }
-                if let Some(hr) = clip(x0, cy, r.width.saturating_sub(2), m.cover_h.max(2)) {
+                if let Some(hr) = clip(x0, cy, w, m.cover_h.max(2)) {
                     app.hit(hr, Hit::Card(*cref));
                 }
             } else {
-                let x = x0 + i as u16 * (m.card_w + CARD_GAP);
+                let x = x0 + spread(i, row.per_view, m.card_w, w);
                 cover_at(buf, x, cy, m.card_w, m.cover_h, r, &url, glyph, app, th);
                 let ty = cy + m.cover_h as i32;
                 let mark = if selected { "▸ " } else { "" };
@@ -653,10 +665,17 @@ mod tests {
 
     #[test]
     fn cards_fill_the_width_evenly() {
-        for w in [40u16, 77, 110, 180, 300] {
-            let (rows, m) = rows(&feed(), w, 40, 2.0);
-            let n = rows[2].per_view as u16;
-            assert!(n * m.card_w + (n - 1) * CARD_GAP <= w - 2, "width {w}");
+        // at every width and height: the first Card starts at the left margin and the last ends at the right one, with
+        // room between them; the covers are about square and leave the Pane room for their words
+        for w in 12..=300u16 {
+            for h in [4u16, 10, 14, 16, 23, 32, 60] {
+                let (rows, m) = rows(&feed(), w, h, 2.0);
+                let (n, inner) = (rows.iter().find(|r| r.kind == RowKind::Shelf).unwrap().per_view, w - 2);
+                let x: Vec<u16> = (0..n).map(|i| spread(i, n, m.card_w, inner)).collect();
+                assert_eq!((x[0], x[n - 1] + m.card_w), (0, inner), "{w}×{h}: {n} Cards of {}", m.card_w);
+                assert!(x.windows(2).all(|p| p[1] - p[0] >= m.card_w + CARD_GAP), "{w}×{h}: {x:?}");
+                assert!((2 * m.cover_h).abs_diff(m.card_w) <= 1 && m.cover_h <= (h.saturating_sub(2) / 2).max(COVER_MIN_H), "{w}×{h}: {m:?}");
+            }
         }
     }
 
@@ -664,8 +683,8 @@ mod tests {
     fn short_panes_get_smaller_square_covers() {
         let (_, tall) = rows(&feed(), 110, 40, 2.0);
         let (rows, short) = rows(&feed(), 110, 16, 2.0);
-        assert!(short.cover_h < tall.cover_h && short.cover_h == 6);
-        assert_eq!(short.card_w, 12, "still square");
+        assert!(short.cover_h < tall.cover_h && short.cover_h == 7);
+        assert_eq!(short.card_w, 13, "still square");
         assert!(rows[2].per_view > 6, "more Cards per Shelf instead");
     }
 

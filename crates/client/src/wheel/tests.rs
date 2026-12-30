@@ -230,7 +230,8 @@ fn pages() -> Vec<Case> {
         Case { what: "search: Artists", set: |app| search(app, 2), moves: 20 },
         Case { what: "search: Albums", set: |app| search(app, 3), moves: 20 },
         Case { what: "search: Playlists", set: |app| search(app, 4), moves: 20 },
-        Case { what: "search: Podcasts", set: |app| search(app, 5), moves: 20 },
+        // twelve episodes, then six rows of five Cards
+        Case { what: "search: Podcasts", set: |app| search(app, 5), moves: 18 },
         Case { what: "search: Audiobooks", set: |app| search(app, 6), moves: 20 },
         Case {
             what: "the Stats page",

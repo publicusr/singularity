@@ -338,18 +338,16 @@ pub fn save_recent(recent: &[String]) {
     }
 }
 
-/// The search bar (D70, D72): one filled line, the same on Home and on the Search page, so opening Search brings it
+/// The search bar (D70, D72): one line, the same on Home and on the Search page, so opening Search brings it
 /// to life in place, on the first line of `r`. `active` shows the cursor; `hint` sits at the right when there is room.
 pub fn bar(buf: &mut Buffer, r: Rect, query: &str, active: bool, hint: &str, th: &Theme) {
     let (x, y, w) = (r.x, r.y, r.width);
     if w < 4 {
         return;
     }
-    let fill = th.base().bg(th.selection.color());
-    blank(buf, x, y, w, fill);
-    text(buf, x + 1, y, 2, "⌕", th.s(if active { th.accent } else { th.fg }).bg(th.selection.color()));
+    text(buf, x, y, 2, "⌕", th.s(if active { th.accent } else { th.dim }));
     let hw = hint.chars().count() as u16;
-    let room = w.saturating_sub(4);
+    let room = w - 2;
     let show_hint = !hint.is_empty() && room > hw + 12;
     let tw = if show_hint { room - hw - 2 } else { room };
     let (shown, colour) = if query.is_empty() { ("Search".to_string(), th.dim) } else { (query.to_string(), th.fg) };
@@ -359,9 +357,9 @@ pub fn bar(buf: &mut Buffer, r: Rect, query: &str, active: bool, hint: &str, th:
     let shown: String = if n > fit { shown.chars().skip(n - fit).collect() } else { shown };
     let cursor = if active { "▏" } else { "" };
     let line = if query.is_empty() && active { format!("{cursor}{shown}") } else { format!("{shown}{cursor}") };
-    text(buf, x + 3, y, tw, &line, th.s(colour).add_modifier(Modifier::BOLD).bg(th.selection.color()));
+    text(buf, x + 2, y, tw, &line, th.s(colour));
     if show_hint {
-        text(buf, x + w - hw - 1, y, hw, hint, th.s(th.dim).bg(th.selection.color()));
+        house::right(buf, x + w, y, hint, th.s(th.dim));
     }
 }
 

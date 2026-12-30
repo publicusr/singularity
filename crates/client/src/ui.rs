@@ -509,8 +509,8 @@ pub fn main_page(buf: &mut Buffer, inner: Rect, app: &mut App, th: &Theme) {
 
 /// Home in the main Pane: the search bar on top, the feed under it.
 fn home_page(buf: &mut Buffer, inner: Rect, app: &mut App, th: &Theme) {
-    // Search is built into Home (D70): the bar on top, the feed under it; a short Home keeps the bar as a search line
-    // without the blank row under it (#55)
+    // Search is built into Home (D70): the bar on top, a hairline, the feed under it; a small Home has a blank row for
+    // the hairline and a short one neither (#55)
     let mut feed_area = inner;
     if inner.height >= 2 && inner.width >= 12 {
         let (x, w) = (inner.x + 1, inner.width.saturating_sub(2));
@@ -518,6 +518,9 @@ fn home_page(buf: &mut Buffer, inner: Rect, app: &mut App, th: &Theme) {
         let hint = if on { "type or Enter".to_string() } else { app.keymap.label(Action::Search) };
         crate::search::bar(buf, Rect::new(x, inner.y, w, 1), "", on, &hint, th);
         app.hit(Rect::new(x, inner.y, w, 1), Hit::SearchBar);
+        if inner.height > house::AIR {
+            house::rule(buf, x, inner.y + 1, w, th);
+        }
         let below = if inner.height >= 6 { 2 } else { 1 };
         feed_area = Rect::new(inner.x, inner.y + below, inner.width, inner.height - below);
         app.home_view.has_bar = true;
@@ -2356,7 +2359,7 @@ mod tests {
         app.searching_mut().unwrap().receive(SearchResults { query: "orbit".into(), audiobooks: vec![card], ..Default::default() });
         app.searching_mut().unwrap().set_chip(6);
         let s = render(&mut app, 160, 48);
-        for part in ["Audiobooks", "The Long Or", "Listen free"] {
+        for part in ["Audiobooks", "The Long O", "Listen fr"] {
             assert!(s.contains(part), "missing {part:?}\n{s}");
         }
         // its page: chapters with progress, Save (not Follow), no release dates

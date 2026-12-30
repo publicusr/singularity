@@ -94,15 +94,20 @@ pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
     }
 }
 
+/// A hairline `w` columns long.
+pub fn rule(buf: &mut Buffer, x: u16, y: u16, w: u16, th: &Theme) {
+    for i in 0..w {
+        text(buf, x + i, y, 1, "─", th.s(th.border));
+    }
+}
+
 /// A section's heading: its name, a hairline, and at the end what it adds up to, where there's room for all three.
 pub fn heading(buf: &mut Buffer, x: u16, y: u16, w: u16, name: &str, note: &str, th: &Theme) {
     let name = clip(name, w);
     let (nw, note_w) = (name.width() as u16, note.width() as u16);
     text(buf, x, y, w, &name, th.s(th.fg).add_modifier(Modifier::BOLD));
     let note_w = if note_w > 0 && nw + note_w + 6 < w { note_w + 1 } else { 0 };
-    for i in nw + 1..w.saturating_sub(note_w) {
-        text(buf, x + i, y, 1, "─", th.s(th.border));
-    }
+    rule(buf, x + nw + 1, y, w.saturating_sub(nw + 1 + note_w), th);
     if note_w > 0 {
         right(buf, x + w, y, note, th.s(th.dim));
     }

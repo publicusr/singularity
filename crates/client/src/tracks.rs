@@ -425,9 +425,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         text(buf, x0 + cx, hy, cw, &format!("{label}{arrow}"), st);
         hits.push((Rect::new(x0 + cx, hy, cw, 1), Hit::SortCol(*col)));
     }
-    for x in 0..w {
-        text(buf, x0 + x, hy + 1, 1, "─", th.s(th.border));
-    }
+    house::rule(buf, x0, hy + 1, w, th);
     // rows (only the visible slice is drawn, so thousands of tracks cost nothing)
     let body = Rect::new(x0, hy + 2, w, r.bottom().saturating_sub(hy + 2));
     view.visible = body.height.max(1) as usize;
