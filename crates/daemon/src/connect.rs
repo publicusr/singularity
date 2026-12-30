@@ -208,6 +208,11 @@ fn device_kind(t: librespot_protocol::devices::DeviceType) -> &'static str {
     }
 }
 
+/// A Connect volume (0–65535) in percent, rounded: a percent sent to a device reads back as itself.
+fn percent(volume: u32) -> u8 {
+    ((volume as u64 * 100 + 65535 / 2) / 65535) as u8
+}
+
 /// The cluster's devices, active first, then by name; hidden ones (like our controller) left out.
 pub fn devices(cluster: &Cluster, engine_name: &str) -> Vec<singularity_proto::Device> {
     let mut out: Vec<singularity_proto::Device> = cluster
@@ -219,7 +224,7 @@ pub fn devices(cluster: &Cluster, engine_name: &str) -> Vec<singularity_proto::D
             name: d.name.clone(),
             kind: device_kind(d.device_type.enum_value_or_default()).into(),
             active: *id == cluster.active_device_id,
-            volume: (!d.capabilities.disable_volume).then(|| (d.volume as u64 * 100 / 65535) as u8),
+            volume: (!d.capabilities.disable_volume).then(|| percent(d.volume)),
             is_engine: d.name == engine_name,
         })
         .collect();
@@ -313,7 +318,7 @@ fn playback(cluster: &Cluster, now_ms: u64) -> Option<singularity_proto::Playbac
         position_ms: pos,
         timestamp_ms: now_ms,
         speed: if status == PlayStatus::Playing { 1.0 } else { 0.0 },
-        volume: (active.volume as u64 * 100 / 65535) as u8,
+        volume: percent(active.volume),
         shuffle: opts.is_some_and(|o| o.shuffling_context),
         repeat,
         queue: vec![],
@@ -462,12 +467,22 @@ mod tests {
     }
 
     #[test]
+    fn every_volume_sent_reads_back_as_itself() {
+        let mut c = cluster();
+        for sent in 0..=100u32 {
+            c.device.get_mut("phone").unwrap().volume = sent * 65535 / 100;
+            assert_eq!(devices(&c, "Singularity")[0].volume, Some(sent as u8));
+            assert_eq!(remote_playback(&c, "Singularity", 1_005_000).unwrap().volume, sent as u8);
+        }
+    }
+
+    #[test]
     fn devices_and_remote_playback_from_the_cluster() {
         let c = cluster();
         let d = devices(&c, "Singularity");
         assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Pixel", "Singularity"], "active first, hidden left out");
         assert!(d[0].active && !d[1].active && d[1].is_engine);
-        assert_eq!(d[1].volume, Some(49));
+        assert_eq!(d[1].volume, Some(50));
         let p = remote_playback(&c, "Singularity", 1_005_000).unwrap();
         assert_eq!(p.item.as_ref().unwrap().name, "On the phone");
         assert_eq!(p.position_ms, 15_000, "moved to now");
