@@ -542,6 +542,23 @@ mod tests {
         app.page.settings_mut().unwrap().sel = i;
     }
 
+    /// A setting changed by its own key or the palette shows on the open settings page at once, not when it's reopened.
+    #[test]
+    fn a_shortcuts_change_shows_on_the_open_page() {
+        use crate::app::Action;
+        for (setting, action) in [("idle.enabled", Action::ToggleIdle), ("notifications.track_change", Action::ToggleNotifications)] {
+            let (mut app, dir) = app_with_files();
+            let shown = |app: &App| entries(app).iter().find(|e| e.key == setting).unwrap().value.to_string();
+            let was = shown(&app);
+            app.run(action);
+            assert_ne!(shown(&app), was, "{setting}");
+            // as the file has it
+            let file = singularity_config::load_config(&dir.path().join("config.toml")).value;
+            let now = if setting == "idle.enabled" { file.idle.enabled } else { file.notifications.track_change };
+            assert_eq!(shown(&app), now.to_string(), "{setting}");
+        }
+    }
+
     #[test]
     fn edits_write_the_file_keeping_its_comments_and_apply_at_once() {
         let (mut app, dir) = app_with_files();
