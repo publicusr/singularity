@@ -366,3 +366,27 @@ fn the_picker_lists_the_built_in_designs_then_yours() {
     s.show_built_in(1);
     assert_eq!(s.picker_current(), "event-horizon");
 }
+
+/// A name whose file a built-in Design's "(edited)" copy would take is refused; a Design that has it all the same (saved
+/// before that was refused, or a file put there by hand) isn't written over by an edit: the copy goes beside it.
+#[test]
+fn an_edited_copy_and_a_design_of_yours_never_share_a_file() {
+    let (mut s, mem) = shown();
+    let a = edit(Node::cockpit(), Widget::Home, Widget::Fft);
+    s.show_built_in(2);
+    let o = s.save_named("Singularity edited", &a, THEME).unwrap_err();
+    assert!(said(&o).is_some_and(|t| t.starts_with("There is already a design called")), "{o:?}");
+    assert!(files(&mem).is_empty());
+    let _ = s.save_as("Singularity edited", &a, THEME);
+    s.show_built_in(0);
+    let b = edit(Node::singularity(), Widget::Stream, Widget::Queue);
+    let o = s.edited(&b, THEME, false);
+    assert_eq!(said(&o), Some("Kept as Singularity (edited)"));
+    assert_eq!(s.find("singularity-edited").unwrap().arrangement(), a, "yours is as it was");
+    assert_eq!(s.file(), Some("singularity-edited-2"));
+    assert!(s.on_edited_copy() && s.saved().iter().any(|d| d.arrangement() == b));
+    // the next edit from the built-in Design replaces that copy, never a pile
+    s.show_built_in(0);
+    let _ = s.edited(&b, THEME, false);
+    assert_eq!(files(&mem).len(), 2);
+}

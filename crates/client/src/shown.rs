@@ -328,9 +328,13 @@ impl ShownDesign {
     }
 
     /// Keep `a` as the built-in Design's one unnamed "<Design> (edited)", replacing the last (Esc on Done's prompt).
+    /// A Design of the user's that has the copy's file name is left alone: the copy takes the next free one.
     pub fn keep_edited(&mut self, a: &Arrangement, theme: &str) -> Outcome {
         let d = self.built_in();
-        self.write(&edited_id(d.id), &self.copy_name(), d.id, true, a, theme)
+        let first = edited_id(d.id);
+        let theirs = |id: &String| self.saved.iter().any(|s| s.id == *id && !s.edited);
+        let id = std::iter::once(first.clone()).chain((2..).map(|n| format!("{first}-{n}"))).find(|id| !theirs(id)).expect("a free name");
+        self.write(&id, &self.copy_name(), d.id, true, a, theme)
     }
 
     /// The name of the built-in Design's unnamed copy: "<Design> (edited)".
@@ -361,6 +365,19 @@ impl ShownDesign {
             Err(e) => out.say(format!("Couldn't save the layout: {e}")),
         }
         out
+    }
+
+    /// "Save design as…" named what's on screen `name`: `save_as`, after reading the folder again. Err (nothing is
+    /// written, the prompt stays): another Design of the user's has that name, or a built-in Design's "(edited)" copy
+    /// goes there (it would later be written over). The Design on screen may be saved under its own name.
+    pub fn save_named(&mut self, name: &str, a: &Arrangement, theme: &str) -> Result<Outcome, Outcome> {
+        let _ = self.reload(); // (what couldn't be read is said when it's read again after the write)
+        let id = file_id(name);
+        let another = self.file.as_ref() != Some(&id) && self.find(&id).is_some();
+        if another || DESIGNS.iter().any(|d| edited_id(d.id) == id) {
+            return Err(taken(name));
+        }
+        Ok(self.save_as(name, a, theme))
     }
 
     /// Done's prompt named the changes `name`: saved as a Design of the user's, and the unnamed "(edited)" copy they

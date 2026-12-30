@@ -280,10 +280,13 @@ impl App {
         }
     }
 
-    /// Save what's on screen under `name`; it shows up in the Design picker.
-    pub fn save_layout(&mut self, name: &str) {
-        let o = self.shown.save_as(name, &self.layout, &self.theme.id);
-        self.shown_did(o);
+    /// Save what's on screen under `name`; it shows up in the Design picker. False: another Design of the user's is
+    /// called that, and it's left alone (the bar says so).
+    pub fn save_layout(&mut self, name: &str) -> bool {
+        let saved = self.shown.save_named(name, &self.layout, &self.theme.id);
+        let ok = saved.is_ok();
+        self.shown_did(saved.unwrap_or_else(|o| o));
+        ok
     }
 
     /// Discard new design (Ctrl+D on its name prompt, or the palette's, owner Q78): the build is thrown away and the
@@ -325,8 +328,12 @@ impl App {
             KeyCode::Enter => {
                 let Some(n) = self.take_naming() else { return };
                 match n.purpose {
-                    crate::app::NameFor::Layout if !n.text.trim().is_empty() => self.save_layout(&n.text),
-                    crate::app::NameFor::Layout => {}
+                    // never over another Design of the user's: the prompt stays
+                    crate::app::NameFor::Layout => {
+                        if !n.text.trim().is_empty() && !self.save_layout(&n.text) {
+                            self.open_popup(crate::app::Popup::Naming(n));
+                        }
+                    }
                     crate::app::NameFor::Fork if n.text.trim().is_empty() => self.keep_edited(),
                     // never over another Design of the user's
                     crate::app::NameFor::Fork => match self.shown.name_edit(&n.text, &self.layout, &self.theme.id) {
@@ -825,6 +832,47 @@ mod tests {
         app.layout = app.layout.replace(pane, Widget::Queue).unwrap();
         assert_eq!(app.layout.pane_of(Widget::Queue), Some(pane));
         assert_eq!(arrows(&mut app, pane), before, "the ◂ ▸ moved");
+    }
+
+    /// Ctrl+K → "Save design as…", `name` typed over what the prompt has, Enter.
+    fn save_as(app: &mut App, name: &str) {
+        if app.naming().is_none() {
+            app.run(crate::app::Action::SaveLayout);
+        }
+        while !app.naming().unwrap().text.is_empty() {
+            key(app, KeyCode::Backspace);
+        }
+        for c in name.chars() {
+            key(app, KeyCode::Char(c));
+        }
+        key(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn save_design_as_never_replaces_another_saved_design() {
+        let (mut app, dir) = with_dirs();
+        let night = || std::fs::read_to_string(dir.path().join("layouts/night.toml")).unwrap();
+        save_as(&mut app, "Night");
+        let was = night();
+        app.set_design(2);
+        save_as(&mut app, "Work");
+        // (another spelling, the same file)
+        for name in ["Night", "night!"] {
+            save_as(&mut app, name);
+            assert_eq!(night(), was, "{name} replaced it");
+            assert!(app.naming().is_some_and(|n| n.text == name), "the prompt stays, to change the name");
+            assert!(app.toast.as_ref().is_some_and(|t| t.0.starts_with("There is already a design called")), "{:?}", app.toast);
+        }
+        assert_eq!(app.shown.file(), Some("work"), "still the one on screen");
+        // a free name goes through from the same prompt
+        save_as(&mut app, "Night 2");
+        assert!(app.naming().is_none() && app.shown.file() == Some("night-2"));
+        // the Design on screen may be saved under its own name
+        app.set_theme("ember");
+        save_as(&mut app, "Night 2");
+        assert!(app.naming().is_none());
+        assert!(std::fs::read_to_string(dir.path().join("layouts/night-2.toml")).unwrap().contains("theme = \"ember\""));
+        assert_eq!(night(), was);
     }
 
     #[test]
