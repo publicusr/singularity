@@ -1167,7 +1167,7 @@ minutes = 3
         // a migration at start, and a layout's save
         std::fs::write(&real, "schema = 6\n[idle]\nminutes = 42.0\n").unwrap();
         assert_eq!(load_config(&p).value.idle.minutes, 42.0);
-        assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap().contains("schema = 7"));
+        assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap().contains(&format!("schema = {CONFIG_SCHEMA}")));
         write_atomic(&p, "a = 1\n").unwrap();
         assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap() == "a = 1\n");
         let left = |d: &Path| std::fs::read_dir(d).unwrap().count();
