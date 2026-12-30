@@ -175,17 +175,22 @@ impl App {
     /// Enter on a preview: the new cover shows at once, then goes to Spotify.
     fn upload_cover(&mut self) {
         let Some(f) = self.take_cover_form() else { return };
-        let Some(p) = f.ready else { return };
+        let Some(p) = &f.ready else { return };
+        if !self.send_ok(Command::SetPlaylistCover { playlist: f.playlist.clone(), jpeg: Some(crate::gfx::base64(&p.jpeg)) }) {
+            // (not sent: the popup stays, with the picture)
+            return self.open_popup(crate::app::Popup::Cover(f));
+        }
         self.show_cover(&f.playlist, Some(preview_key(&f.playlist)));
-        self.send(Command::SetPlaylistCover { playlist: f.playlist, jpeg: Some(crate::gfx::base64(&p.jpeg)) });
         self.say(format!("Uploading the cover of {}…", f.name));
     }
 
     /// "Remove cover": Spotify's mosaic comes back.
     pub fn remove_cover(&mut self, uri: &str) {
         let Some(name) = self.own_playlist(uri).map(|i| i.name.clone()) else { return };
+        if !self.send_ok(Command::SetPlaylistCover { playlist: uri.into(), jpeg: None }) {
+            return;
+        }
         self.show_cover(uri, None);
-        self.send(Command::SetPlaylistCover { playlist: uri.into(), jpeg: None });
         self.say(format!("Putting back Spotify's cover for {name}…"));
     }
 

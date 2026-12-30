@@ -152,9 +152,11 @@ impl App {
             return;
         }
         let now = !self.saved.get(uri).unwrap_or(false);
+        if !self.send_ok(Command::SetSaved { uri: uri.into(), saved: now }) {
+            return;
+        }
         self.saved.known.insert(uri.into(), now);
         *self.saved.pending.entry(uri.into()).or_default() += 1;
-        self.send(Command::SetSaved { uri: uri.into(), saved: now });
         self.patch_liked(uri, now);
         let msg = match (kind(uri), now) {
             ("track", true) => "Added to Liked Songs".to_string(),

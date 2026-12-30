@@ -1333,7 +1333,8 @@ impl App {
         self.send_ok(c);
     }
 
-    /// [`App::send`], saying whether it went to the connection.
+    /// [`App::send`], saying whether it went to the connection. What shows a change at once, or says it's done, asks
+    /// this first: a command that didn't go is never sent later.
     pub(crate) fn send_ok(&mut self, c: Command) -> bool {
         // demo mode with a Daemon that didn't confirm it: these would export or delete the real listening log
         if self.demo.as_ref().is_some_and(|d| !d.confirmed) && matches!(c, Command::ExportLocalData | Command::DeleteLocalData) {
@@ -1429,8 +1430,9 @@ impl App {
             }
             Action::ClearQueue => {
                 if self.playback.queue.iter().any(|q| q.source == "queue") {
-                    self.send(Command::ClearQueue);
-                    self.say("Queue cleared");
+                    if self.send_ok(Command::ClearQueue) {
+                        self.say("Queue cleared");
+                    }
                 } else {
                     self.say("Nothing queued");
                 }
@@ -2104,17 +2106,16 @@ impl App {
     fn jam_row(&mut self) {
         match &self.jam {
             None => {
-                if !matches!(self.link, Link::Connected { .. }) {
-                    return self.say("Not connected to singularityd");
+                if self.send_ok(Command::StartJam) {
+                    self.say("Starting a Jam…");
                 }
-                self.send(Command::StartJam);
-                self.say("Starting a Jam…");
             }
             Some(j) if !j.owner => self.say("This Jam is someone else's: leave it from the phone that joined"),
             Some(_) => {
                 if self.confirm_end_jam.take().is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
-                    self.send(Command::EndJam);
-                    self.say("Ending the Jam (the music keeps playing)");
+                    if self.send_ok(Command::EndJam) {
+                        self.say("Ending the Jam (the music keeps playing)");
+                    }
                 } else {
                     self.confirm_end_jam = Some(Instant::now());
                     self.say("Press Enter again to end the Jam for everyone");
@@ -2166,8 +2167,9 @@ impl App {
         if d.active {
             return self.say(format!("Already playing on {}", d.name));
         }
-        self.send(Command::Transfer { device_id: d.id });
-        self.say(format!("Moving playback to {}", d.name));
+        if self.send_ok(Command::Transfer { device_id: d.id }) {
+            self.say(format!("Moving playback to {}", d.name));
+        }
     }
 
     /// The device that's playing, when it isn't Singularity's own.
@@ -2469,10 +2471,11 @@ impl App {
             let at = d.to.clamp(start, start + len - 1);
             (at.saturating_sub(start), at)
         };
-        let into_queue = d.into_queue;
+        if !self.send_ok(Command::MoveInQueue { uri, uid, to, into_queue: d.into_queue }) {
+            return;
+        }
         self.playback.queue = crate::queue::preview(&self.playback.queue, Some(crate::queue::QueueDrag { to: at, ..d }));
         self.queue_view.place(at.min(self.playback.queue.len().saturating_sub(1)));
-        self.send(Command::MoveInQueue { uri, uid, to, into_queue });
     }
 
     pub fn open_queue_menu(&mut self, i: usize, at: Option<(u16, u16)>) {
@@ -2571,12 +2574,14 @@ impl App {
                 }
             }
             MenuAct::PlayNext => {
-                self.send(Command::PlayNext { uri });
-                self.say(format!("{name} plays next"));
+                if self.send_ok(Command::PlayNext { uri }) {
+                    self.say(format!("{name} plays next"));
+                }
             }
             MenuAct::Queue => {
-                self.send(Command::AddToQueue { uri });
-                self.say(format!("Queued {name}"));
+                if self.send_ok(Command::AddToQueue { uri }) {
+                    self.say(format!("Queued {name}"));
+                }
             }
             MenuAct::Dequeue => {
                 let uid = match &m.target {
@@ -3828,6 +3833,8 @@ mod tests {
     #[test]
     fn keys_toml_applies_live_and_reports_conflicts() {
         let (mut app, dir) = with_files();
+        let (tx, _rx) = mpsc::channel(8);
+        (app.commands, app.link) = (Some(tx), Link::Connected { version: "t".into() });
         app.playback.item = Some(singularity_proto::Item { uri: "spotify:track:a".into(), name: "A".into(), ..Default::default() });
         let keys = dir.path().join("keys.toml");
         let text = std::fs::read_to_string(&keys).unwrap().replace("# like = \"f\"", "like = \"f\"\nshuffle = \"f\"");

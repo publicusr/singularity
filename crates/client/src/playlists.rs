@@ -117,11 +117,15 @@ impl App {
         self.open_popup(crate::app::Popup::Naming(Naming::playlist()));
     }
 
-    /// Enter in the naming popup for a new playlist.
-    pub fn create_playlist(&mut self, name: &str) {
+    /// Enter in the naming popup for a new playlist. False if it couldn't be sent: the popup stays, with the name.
+    pub fn create_playlist(&mut self, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty() {
-            return self.say("A playlist needs a name");
+            self.say("A playlist needs a name");
+            return true;
+        }
+        if !self.send_ok(Command::CreatePlaylist { name: name.into(), uris: self.playlists.with.clone() }) {
+            return false;
         }
         let uris = std::mem::take(&mut self.playlists.with);
         // made for a song: it stays where you are and says when the song's in it; else it opens
@@ -130,8 +134,8 @@ impl App {
         } else {
             self.playlists.asked.push(name.to_string());
         }
-        self.send(Command::CreatePlaylist { name: name.into(), uris });
         self.say(format!("Creating {name}…"));
+        true
     }
 
     /// `Event::PlaylistCreated`: the one we asked for opens (another Client's just shows in the library).
@@ -167,6 +171,9 @@ impl App {
             self.playlists.confirm = Some((uri.to_string(), Instant::now()));
             return self.say(format!("Delete “{name}”? Choose Delete again within 10 s"));
         }
+        if !self.send_ok(Command::DeletePlaylist { uri: uri.into() }) {
+            return;
+        }
         self.change_library(|lib| {
             if let Some(lib) = lib {
                 lib.items.retain(|i| i.uri != uri);
@@ -175,7 +182,6 @@ impl App {
         if self.shows_list(uri) {
             self.navigate(PageName::Home);
         }
-        self.send(Command::DeletePlaylist { uri: uri.into() });
         self.say(format!("Deleted {name}"));
     }
 
@@ -282,16 +288,18 @@ impl App {
         if !d.known {
             return self.say("Still fetching the description…");
         }
-        self.close_if_open(crate::app::Modal::Details);
-        let Some(old) = self.own_playlist(&d.uri).map(|i| i.name.clone()) else { return };
-        let old = (old, self.description_of(&d.uri));
-        if old == (name.clone(), description.clone()) {
+        let old = self.own_playlist(&d.uri).map(|i| (i.name.clone(), self.description_of(&d.uri)));
+        let Some(old) = old.filter(|o| *o != (name.clone(), description.clone())) else {
+            return self.close_if_open(crate::app::Modal::Details);
+        };
+        // (not sent: the popup stays, with what was typed)
+        if !self.send_ok(Command::EditPlaylist { uri: d.uri.clone(), name: name.clone(), description: description.clone() }) {
             return;
         }
+        self.close_if_open(crate::app::Modal::Details);
         // the first one shown is what Spotify still has, if edits pile up
         self.playlists.was.entry(d.uri.clone()).or_insert(old);
         self.show_details(&d.uri, &name, &description);
-        self.send(Command::EditPlaylist { uri: d.uri, name: name.clone(), description });
         self.say(format!("Saved {name}"));
     }
 
@@ -410,17 +418,20 @@ impl App {
         let Some((uri, name)) = self.adding_rows().get(i).cloned() else { return };
         let Some(a) = self.take_adding() else { return };
         let Some(uri) = uri else {
-            self.playlists.with = a.uris;
+            self.playlists.with = a.uris.clone();
             if a.filter.trim().is_empty() {
                 self.open_popup(crate::app::Popup::Naming(Naming::playlist()));
-            } else {
-                self.create_playlist(&a.filter);
+            } else if !self.create_playlist(&a.filter) {
+                self.open_popup(crate::app::Popup::Adding(a));
             }
             return;
         };
         let anyway = self.playlists.dup.take().is_some_and(|(u, uris, t)| u == uri && uris == a.uris && t.elapsed() < CONFIRM);
+        // (not sent: the picker stays)
+        if !self.send_ok(Command::AddToPlaylist { playlist: uri, name: name.clone(), uris: a.uris.clone(), anyway }) {
+            return self.open_popup(crate::app::Popup::Adding(a));
+        }
         self.playlists.asked.push(name.clone());
-        self.send(Command::AddToPlaylist { playlist: uri, name: name.clone(), uris: a.uris, anyway });
         self.say(format!("Adding to {name}…"));
     }
 
@@ -463,10 +474,12 @@ impl App {
         let Some(uid) = row.uid.clone() else {
             return self.say("Spotify didn't say which row this is; open the playlist again");
         };
+        if !self.send_ok(Command::RemoveFromPlaylist { playlist: playlist.clone(), uids: vec![uid.clone()] }) {
+            return;
+        }
         let Some(taken) = self.open.edit(&playlist).and_then(|mut l| l.take_uid(&uid)) else { return };
         // (the selection settles on the row that took its place)
-        self.playlists.removing.insert((playlist.clone(), uid.clone()), taken);
-        self.send(Command::RemoveFromPlaylist { playlist, uids: vec![uid] });
+        self.playlists.removing.insert((playlist, uid), taken);
         self.say(format!("Removed {}", row.name));
     }
 
@@ -587,13 +600,18 @@ impl App {
         let Some((uid, before, after)) = moved else {
             return self.say("Spotify didn't say which row this is; open the playlist again");
         };
-        self.playlists.moving.entry((playlist.clone(), uid.clone())).or_insert((from, 0)).1 += 1;
+        if !self.send_ok(Command::MoveInPlaylist { playlist: playlist.clone(), uids: vec![uid.clone()], before, after }) {
+            if let Some(mut list) = self.open.edit(&playlist) {
+                list.move_row(to, from);
+            }
+            return;
+        }
+        self.playlists.moving.entry((playlist, uid)).or_insert((from, 0)).1 += 1;
         // the moved row is selected where it lands, and the list doesn't scroll under it
         if let Some(v) = self.list_view_mut() {
             (v.sel, v.top) = (to, top);
             v.reveal();
         }
-        self.send(Command::MoveInPlaylist { playlist, uids: vec![uid], before, after });
     }
 
     /// `Event::MovedInPlaylist`: settled; or moved back (ours); another Client's move: fetch the new order.
@@ -982,6 +1000,91 @@ mod tests {
         app.close_if_open(crate::app::Modal::Menu);
         app.key(ratatui::crossterm::event::KeyEvent::from(KeyCode::Delete));
         assert!(!sent(&mut rx).iter().any(|c| matches!(c, Command::RemoveFromPlaylist { .. })));
+    }
+
+    /// Without a Daemon nothing is sent, so nothing says it's done and nothing on screen changes: the song stays in the
+    /// list, the heart as it was, and what was typed in a popup stays typed.
+    #[test]
+    fn nothing_changes_or_claims_success_while_disconnected() {
+        use ratatui::crossterm::event::KeyCode;
+        use singularity_proto::{Device, Event, Item, QueueEntry, TrackPage, TrackRow};
+        const MINE: &str = "spotify:playlist:mine";
+        type Do = fn(&mut App);
+        let cases: [(&str, Do); 15] = [
+            ("like", |a| a.toggle_current()),
+            ("remove", |a| a.remove_row(1)),
+            ("move", |a| a.nudge_row(1, 1)),
+            ("delete", |a| (0..2).for_each(|_| a.delete_playlist(MINE))),
+            ("create", |a| {
+                a.run(Action::NewPlaylist);
+                a.paste("Trip");
+                key(a, KeyCode::Enter);
+                assert_eq!(a.naming().unwrap().text, "Trip");
+                key(a, KeyCode::Esc);
+            }),
+            ("add to a new one", |a| {
+                a.ask_add(vec!["spotify:track:x".into()], "X");
+                typed(a, "Trip");
+                key(a, KeyCode::Enter);
+                assert_eq!(a.adding().unwrap().filter, "Trip");
+                key(a, KeyCode::Esc);
+            }),
+            ("add", |a| {
+                a.ask_add(vec!["spotify:track:x".into()], "X");
+                a.add_pick(1);
+                assert!(a.adding().is_some());
+                key(a, KeyCode::Esc);
+            }),
+            ("details", |a| {
+                a.edit_details(MINE);
+                typed(a, "!");
+                key(a, KeyCode::Enter);
+                assert_eq!(a.details().unwrap().name, "Mine!");
+                key(a, KeyCode::Esc);
+            }),
+            ("remove cover", |a| a.remove_cover(MINE)),
+            ("clear queue", |a| a.run(Action::ClearQueue)),
+            ("move in queue", |a| a.drop_queued(crate::queue::QueueDrag { to: 1, ..crate::queue::QueueDrag::start(a, 0).unwrap() })),
+            ("queue a song", |a| menu_pick(a, MenuAct::Queue)),
+            ("play a song next", |a| menu_pick(a, MenuAct::PlayNext)),
+            ("move to a device", |a| {
+                a.run(Action::Devices);
+                key(a, KeyCode::Down);
+                key(a, KeyCode::Enter);
+            }),
+            ("start a jam", |a| {
+                a.run(Action::Jam);
+                key(a, KeyCode::Enter);
+            }),
+        ];
+        fn menu_pick(a: &mut App, act: MenuAct) {
+            a.open_row_menu(0, None);
+            let i = a.menu().unwrap().items.iter().position(|(_, x)| *x == act).unwrap();
+            a.menu_run(i);
+        }
+        let shows = |a: &App| {
+            let rows: Vec<_> = a.open.list(MINE).unwrap().rows().iter().map(|r| r.uid.clone()).collect();
+            let queue: Vec<_> = a.playback.queue.iter().map(|q| q.uid.clone()).collect();
+            format!("{rows:?} {queue:?} {:?} {:?} {:?} {:?}", a.library, a.is_saved("spotify:track:now"), a.current_page(), a.list_view().map(|v| (v.sel, v.title.clone())))
+        };
+        for (what, act) in cases {
+            let (mut app, mut rx) = app();
+            app.open(MINE, "Mine", "", "playlist");
+            let row = |i: usize| TrackRow { uri: format!("spotify:track:{i}"), name: format!("Song {i}"), uid: Some(format!("u{i}")), playable: true, ..Default::default() };
+            app.track_page(TrackPage { uri: MINE.into(), offset: 0, total: 3, tracks: (0..3).map(row).collect(), header: Some(Default::default()) });
+            app.playback.item = Some(Item { uri: "spotify:track:now".into(), name: "Now".into(), ..Default::default() });
+            app.playback.queue = ["a", "b"].map(|u| QueueEntry { item: Item { uri: format!("spotify:track:{u}"), name: u.into(), ..Default::default() }, source: "queue".into(), uid: u.into() }).into();
+            let device = |name: &str, active| Device { id: name.into(), name: name.into(), kind: "speaker".into(), active, volume: Some(50), is_engine: active };
+            app.hear(Event::Devices { devices: vec![device("Desk", true), device("Kitchen", false)] });
+            app.receive(crate::conn::ConnEvent::Disconnected);
+            sent(&mut rx);
+            app.toast = None;
+            let before = shows(&app);
+            act(&mut app);
+            assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Not connected to singularityd"), "{what}");
+            assert_eq!(shows(&app), before, "{what}");
+            assert!(sent(&mut rx).is_empty(), "{what}");
+        }
     }
 
     /// A row removed while the playlist's pages still arrive: the later pages are placed by offsets that no longer fit,

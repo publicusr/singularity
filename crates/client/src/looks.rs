@@ -343,7 +343,11 @@ impl App {
                             self.open_popup(crate::app::Popup::Naming(n));
                         }
                     },
-                    crate::app::NameFor::NewPlaylist => self.create_playlist(&n.text),
+                    crate::app::NameFor::NewPlaylist => {
+                        if !self.create_playlist(&n.text) {
+                            self.open_popup(crate::app::Popup::Naming(n));
+                        }
+                    }
                     // a New design… (#42): never over a Design of the user's, nor where a built-in Design's unnamed
                     // "(edited)" copy goes (that would later be written over it); a name that can't be saved (one that
                     // makes no file name) keeps the prompt, saying why
