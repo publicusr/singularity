@@ -41,6 +41,7 @@ mod scrub;
 mod saved;
 mod search;
 mod settings;
+mod sight;
 mod shown;
 mod setup;
 mod songlyrics;
@@ -119,6 +120,8 @@ async fn main() -> anyhow::Result<()> {
     // keeps the terminal (its reason is said at the end, `bigtext::failed`)
     std::panic::set_hook(bigtext::sparing_the_look(std::panic::take_hook()));
     execute!(stdout(), EnableMouseCapture, EnableFocusChange, EnableBracketedPaste)?;
+    // the title tells our window from the terminal's others (sight.rs)
+    stdout().write_all(sight::TITLE_ON.as_bytes())?;
     // the terminal's own pointer, whatever an earlier run (or another app) left
     stdout().write_all(arrange::pointer_shape_seq("").as_bytes())?;
     // frames: 30 a second, `visuals.unfocused_fps` unfocused, `visuals.motion_fps` while something moves, 10 once the
@@ -131,6 +134,10 @@ async fn main() -> anyhow::Result<()> {
     // of reports (Ghostty), told apart from separate notches by their timing; a dragged Pane's dwell needs it too
     let (input_tx, input) = mpsc::channel();
     let daemon_tx = input_tx.clone();
+    let sight_tx = input_tx.clone();
+    let sight = sight::Sight::watch(move || {
+        let _ = sight_tx.send(Wake::Sight);
+    });
     std::thread::spawn(move || {
         loop {
             let ev = event::read();
@@ -159,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
             // until the frame is due, input is handled as it comes
             let (due, fps) = loop {
                 let now = Instant::now();
+                app.out_of_sight = sight.hidden();
                 let fps = still.fps(app.frame_rate(focused), now, app.playback.status == singularity_proto::PlayStatus::Playing);
                 let due = pacer.due(fps);
                 let Some(wait) = due.checked_duration_since(now).filter(|w| !w.is_zero()) else { break (due, fps) };
@@ -167,6 +175,13 @@ async fn main() -> anyhow::Result<()> {
                 let group = wheel.deadline().map(|d| d.saturating_duration_since(now));
                 let (at, ev) = match input.recv_timeout(group.map_or(wait, |g| g.min(wait))) {
                     Ok(Wake::Term(at, ev)) => (at, ev),
+                    Ok(Wake::Sight) => {
+                        // the window can be seen again: a frame at once
+                        app.out_of_sight = sight.hidden();
+                        pacer.input(app.motion_fps());
+                        still.wake();
+                        continue;
+                    }
                     Ok(Wake::Daemon) => {
                         // drawn within a full-rate period; if it changes the screen, the full rate stays
                         pacer.input(app.frame_rate(focused));
@@ -189,6 +204,7 @@ async fn main() -> anyhow::Result<()> {
                 still.wake();
                 for (at, ev) in moves.push(at, ev).into_iter().flatten() {
                     handle(&mut app, ev, at, &mut focused, &mut units, &mut wheel)?;
+                    sight.focus(focused);
                 }
             };
             if let Some((at, ev)) = moves.flush() {
@@ -261,6 +277,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = units.disable(&mut stdout());
     // always: a shape we can't know about (a crashed run, another app) mustn't outlive us either
     let _ = stdout().write_all(arrange::pointer_shape_seq("").as_bytes());
+    let _ = stdout().write_all(sight::TITLE_OFF.as_bytes());
     let _ = execute!(stdout(), DisableMouseCapture, DisableFocusChange, DisableBracketedPaste);
     ratatui::restore();
     // (said once the screen is the shell's again: the Client has no log of its own)
@@ -324,6 +341,8 @@ enum Wake {
     Term(Instant, std::io::Result<TermEvent>),
     /// a message from the Daemon is waiting
     Daemon,
+    /// the terminal's window can be seen again
+    Sight,
 }
 
 /// The Daemon's messages, passed on to the frame loop, each but a Spectrum frame also waking it (#187: music started
