@@ -473,7 +473,9 @@ pub fn load<T: Default + Serialize + for<'de> Deserialize<'de>>(path: &Path, nam
     }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(_) => default.to_string(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default.to_string(),
+        // there, but it can't be read (not UTF-8, no permission): said, and left as it is
+        Err(e) => return Read { value: T::default(), problems: vec![format!("{name}: {e} (using the defaults)")], migrated: None },
     };
     let r = parse::<T>(name, &text, migrations, target);
     if let Some(m) = &r.migrated {
@@ -593,7 +595,11 @@ pub fn set(path: &Path, default: &str, dotted: &str, v: Value) -> std::io::Resul
 fn set_watched(path: &Path, default: &str, dotted: &str, v: Value, mut after_read: impl FnMut(&Path)) -> std::io::Result<()> {
     for _ in 0..3 {
         let before = stamp(path);
-        let text = std::fs::read_to_string(path).unwrap_or_else(|_| default.to_string());
+        // (only a missing file starts from the defaults: one that can't be read is never written over)
+        let text = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => default.to_string(),
+            read => read?,
+        };
         let mut doc = text.parse::<DocumentMut>().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
         set_value(&mut doc, dotted, v.clone());
         after_read(path);
@@ -1072,6 +1078,28 @@ minutes = 3
         // a table that isn't there yet is added at the end
         set(&p, DEFAULT_CONFIG, "later.answer", Value::from(42)).unwrap();
         assert!(std::fs::read_to_string(&p).unwrap().ends_with("[later]\nanswer = 42\n"));
+    }
+
+    /// One byte that isn't UTF-8 (a Latin-1 "é" in a comment): the file is reported and stays as it is, whatever is
+    /// changed in the app.
+    #[test]
+    fn a_file_that_cant_be_read_is_reported_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mine = b"# caf\xe9\n".to_vec();
+        mine.extend_from_slice(b"schema = 1\n[idle]\nminutes = 42.0\n");
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, &mine).unwrap();
+        let r = load_config(&p);
+        assert_eq!(r.value, Config::default());
+        assert!(r.problems.len() == 1 && r.problems[0].starts_with("config.toml: ") && r.problems[0].ends_with("(using the defaults)"), "{:?}", r.problems);
+        assert!(set(&p, DEFAULT_CONFIG, "notifications.track_change", Value::from(true)).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), mine);
+        // keys.toml is read the same way
+        let k = dir.path().join("keys.toml");
+        std::fs::write(&k, &mine).unwrap();
+        let r = load_keys(&k);
+        assert!(r.problems.len() == 1 && r.problems[0].starts_with("keys.toml: "), "{:?}", r.problems);
+        assert_eq!(std::fs::read(&k).unwrap(), mine);
     }
 
     #[test]
