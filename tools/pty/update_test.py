@@ -119,15 +119,15 @@ try:
     t.pump(6.0)
     staged = os.path.exists(f"{inst}.new/build.json")
     t.shot(f"{out}/1-staged-still-v1.png")
-    print("staged:", staged, "| running builds:", started(), "| still playing:", "❚❚" in t.text())
+    print("staged:", staged, "| running builds:", started(), "| still playing:", "‖" in t.text())
     # no update restart in the first minute from the Soloist Engine's start (#205): still v1 then (6 s margin: the
     # Engine starts after the Daemon process, and hidden runs are slow)
     t.pump(max(0.0, daemon_up + 66 - time.time()))
-    print("after the start-up window:", started(), "| still playing:", "❚❚" in t.text())
+    print("after the start-up window:", started(), "| still playing:", "‖" in t.text())
     # the next track: the moment to switch
     t.send(b"n", 4.0)
     t.shot(f"{out}/2-next-track-v2.png")
-    print("after next:", started(), "| v2 starts muted:", any(" v2 " in l and "volume=0" in l for l in open(events)), "| installed:", json.load(open(f"{inst}/build.json"))["version"], "| playing:", "❚❚" in t.text())
+    print("after next:", started(), "| v2 starts muted:", any(" v2 " in l and "volume=0" in l for l in open(events)), "| installed:", json.load(open(f"{inst}/build.json"))["version"], "| playing:", "‖" in t.text())
     t.send(b"\x0b", 0.3); t.send(b"health", 0.3); t.send(b"\r", 2.0)
     t.shot(f"{out}/3-health.png")
     print("health:", [l.strip() for l in t.text().splitlines() if "Engine" in l][:1])

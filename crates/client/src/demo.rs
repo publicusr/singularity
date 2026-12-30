@@ -30,7 +30,7 @@ pub const FRIEND: &str = "a friend";
 pub const FRIENDS_DEVICE: &str = "A friend's device";
 /// What a demo Client says when its Daemon didn't confirm demo mode (an older one): no stats, no export or delete.
 pub const TOO_OLD: &str = "This background player is too old for demo mode; restart it";
-/// A context that isn't in the Demo set ("Playing from a playlist").
+/// A context that isn't in the Demo set ("from a playlist").
 pub const SOME_PLAYLIST: &str = "a playlist";
 /// Home's Shelves in demo mode (Q157), in this order.
 pub const PLAYLISTS: &str = "Playlists";

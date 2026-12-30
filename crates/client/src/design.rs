@@ -12,7 +12,7 @@ pub struct Design {
     pub themes: &'static [&'static str],
     /// the black hole's Disk look it starts with
     pub look: usize,
-    /// the player bar's prompt (`singularity:~$`); None: a plain "Playing from …" line
+    /// the player bar's prompt (`singularity:~$`); None: a plain "from …" line
     pub prompt: Option<&'static str>,
     /// Pane titles that differ from the usual ones
     pub titles: &'static [(Widget, &'static str)],

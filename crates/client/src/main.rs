@@ -55,6 +55,7 @@ mod theme;
 mod tile;
 mod tiling;
 mod tracks;
+mod transport;
 mod ui;
 mod visual;
 mod wheel;

@@ -4,7 +4,7 @@ use crate::app::{Action, App, Hit, Link, Menu, Modal, Page};
 use crate::house;
 use crate::layout::Widget;
 use crate::screen_plan::{Drag, PanePlan, Rows, ScreenPlan};
-use crate::scrub::{self, Bar};
+use crate::scrub::Bar;
 use crate::theme::{Rgb, Theme};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -12,7 +12,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Borders, Clear};
-use singularity_proto::{CatalogueStatus, EngineStatus, PlayStatus};
+use singularity_proto::{CatalogueStatus, EngineStatus, RepeatMode};
+use unicode_width::UnicodeWidthStr;
 
 /// A Pane's title as the Design on screen words it (not the main Pane's, which follows the page).
 pub fn pane_name(design: usize, w: Widget) -> String {
@@ -529,157 +530,143 @@ fn home_page(buf: &mut Buffer, inner: Rect, app: &mut App, th: &Theme) {
     }
 }
 
-fn player_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
-    // what the bar shows, without the queue it doesn't (the whole state, queue and all, was cloned every frame: Q1)
-    let p = &app.playback;
-    let pb = singularity_proto::PlaybackState { status: p.status, item: p.item.clone(), context_name: p.context_name.clone(), shuffle: p.shuffle, repeat: p.repeat, ..Default::default() };
-    let buf = f.buffer_mut();
-    let now = pb.item.as_ref().map(|i| format!("{} — {}", i.name, i.artists.join(", "))).unwrap_or_else(|| "nothing playing".into());
-    match app.shown.built_in().prompt {
-        Some(host) => {
-            let p = format!("{host}:~$ ");
-            let pw = p.chars().count() as u16;
-            text(buf, r.x + 1, r.y, r.width, &p, th.title());
-            text(buf, r.x + 1 + pw, r.y, r.width.saturating_sub(pw + 1), &format!("now-playing --follow  # {now}"), th.s(th.fg));
-        }
-        // the designs without a shell say it plainly
-        None => {
-            let from = pb.context_name.as_deref().map(|c| format!("Playing from {c}")).unwrap_or_default();
-            text(buf, r.x + 1, r.y, r.width.saturating_sub(2), &from, th.s(th.dim));
-        }
-    }
-    // which device plays: a click opens the picker
-    let device = match app.remote_device() {
-        Some(d) => format!(" ⧉ playing on {} ", d.name),
-        None if app.jam.is_some() => format!(" ◎ Jam · {} ", app.jam.as_ref().map(crate::jam::guests).unwrap_or(0)),
-        None if app.devices.len() > 1 => " ⧉ devices ".to_string(),
-        None => String::new(),
-    };
-    if !device.is_empty() {
-        let dw = device.chars().count() as u16;
-        let dx = r.right().saturating_sub(dw + 1);
-        let st = if app.remote_device().is_some() || app.jam.is_some() { th.chip(th.accent2) } else { th.s(th.dim) };
-        text(buf, dx, r.y, dw, &device, st);
-        app.hit(Rect::new(dx, r.y, dw, 1), Hit::Action(Action::Devices));
-    }
-    let buf = f.buffer_mut();
+/// From this many columns the player bar has the cover and the volume too.
+const WIDE_BAR: u16 = 100;
 
-    let y = r.y + 1;
-    let (title, artists) = pb.item.as_ref().map(|i| (i.name.clone(), i.artists.join(", "))).unwrap_or_default();
-    let tw = (r.width / 4).max(16);
-    // ♥ after the title: liked or not, a click toggles it
-    let heart = pb.item.as_ref().filter(|i| crate::saved::savable(&i.uri)).map(|i| (i.uri.clone(), app.is_saved(&i.uri) == Some(true)));
-    let title_w = (title.chars().count() as u16).min(tw.saturating_sub(if heart.is_some() { 3 } else { 0 }));
-    text(buf, r.x + 1, y, title_w, &title, th.s(th.fg).add_modifier(Modifier::BOLD));
-    if let Some((uri, liked)) = heart {
-        let hx = r.x + 1 + title_w + 1;
-        text(buf, hx, y, 1, if liked { "♥" } else { "♡" }, th.s(if liked { th.accent } else { th.dim }));
-        app.hit(Rect::new(hx, y, 1, 1), Hit::Save(singularity_proto::Link { name: title.clone(), uri }));
-    }
+/// The player bar (D99): where the song plays from and on what; its title and the controls; its artists, the progress
+/// line and the volume. Every part's place follows from the width alone.
+fn player_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
     let buf = f.buffer_mut();
-    text(buf, r.x + 1, y + 1, tw, &artists, th.s(th.dim));
-    // the title opens its album, each artist their page
-    if let Some(i) = &pb.item {
+    let bold = |c| th.s(c).add_modifier(Modifier::BOLD);
+    let item = app.playback.item.clone();
+    let wide = r.width >= WIDE_BAR;
+    let (y1, y2) = (r.y + 1, r.y + 2);
+
+    // which device plays, and how well; a click opens the picker
+    let elsewhere = match (app.remote_device(), &app.jam) {
+        (Some(d), _) => Some(format!(" ⧉ playing on {} ", d.name)),
+        (None, Some(jam)) => Some(format!(" ◎ Jam · {} ", crate::jam::guests(jam))),
+        (None, None) => None,
+    };
+    let lossless = item.is_some() && app.stream.as_ref().is_some_and(|s| s.lossless());
+    let (on, st) = match elsewhere {
+        Some(s) => (s, th.chip(th.accent2)),
+        None => (if lossless { "this computer · lossless" } else { "this computer" }.to_string(), th.s(th.dim)),
+    };
+    let on_w = (on.width() as u16).min(r.width / 2);
+    let on_x = r.right().saturating_sub(on_w + 1);
+    text(buf, on_x, r.y, on_w, &house::clip(&on, on_w), st);
+    app.hit(Rect::new(on_x, r.y, on_w, 1), Hit::Action(Action::Devices));
+    let mut x = r.x + 1;
+    let prompt = app.shown.built_in().prompt.map(|host| format!("{host}:~$ "));
+    if let Some(p) = &prompt {
+        text(buf, x, r.y, on_x.saturating_sub(x), p, bold(th.accent));
+        x += p.width() as u16;
+    }
+    let from = app.playback.context_name.clone().or_else(|| item.as_ref()?.album.clone()).filter(|s| !s.is_empty());
+    if let Some(from) = from {
+        let s = if prompt.is_some() { format!("play \"{from}\"") } else { format!("from {from}") };
+        let w = on_x.saturating_sub(x + 2);
+        text(buf, x, r.y, w, &house::clip(&s, w), th.s(th.dim));
+    }
+
+    // the song: its title opens its album, each artist their page, ♥ likes it or not
+    let left = r.width / 4;
+    let (x, w) = if wide { (r.x + 6, left - 6) } else { (r.x + 1, left - 1) };
+    if wide {
+        let url = item.as_ref().and_then(|i| i.cover_url.clone()).unwrap_or_default();
+        crate::home::cover(buf, Rect::new(r.x + 1, y1, 4, 2), &url, "♪", app, th);
+    }
+    if let Some(i) = &item {
+        let title = house::clip(&i.name, w - 2);
+        let tw = title.width() as u16;
+        text(buf, x, y1, tw, &title, bold(th.fg));
         if let Some(au) = &i.album_uri {
-            let w = (i.name.chars().count() as u16).min(tw);
-            app.hit(Rect::new(r.x + 1, y, w, 1), Hit::Link(singularity_proto::Link { name: i.album.clone().unwrap_or_default(), uri: au.clone() }));
+            app.hit(Rect::new(x, y1, tw, 1), Hit::Link(singularity_proto::Link { name: i.album.clone().unwrap_or_default(), uri: au.clone() }));
         }
-        let mut ax = r.x + 1;
-        for (k, (name, uri)) in i.artists.iter().zip(&i.artist_uris).enumerate() {
-            if k > 0 {
-                ax += 2;
-            }
-            let w = (name.chars().count() as u16).min((r.x + 1 + tw).saturating_sub(ax));
-            if w == 0 {
+        if crate::saved::savable(&i.uri) {
+            let liked = app.is_saved(&i.uri) == Some(true);
+            text(buf, x + tw + 1, y1, 1, if liked { "♥" } else { "♡" }, th.s(if liked { th.accent } else { th.dim }));
+            app.hit(Rect::new(x + tw + 1, y1, 1, 1), Hit::Save(singularity_proto::Link { name: i.name.clone(), uri: i.uri.clone() }));
+        }
+        text(buf, x, y2, w, &house::clip(&i.artists.join(", "), w), th.s(th.dim));
+        let mut ax = x;
+        for (name, uri) in i.artists.iter().zip(&i.artist_uris) {
+            let aw = (name.width() as u16).min((x + w).saturating_sub(ax));
+            if aw == 0 {
                 break;
             }
-            app.hit(Rect::new(ax, y + 1, w, 1), Hit::Link(singularity_proto::Link { name: name.clone(), uri: uri.clone() }));
-            ax += w;
+            app.hit(Rect::new(ax, y2, aw, 1), Hit::Link(singularity_proto::Link { name: name.clone(), uri: uri.clone() }));
+            ax += aw + 2;
         }
+    } else {
+        text(buf, x, y1, w, &house::clip("nothing playing", w), th.s(th.dim));
     }
-    let buf = f.buffer_mut();
 
-    let mid_w = (r.width / 2).max(30).min(r.width.saturating_sub(4));
-    let mx = r.x + (r.width - mid_w) / 2;
-    let playing = pb.status == PlayStatus::Playing;
-    let repeat = match pb.repeat {
-        singularity_proto::RepeatMode::Off => " ↻",
-        singularity_proto::RepeatMode::Context => " ↻",
-        singularity_proto::RepeatMode::Track => "↻1",
-    };
-    let buttons = [
-        (" ⇄", Action::Shuffle, pb.shuffle),
-        ("|◀", Action::Previous, false),
-        (if playing { "❚❚" } else { " ▶" }, Action::TogglePlay, false),
-        ("▶|", Action::Next, false),
-        (repeat, Action::Repeat, pb.repeat != singularity_proto::RepeatMode::Off),
-    ];
-    let bx = mx + mid_w.saturating_sub(buttons.len() as u16 * 5) / 2;
-    for (i, (label, act, on)) in buttons.iter().enumerate() {
-        let x = bx + i as u16 * 5;
-        let st = if *act == Action::TogglePlay {
-            th.chip(th.accent)
-        } else if *on {
-            th.s(th.accent).add_modifier(Modifier::BOLD)
-        } else {
-            th.s(if matches!(act, Action::Shuffle | Action::Repeat) { th.dim } else { th.fg })
-        };
-        text(buf, x, y, 4, &format!(" {label} "), st);
-        app.hit(Rect::new(x, y, 4, 1), Hit::Action(*act));
-    }
-    // progress line
-    let now_ms = singularity_proto::now_ms();
-    let pos = app.display_position(now_ms);
-    let dur = pb.item.as_ref().map(|i| i.duration_ms).unwrap_or(0);
+    // the progress line between its times, in the middle of the screen where there's a volume at the right
+    let dur = item.as_ref().map_or(0, |i| i.duration_ms);
+    let pos = app.display_position(singularity_proto::now_ms());
     let scrubbing = crate::gesture::Held::scrub(&app.gesture).map(|s| s.bar);
-    let bar = Rect::new(mx + 6, y + 1, mid_w.saturating_sub(12), 1);
     let seeking = scrubbing == Some(Bar::Seek);
-    let buf = f.buffer_mut();
-    text(buf, mx, y + 1, 6, &house::time(pos), th.s(if seeking { th.accent } else { th.dim }));
-    text(buf, bar.right() + 1, y + 1, 6, &house::time(dur), th.s(th.dim));
-    let (full, tip) = scrub::fill(pos, dur, bar.width);
-    for x in 0..bar.width {
-        let (ch, col) = if x < full { ("━", th.accent) } else if x == full && tip { ("╸", th.accent) } else { ("─", th.border) };
-        text(buf, bar.x + x, bar.y, 1, ch, th.s(col));
-    }
-    if seeking {
-        // the target time floats above the knob while dragging
+    let from = r.x + left + 2;
+    let to = if wide { r.right() - left - 2 } else { r.right() - 1 };
+    // columns a time takes, with the gap to the line
+    let time_w = if dur >= 3_600_000 { 9 } else { 7 };
+    let bar = Rect::new(from + time_w, y2, (to - from).saturating_sub(2 * time_w), 1);
+    let head = crate::transport::progress(buf, bar, pos, app, th);
+    house::right(buf, bar.x - 1, y2, &house::time(pos), th.s(if seeking { th.accent } else { th.dim }));
+    house::right(buf, to, y2, &house::time(dur), th.s(th.dim));
+    // while dragging, the target time floats above the playhead
+    let tip = seeking.then(|| {
         let label = format!(" {} ", house::time(pos));
-        let w = label.chars().count() as u16;
-        let kx = (bar.x + full.min(bar.width.saturating_sub(1))).saturating_sub(w / 2).clamp(bar.x, bar.right().saturating_sub(w));
-        text(buf, kx, y, w, &label, th.chip(th.accent));
+        let w = label.width() as u16;
+        (Rect::new(head.saturating_sub(w / 2).clamp(bar.x, bar.right().saturating_sub(w).max(bar.x)), y1, w, 1), label)
+    });
+
+    // the controls, over the middle of the line
+    let mid = bar.x + bar.width / 2;
+    let switch = |on: bool| if on { bold(th.accent) } else { th.s(th.dim) };
+    let repeat = app.playback.repeat;
+    let controls = [
+        (mid - 13, "⇄", Action::Shuffle, switch(app.playback.shuffle)),
+        (mid - 7, crate::transport::PREVIOUS, Action::Previous, th.s(th.fg)),
+        (mid + 6, crate::transport::NEXT, Action::Next, th.s(th.fg)),
+        (mid + 13, if repeat == RepeatMode::Track { "↻1" } else { "↻" }, Action::Repeat, switch(repeat != RepeatMode::Off)),
+    ];
+    for (x, label, act, st) in controls {
+        text(buf, x, y1, 2, label, st);
+        app.hit(Rect::new(x - 1, y1, 4, 1), Hit::Action(act));
     }
-    app.hit(bar, Hit::Bar(Bar::Seek, bar));
-    // volume
-    let vw = 12u16;
-    let vx = r.right().saturating_sub(vw + 2);
-    if vx > bar.right() + 8 {
+    let button = Rect::new(mid - 2, y1, 5, 1);
+    crate::transport::button(buf, button, !tip.as_ref().is_some_and(|(t, _)| t.intersects(button)), app, th);
+    if let Some((t, label)) = tip {
+        text(buf, t.x, t.y, t.width, &label, th.chip(th.accent));
+    }
+
+    if wide {
         let vol = app.display_volume();
-        let vbar = Rect::new(vx, y + 1, vw, 1);
-        let buf = f.buffer_mut();
-        if scrubbing == Some(Bar::Volume) {
-            text(buf, vx.saturating_sub(5), y + 1, 4, &format!("{vol:>3}%"), th.s(th.accent));
-        } else {
-            text(buf, vx.saturating_sub(4), y + 1, 3, "vol", th.s(th.dim));
-        }
-        let lit = (vol as f32 / 100.0 * vw as f32).round() as u16;
-        for x in 0..vw {
-            text(buf, vx + x, y + 1, 1, if x < lit { "▬" } else { "─" }, th.s(if x < lit { th.fg } else { th.border }));
+        let x = r.right() - 19;
+        text(buf, x, y2, 3, "vol", th.s(th.dim));
+        house::right(buf, x + 7, y2, &vol.to_string(), th.s(if scrubbing == Some(Bar::Volume) { th.accent } else { th.fg }));
+        let vbar = Rect::new(x + 8, y2, 10, 1);
+        let lit = (vol as f32 / 100.0 * vbar.width as f32).round() as u16;
+        for i in 0..vbar.width {
+            text(buf, vbar.x + i, y2, 1, if i < lit { "━" } else { "─" }, th.s(if i < lit { th.fg } else { th.border }));
         }
         app.hit(vbar, Hit::Bar(Bar::Volume, vbar));
     }
 }
 
 /// Shows as many hints as fit; when space runs out, the least important go first
-/// (play/pause, palette, help and quit always stay).
+/// (play, palette, help and quit always stay).
 fn hint_bar(buf: &mut Buffer, r: Rect, th: &Theme, m: &crate::keymap::Keymap) {
     use Action as A;
-    const DROP_ORDER: [&str; 3] = ["next/prev", "focus", "seek"];
-    let space = |k: String| if k == "Space" { "␣".to_string() } else { k };
+    const DROP_ORDER: [&str; 3] = ["next, back", "focus", "seek"];
+    const GAP: u16 = 3;
     let all = [
-        (space(m.label(A::TogglePlay)), "play/pause"),
+        (m.label(A::TogglePlay), "play"),
         (m.pair(A::SeekBack, A::SeekForward), "seek"),
-        (m.pair(A::Next, A::Previous), "next/prev"),
+        (m.pair(A::Next, A::Previous), "next, back"),
         (m.label(A::FocusNext), "focus"),
         (m.label(A::Palette), "palette"),
         (m.label(A::Help), "help"),
@@ -687,24 +674,22 @@ fn hint_bar(buf: &mut Buffer, r: Rect, th: &Theme, m: &crate::keymap::Keymap) {
     ];
     // an action without a key has no hint
     let mut hints: Vec<(String, &str)> = all.into_iter().filter(|(k, _)| !k.is_empty()).collect();
-    let width = |hs: &[(String, &str)]| hs.iter().map(|(k, d)| k.chars().count() as u16 + d.chars().count() as u16 + 5).sum::<u16>() + 1;
+    let width = |(k, d): &(String, &str)| (k.width() + 1 + d.width()) as u16;
     for drop in DROP_ORDER {
-        if width(&hints) <= r.width {
+        if hints.iter().map(|h| width(h) + GAP).sum::<u16>() <= r.width + 1 {
             break;
         }
         hints.retain(|(_, d)| *d != drop);
     }
     let mut x = r.x + 1;
-    for (k, d) in hints {
-        let kw = k.chars().count() as u16 + 2;
-        let dw = d.chars().count() as u16 + 3;
-        if x + kw + dw > r.right() {
+    for h in &hints {
+        let kw = h.0.width() as u16;
+        if x + width(h) >= r.right() {
             break;
         }
-        text(buf, x, r.y, kw, &format!(" {k} "), th.chip(th.dim));
-        let d: &str = d;
-        text(buf, x + kw, r.y, dw, &format!(" {d}"), th.s(th.dim));
-        x += kw + dw;
+        text(buf, x, r.y, kw, &h.0, th.s(th.fg));
+        text(buf, x + kw + 1, r.y, width(h), h.1, th.s(th.dim));
+        x += width(h) + GAP;
     }
 }
 
@@ -835,6 +820,7 @@ fn help(f: &mut Frame, area: Rect, th: &Theme, m: &crate::keymap::Keymap, scroll
 #[cfg(test)]
 mod tests {
     use super::*;
+    use singularity_proto::PlayStatus;
     use crate::layout::Pane;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -919,7 +905,7 @@ mod tests {
                 let play = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::Action(Action::TogglePlay)).then_some(*r)).unwrap_or_else(|| panic!("{w}x{h}: no ▶"));
                 sent(&mut rx);
                 click(&mut app, play.x + 1, play.y);
-                // what the button shows: ▶ plays, ❚❚ pauses
+                // what the button shows: ► plays, ‖ pauses
                 assert!(matches!(sent(&mut rx)[..], [Command::Play { uri: None }] | [Command::Pause]), "{w}x{h}");
             }
             if h >= 2 {
@@ -934,7 +920,7 @@ mod tests {
     fn snapshot_80x24_has_shell_parts() {
         let mut app = App::new(None);
         let s = render(&mut app, 80, 24);
-        for part in ["◉ SINGULARITY", "~/library", "now-playing", "palette", "quit"] {
+        for part in ["◉ SINGULARITY", "~/library", "nothing playing", "palette", "quit"] {
             assert!(s.contains(part), "missing {part:?} in\n{s}");
         }
     }
@@ -1149,6 +1135,68 @@ mod tests {
         assert_eq!(sent(&mut rx), vec![Command::Seek { position_ms: start + 7000 }]);
         assert!(app.gesture.is_none());
         assert_eq!(app.display_position(app.playback.timestamp_ms), start + 7000, "bar stays at the target");
+    }
+
+    /// The player bar's parts at every width the full layout has: nothing touches, each control's click area holds its
+    /// symbol, and the button stands over the middle of the progress line.
+    #[test]
+    fn the_player_bar_keeps_its_parts_apart_and_its_clicks_on_what_is_drawn() {
+        for dur in [201_000, 4_000_000] {
+            let (mut app, _rx) = playing_app(dur);
+            let i = app.playback.item.as_mut().unwrap();
+            (i.name, i.artists, i.album) = ("A Title Longer Than Any Player Bar Has Room For, Even The Widest One".into(), vec!["Nova Drift".into(), "Lumen Fields".into()], Some("Quiet Album".into()));
+            i.uri = "spotify:track:1".into();
+            for w in crate::mini::MIN_W..=240 {
+                let s = render(&mut app, w, 24);
+                let rows: Vec<Vec<char>> = s.lines().map(|l| l.chars().collect()).collect();
+                let hits = app.all_hits();
+                let at = |want: Hit| hits.iter().find_map(|(r, h)| (*h == want).then_some(*r)).unwrap_or_else(|| panic!("{w}: {want:?}\n{s}"));
+                let drawn = |r: Rect| (r.x..r.right()).map(|x| rows[r.y as usize][x as usize]).collect::<String>();
+                let bar = seek_bar(&app);
+                for (act, label) in [(Action::Shuffle, "⇄"), (Action::Previous, "|◄"), (Action::Next, "►|"), (Action::Repeat, "↻")] {
+                    assert_eq!(drawn(at(Hit::Action(act))).trim(), label, "{w}\n{s}");
+                }
+                let button = at(Hit::Action(Action::TogglePlay));
+                assert_eq!((drawn(button).trim(), button.width), ("►", 5), "{w}\n{s}");
+                assert!((2 * button.x + 5).abs_diff(2 * bar.x + bar.width) <= 1, "{w}: the button over the line's middle\n{s}");
+                assert!(drawn(bar).chars().all(|c| "━╸─".contains(c)), "{w}\n{s}");
+                // a blank column each side of the line, the length after it whole
+                assert!(rows[bar.y as usize][bar.x as usize - 1] == ' ' && rows[bar.y as usize][bar.right() as usize] == ' ', "{w}\n{s}");
+                assert!(rows[bar.y as usize].iter().collect::<String>().contains(&format!(" {}", house::time(dur))), "{w}\n{s}");
+                // the title ends before the controls, the artists before the time
+                assert!(rows[button.y as usize][(w / 4) as usize] == ' ', "{w}\n{s}");
+                let volume = hits.iter().find_map(|(_, h)| match h { Hit::Bar(Bar::Volume, r) => Some(*r), _ => None });
+                assert_eq!(volume.is_some(), w >= WIDE_BAR, "{w}");
+                assert!(volume.is_none_or(|v| v.x > bar.right() + 8), "{w}\n{s}");
+            }
+        }
+    }
+
+    /// Where pictures work the button is one, sent once; under the time that floats over it while dragging it is text.
+    #[test]
+    fn the_play_button_is_a_picture_where_the_terminal_shows_them() {
+        let sent = |app: &mut App| {
+            let mut out = vec![];
+            app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        for (w, h, size) in [(120, 40, "c=5,r=1,"), (40, 5, "c=3,r=1,")] {
+            let (mut app, _rx) = playing_app(240_000);
+            app.cell_px = Some((10.0, 20.0));
+            app.kitty = Some(crate::gfx::Kitty::new(false));
+            let s = render(&mut app, w, h);
+            let bar = seek_bar(&app);
+            assert!(!s.contains('►') || s.matches('►').count() == 1, "only next's\n{s}");
+            assert!(sent(&mut app).contains(size), "{w}×{h}");
+            if h < 14 {
+                continue;
+            }
+            render(&mut app, w, h);
+            assert!(!sent(&mut app).contains(size), "it stays");
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), bar.x as f64 + bar.width as f64 / 2.0, bar.y, false);
+            let s = render(&mut app, w, h);
+            assert!(s.lines().nth(bar.y as usize - 1).unwrap().contains(":"), "the time over the button\n{s}");
+        }
     }
 
     #[test]
@@ -1659,7 +1707,8 @@ mod tests {
         render(&mut app, 200, 64);
         let first = flush(&mut app);
         assert!(first.contains("a=p,") && first.contains("z=-1073741825"), "placed under cell backgrounds");
-        assert!(!first.contains(",z=-1,"));
+        let on_top = first.split("\x1b[").filter(|s| s.contains(",z=-1,"));
+        assert!(on_top.map(|s| s.split(';').next().unwrap().parse::<u16>().unwrap()).all(|y| y > 59), "only the player bar's own: {first:.900}");
         // the cells under a cover let it show: the terminal's default background
         let card = card_rect(&app, 1, 0);
         let mut t = Terminal::new(TestBackend::new(200, 64)).unwrap();
@@ -3784,7 +3833,7 @@ mod tests {
         let dev = |id: &str, name: &str, active: bool, engine: bool| Device { id: id.into(), name: name.into(), kind: "speaker".into(), active, volume: Some(50), is_engine: engine };
         app.hear(singularity_proto::Event::Devices { devices: vec![dev("solo", "Singularity", true, true), dev("phone", "Pixel", false, false)] });
         let s = render(&mut app, 160, 48);
-        assert!(s.contains("⧉ devices"));
+        assert!(s.contains("this computer"));
         app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
         assert_eq!(sent(&mut rx), vec![Command::GetDevices]);
         let s = render(&mut app, 160, 48);

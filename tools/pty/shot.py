@@ -871,16 +871,16 @@ def demo(t, out, env):
             for _ in range(2):  # double-click plays it
                 mouse(t, 0, sx[0] + 2, sx[1], wait=0.03); mouse(t, 0, sx[0] + 2, sx[1], release=True, wait=0.05)
             look("playing-demo-song", 1.5)
-            if not any("Track 2" in l and "—" in l for l in t.screen.display):
+            if not any("Track 2" in l for l in t.screen.display[-4:-1]):
                 sys.exit("the Demo playlist's song played from here isn't shown")
             # next: the song queued in the normal session plays, under the Demo playlist; demo mode still hides it
             t.send(b"n", 0.2)
             look("queued-secret-plays", 1.0)
-            if on and not any("now-playing --follow  # nothing playing" in l for l in t.screen.display):
+            if on and not any("nothing playing" in l for l in t.screen.display[-4:-1]):
                 sys.exit("the song queued in the normal session is shown")
             t.send(b"n", 0.2)
             look("next-demo-song", 1.0)
-            if not any("Track 1" in l and "—" in l for l in t.screen.display):
+            if not any("Track 1" in l for l in t.screen.display[-4:-1]):
                 sys.exit("the Demo playlist's next song isn't shown")
         mouse(t, 2, at[0] + 2, at[1], wait=0.4)
         look("library-menu")
@@ -1326,7 +1326,7 @@ def show(t, out):
         mouse(t, 0, x + 2, y, wait=0.03); mouse(t, 0, x + 2, y, release=True, wait=0.05)
     t.pump(1.5)
     t.shot(f"{out}/2-playing.png")
-    print("now playing:", [l.strip()[:80] for l in t.screen.display if "now-playing" in l][:1])
+    print("now playing:", [l.strip()[:80] for l in t.screen.display if l.strip()][-3:-2])
     t.send(b"\x1b[F", 1.0)  # End: older episodes load
     t.send(b"\x1b[F", 0.6)
     t.shot(f"{out}/3-end.png")
@@ -1803,8 +1803,8 @@ def space_startup(t, out, env):
     t.pump(2.5)
     t.shot(f"{out}/0-after-mashing.png")
     def shown(term):
-        # (❚❚ while playing, ▶ otherwise; "▶|" is always there)
-        return "playing" if term.find("\u275a\u275a") else "not playing"
+        # (‖ while playing, ► otherwise; "►|" is always there)
+        return "playing" if term.find("‖") else "not playing"
     b = Term(env)
     b.pump(1.5)
     b.shot(f"{out}/0-second-client.png")
@@ -2819,7 +2819,7 @@ def arrange(t, out):
     t.shot(f"{out}/02-in-the-tray.png")
     print("in the Tray:", bool(on_row("⠿ stream", tray_y)), "· legend:", legend())
     # (#69, Q39: the player bar stays, over the Tray)
-    print("player bar over the Tray:", bool(on_row("▶|", tray_y - 3)))
+    print("player bar over the Tray:", bool(on_row("►|", tray_y - 3)))
     # 2. the queue's ⊞: a new empty Pane and the picker; Esc leaves it empty
     qx, qy = t.find("┌ queue")
     x, _ = on_row("⊞", qy, qx)
