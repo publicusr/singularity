@@ -92,17 +92,20 @@ pub enum OscLook {
     Trace,
     /// the last seconds, written by a moving line
     Sweep,
+    /// mountain lines, each a slice of the wave, drifting back
+    Ridge,
 }
 
 impl OscLook {
     /// Every look, in the order a click goes through them.
-    pub const ALL: &[OscLook] = &[OscLook::Trace, OscLook::Sweep];
+    pub const ALL: &[OscLook] = &[OscLook::Trace, OscLook::Sweep, OscLook::Ridge];
 
     /// As `config.toml` and the Pane's title say it.
     pub fn name(self) -> &'static str {
         match self {
             OscLook::Trace => "trace",
             OscLook::Sweep => "sweep",
+            OscLook::Ridge => "ridge",
         }
     }
 
@@ -291,8 +294,8 @@ cache_gb = 5
 delay_ms = 0
 
 [osc]
-# how the osc Widget draws the sound: "trace" (one steady line) or "sweep" (the last seconds, written by a moving
-# line); a click on its picture goes to the next
+# how the osc Widget draws the sound: "trace" (one steady line), "sweep" (the last seconds, written by a moving
+# line) or "ridge" (mountain lines); a click on its picture goes to the next
 look = "trace"
 # trace: how many ms of sound it shows (10–80)
 timebase = 40
@@ -732,7 +735,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine.kind", Kind::Choice(&["auto", "soloist", "spotify-app", "librespot"])),
     ("engine.cache_gb", Kind::Number { min: 0.0, max: 500.0, step: 1.0, whole: false }),
     ("lyrics.delay_ms", Kind::Number { min: -2_000.0, max: 2_000.0, step: 25.0, whole: true }),
-    ("osc.look", Kind::Choice(&["trace", "sweep"])),
+    ("osc.look", Kind::Choice(&["trace", "sweep", "ridge"])),
     ("osc.timebase", Kind::Number { min: 10.0, max: 80.0, step: 10.0, whole: false }),
     ("osc.average", Kind::Number { min: 0.0, max: 0.3, step: 0.05, whole: false }),
     ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),

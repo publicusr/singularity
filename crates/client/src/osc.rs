@@ -4,6 +4,7 @@
 //! A Daemon from before the samples answers nothing: then today's drawing from the bands stays (`widgets::scope`).
 
 mod dots;
+mod ridge;
 mod stream;
 mod sweep;
 mod trace;
@@ -75,6 +76,7 @@ fn new_look(look: OscLook) -> Box<dyn Look> {
     match look {
         OscLook::Trace => Box::<trace::Trace>::default(),
         OscLook::Sweep => Box::<sweep::Sweep>::default(),
+        OscLook::Ridge => Box::<ridge::Ridge>::default(),
     }
 }
 
