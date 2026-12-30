@@ -13,6 +13,7 @@
 //! | kind | the release | a release never heard (a bare move, a fresh press) | interrupted (a popup, undo, another layout) |
 //! |---|---|---|---|
 //! | seek, volume | sent at the bar's value | the same, at the last value heard (under a popup: unsent, as heard) | kept; a release in a popup ends it unsent |
+//! | seek, once the song has changed | nothing: the change let go of it | the same | the same |
 //! | queued song, list row | dropped where shown | let go: nothing moves | kept; a release in a popup ends it unmoved |
 //! | divider | the move is one undo step | the same | the same, before the interruption |
 //! | carried Widget | dropped where shown | back where it was (one picked up with Enter: a press only) | back where it was |

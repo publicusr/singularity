@@ -3011,9 +3011,10 @@ impl App {
                 p.volume = v;
             }
         }
-        // a seek still settling was meant for the song before
+        // a seek still settling, or the seek bar still held, was meant for the song before
         if p.item.as_ref().map(|i| &i.uri) != self.playback.item.as_ref().map(|i| &i.uri) {
             self.nudge.seek = None;
+            self.gesture.take_if(|g| matches!(g, Gesture::Scrub(s) if s.bar == Bar::Seek));
         }
         // the queue's highlight stays on its song, not its slot (a skip shifts every slot by one), shown or not (an
         // unfocused queue doesn't scroll to it: `queue::draw`), once the user has placed it

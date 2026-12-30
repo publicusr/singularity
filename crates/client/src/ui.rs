@@ -4359,6 +4359,42 @@ mod tests {
         assert!(matches!(seek_then("spotify:track:now")[..], [Command::Seek { .. }, Command::SetVolume { percent: 49 }]));
     }
 
+    /// The song ends while the seek bar is held: the bar lets go of it, so neither more dragging nor the release seeks
+    /// in the next one, and the bar shows the new song's own position. The volume bar stays held.
+    #[test]
+    fn a_seek_bar_held_through_a_song_change_never_seeks_the_next_song() {
+        use singularity_proto::Command;
+        for next in ["spotify:track:next", "spotify:track:now"] {
+            let (mut app, mut rx) = playing_app(240_000);
+            app.playback.item.as_mut().unwrap().uri = "spotify:track:now".into();
+            render(&mut app, 160, 40);
+            let bar = seek_bar(&app);
+            let x = bar.x as f64 + 30.5;
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, bar.y, false);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 2.0, bar.y, false);
+            let mut p = app.playback.clone();
+            p.item.as_mut().unwrap().uri = next.into();
+            (p.position_ms, p.timestamp_ms) = (0, singularity_proto::now_ms());
+            app.playback_event(p);
+            let changed = next != "spotify:track:now";
+            assert_eq!(app.display_position(app.playback.timestamp_ms) == 0, changed, "{next}");
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 3.0, bar.y, false);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3.0, bar.y, false);
+            let seeks = sent(&mut rx).into_iter().filter(|c| matches!(c, Command::Seek { .. })).count();
+            assert_eq!(seeks, usize::from(!changed), "{next}");
+        }
+        // the volume is no song's: held on, and sent
+        let (mut app, mut rx) = playing_app(240_000);
+        render(&mut app, 160, 40);
+        let vbar = app.all_hits().iter().find_map(|(_, h)| match h { Hit::Bar(Bar::Volume, r) => Some(*r), _ => None }).unwrap();
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), vbar.x as f64 + 3.5, vbar.y, false);
+        let mut p = app.playback.clone();
+        p.item.as_mut().unwrap().uri = "spotify:track:next".into();
+        app.playback_event(p);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), vbar.x as f64 + 3.5, vbar.y, false);
+        assert!(sent(&mut rx).iter().any(|c| matches!(c, Command::SetVolume { .. })));
+    }
+
     /// Play in a Card's menu highlights that Card where it is: on an artist page, not the one in its place on Home.
     #[test]
     fn play_on_an_artists_card_leaves_homes_highlight() {
