@@ -5,6 +5,7 @@
 //! artists or tracks; a click on its title switches).
 
 use crate::app::{App, Hit};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -104,22 +105,6 @@ pub fn range(from: i64, to: i64) -> String {
     }
 }
 
-/// `s` cut to `w` display columns, with an ellipsis when it doesn't fit.
-fn clip(s: &str, w: usize) -> String {
-    if s.width() <= w {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for c in s.chars() {
-        if out.width() + c.to_string().width() + 1 > w {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
-
 /// A bar of `cells` cells filled to `t` (eighths), in the ramp's colour for `t`.
 fn bar(buf: &mut Buffer, x: u16, y: u16, cells: u16, t: f32, th: &Theme) {
     const EIGHTHS: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
@@ -135,7 +120,7 @@ fn bar(buf: &mut Buffer, x: u16, y: u16, cells: u16, t: f32, th: &Theme) {
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let Some(mut view) = app.page.stats().cloned() else { return };
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if w < 16 || r.height < 3 {
         return;
     }
@@ -175,7 +160,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let dates = range(s.from_day, s.to_day);
     if tx + dates.width() as u16 + 1 < x + w {
         let dw = dates.width() as u16;
-        text(buf, x + w - dw, r.y, dw, &dates, th.s(th.border));
+        text(buf, x + w - dw, r.y, dw, &dates, th.s(th.dim));
     }
 
     // everything below the tabs is one scrolling column of lines, built first, then drawn from `view.top`
@@ -246,9 +231,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 let st = match style {
                     Style::Dim => th.s(th.dim),
                     Style::Strong => th.s(th.fg).add_modifier(Modifier::BOLD),
-                    Style::Heading => th.s(th.accent).add_modifier(Modifier::BOLD),
+                    Style::Heading => th.s(th.fg).add_modifier(Modifier::BOLD),
                 };
-                text(buf, x, y, w, &clip(t, w as usize), st);
+                text(buf, x, y, w, &house::clip(t, w), st);
             }
             Line::Clock(row) => {
                 // three rows of eighths: row 0 is the top
@@ -270,13 +255,13 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 let cw = (w / 24).clamp(1, 3);
                 for h in [0u16, 6, 12, 18] {
                     let label = format!("{h:02}");
-                    text(buf, x + h * cw, y, 2, &label, th.s(th.border));
+                    text(buf, x + h * cw, y, 2, &label, th.s(th.dim));
                 }
             }
             Line::Headings => {
                 let colw = w / 3;
                 for (c, sec) in Section::ALL.iter().enumerate() {
-                    text(buf, x + c as u16 * colw, y, colw.saturating_sub(2), sec.title(), th.s(th.accent).add_modifier(Modifier::BOLD));
+                    text(buf, x + c as u16 * colw, y, colw.saturating_sub(2), sec.title(), th.s(th.fg).add_modifier(Modifier::BOLD));
                 }
             }
             Line::Row(sec, i) => {
@@ -316,12 +301,12 @@ const WEEKDAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun
 /// and a chart of 7, 14 or 28 days (by width) with the minutes over the columns when they fit. The words sit in the
 /// middle of the width (#58). A narrow, tall Pane lays the days sideways, a bar a row (#76).
 pub fn today(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if r.height == 0 || w < 6 {
         return;
     }
     let Some(sum) = app.listening.as_ref() else {
-        text(buf, x, r.y, w, "counting…", th.s(th.dim));
+        house::empty(buf, r, "counting…", th);
         return;
     };
     let mins = sum.minutes.last().copied().unwrap_or(0);
@@ -340,10 +325,10 @@ pub fn today(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
     if w <= 34 && r.height >= 24 {
         return today_bars(buf, r, sum, mins, &plays, &streak, streak_st, th);
     }
-    let mut y = r.y;
+    let mut y = house::below_air(r).y;
     // a line in the middle of the Pane's width (#58)
     let centred = |buf: &mut Buffer, y: u16, s: &str, st| {
-        let s = clip(s, w as usize);
+        let s = house::clip(s, w);
         let sw = s.width() as u16;
         text(buf, crate::balance::centre(x, w, sw), y, sw, &s, st);
     };
@@ -448,7 +433,7 @@ pub fn today(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
         let back = days - 1 - i;
         let wd = (sum.today_weekday as usize + 7 * 5 - back) % 7;
         if days <= 14 || wd == 0 || is_today {
-            let st = if is_today { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.border) };
+            let st = if is_today { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.dim) };
             if cw >= 3 && days <= 7 {
                 text(buf, cx, base + 1, cw, WEEKDAY_NAMES[wd], st);
             } else {
@@ -461,7 +446,7 @@ pub fn today(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
 /// "today" in a small Pane: three lines and a 7-day sparkline, as many as fit.
 #[allow(clippy::too_many_arguments)]
 fn today_compact(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSummary, mins: u32, plays: &str, streak: &str, streak_st: ratatui::style::Style, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let headline = if mins == 0 && sum.plays_today > 0 { "under a minute today".to_string() } else { format!("{} today", fmt_minutes(mins)) };
     let lines = [(headline.as_str(), th.s(th.accent).add_modifier(Modifier::BOLD)), (plays, th.s(th.fg)), (streak, streak_st)];
     // the lines alone (no room for the days under them or beside them): each in the middle of the width (#58)
@@ -471,7 +456,7 @@ fn today_compact(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSu
         if y >= r.bottom() {
             return;
         }
-        let t = clip(t, w as usize);
+        let t = house::clip(t, w);
         let lx = if alone { crate::balance::centre(x, w, t.width() as u16) } else { x };
         text(buf, lx, y, (x + w).saturating_sub(lx), &t, st);
         y += 1;
@@ -495,7 +480,7 @@ fn today_compact(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSu
                     crate::tile::column(buf, cx, base, 2, r.height - 1, t, col, th);
                 }
                 let day = (sum.today_weekday as usize + 7 - (week.len() - 1 - i)) % 7;
-                text(buf, cx, base + 1, 1, WEEKDAYS[day], th.s(if is_today { th.accent } else { th.border }));
+                text(buf, cx, base + 1, 1, WEEKDAYS[day], th.s(if is_today { th.accent } else { th.dim }));
             }
         }
         return;
@@ -516,7 +501,7 @@ fn today_compact(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSu
             }
             if y + 1 < r.bottom() {
                 let day = (sum.today_weekday as usize + 7 - (week.len() - 1 - i)) % 7;
-                text(buf, cx, y + 1, 1, WEEKDAYS[day], th.s(if is_today { th.accent } else { th.border }));
+                text(buf, cx, y + 1, 1, WEEKDAYS[day], th.s(if is_today { th.accent } else { th.dim }));
             }
         }
     }
@@ -526,17 +511,17 @@ fn today_compact(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSu
 /// one line per entry; tall ones a summary line and two lines per entry (the name, then a bar of its minutes), the
 /// leader in the accent, as many entries as fit.
 pub fn top_week(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if r.height == 0 || w < 6 {
         return;
     }
     let Some(s) = app.stats.get(&StatsPeriod::Week).cloned() else {
-        text(buf, x, r.y, w, "counting…", th.s(th.dim));
+        house::empty(buf, r, "counting…", th);
         return;
     };
     let rows = if app.top_week_tracks { &s.top_tracks } else { &s.top_artists };
     if rows.is_empty() {
-        text(buf, x, r.y, w, &clip("nothing yet this week", w as usize), th.s(th.dim));
+        house::empty(buf, r, "nothing yet this week", th);
         return;
     }
     let sec = if app.top_week_tracks { Section::Tracks } else { Section::Artists };
@@ -570,13 +555,13 @@ pub fn top_week(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         };
         // (the list's last row is the gap over the chart)
         let block = if hours_h > 0 { list_h + hours_h } else { list_h - 1 };
-        let top = if roomy { crate::balance::centre(r.y, r.height, block) } else { r.y };
+        let top = if roomy { crate::balance::centre(r.y, r.height, block) } else { house::below_air(r).y.min(r.bottom() - block) };
         // the week in one line: minutes and plays, the dates at the right
         let total = format!("{} · {} plays", fmt_minutes(s.minutes), s.plays);
-        text(buf, x, top, w, &clip(&total, w as usize), th.s(th.fg).add_modifier(Modifier::BOLD));
+        text(buf, x, top, w, &house::clip(&total, w), th.s(th.fg).add_modifier(Modifier::BOLD));
         let dates = range(s.from_day, s.to_day);
         if total.width() + dates.width() + 3 <= w as usize {
-            text(buf, x + w - dates.width() as u16, top, dates.width() as u16, &dates, th.s(th.border));
+            text(buf, x + w - dates.width() as u16, top, dates.width() as u16, &dates, th.s(th.dim));
         }
         crate::tile::rule(buf, x, top + 1, w, th);
         let first = app.top_week_scroll.window(rows.len(), n);
@@ -584,7 +569,7 @@ pub fn top_week(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         for (i, it) in rows.iter().enumerate().skip(first).take(n) {
             let y = top + 2 + (i - first) as u16 * 2;
             let lead = i == 0;
-            let rank_st = if i < 3 { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.border) };
+            let rank_st = if i < 3 { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.dim) };
             text(buf, x, y, rank_w, &format!("{:>w$}", i + 1, w = rank_w as usize - 1), rank_st);
             let nx = x + rank_w + 1;
             let nw = (x + w).saturating_sub(nx);
@@ -592,11 +577,12 @@ pub fn top_week(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let plays = if sec == Section::Tracks && it.all_time_plays > it.plays && w >= 48 { format!("{}× · {} ever", it.plays, it.all_time_plays) } else { format!("{}×", it.plays) };
             let pw = plays.width() as u16;
             let room = nw.saturating_sub(pw + 2) as usize;
-            let name = clip(&it.name, room);
+            let name = house::clip(&it.name, room as u16);
             let name_st = if lead { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.fg).add_modifier(Modifier::BOLD) };
             text(buf, nx, y, room as u16, &name, name_st);
             if !it.subtitle.is_empty() && name.width() + 4 < room {
-                let sub = clip(&format!(" · {}", it.subtitle), room - name.width());
+                let sub = format!(" · {}", it.subtitle);
+                let sub = house::clip(&sub, (room - name.width()) as u16);
                 text(buf, nx + name.width() as u16, y, (room - name.width()) as u16, &sub, th.s(th.dim));
             }
             if pw + 1 < nw {
@@ -645,7 +631,7 @@ fn hours(buf: &mut Buffer, r: Rect, by_hour: &[u32], th: &Theme) {
         }
     }
     for h in [0u16, 6, 12, 18] {
-        text(buf, x0 + h * pitch, base + 1, 2, ["00", "06", "12", "18"][h as usize / 6], th.s(th.border));
+        text(buf, x0 + h * pitch, base + 1, 2, ["00", "06", "12", "18"][h as usize / 6], th.s(th.dim));
     }
     let peak = format!("most at {peak_h:02}:00");
     let pw = peak.width() as u16;
@@ -677,12 +663,13 @@ fn row(buf: &mut Buffer, r: Rect, sec: Section, i: usize, s: &Stats, peak: u32, 
     let right_w = mins.width() + if bar_w > 0 { bar_w as usize + 1 } else { 0 } + if plays.is_empty() { 0 } else { plays.width() + 1 };
     let rank = format!("{:>2} ", i + 1);
     let left_w = w.saturating_sub(right_w + rank.width() + 1);
-    text(buf, r.x, r.y, 3, &rank, th.s(th.border).bg(bg));
+    text(buf, r.x, r.y, 3, &rank, th.s(th.dim).bg(bg));
     let name_st = th.s(if selected { th.accent } else { th.fg }).bg(bg);
-    let name = clip(&it.name, left_w);
+    let name = house::clip(&it.name, left_w as u16);
     text(buf, r.x + 3, r.y, left_w as u16, &name, name_st);
     if !it.subtitle.is_empty() && name.width() + 3 < left_w {
-        let sub = clip(&format!(" · {}", it.subtitle), left_w - name.width());
+        let sub = format!(" · {}", it.subtitle);
+        let sub = house::clip(&sub, (left_w - name.width()) as u16);
         text(buf, r.x + 3 + name.width() as u16, r.y, (left_w - name.width()) as u16, &sub, th.s(th.dim).bg(bg));
     }
     let mut rx = r.right().saturating_sub(right_w as u16).max(r.x);
@@ -694,7 +681,7 @@ fn row(buf: &mut Buffer, r: Rect, sec: Section, i: usize, s: &Stats, peak: u32, 
         rx += bar_w + 1;
     }
     if !plays.is_empty() {
-        text(buf, rx, r.y, plays.width() as u16, &plays, th.s(th.border).bg(bg));
+        text(buf, rx, r.y, plays.width() as u16, &plays, th.s(th.dim).bg(bg));
     }
 }
 
@@ -726,7 +713,7 @@ enum Style {
 /// of the Pane.
 #[allow(clippy::too_many_arguments)]
 fn today_bars(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSummary, mins: u32, plays: &str, streak: &str, streak_st: ratatui::style::Style, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let fig = if mins >= 60 { format!("{}h{:02}m", mins / 60, mins % 60) } else { format!("{mins}m") };
     let fw = crate::tile::figure_width(&fig).min(w);
     // the figure and a blank row, plays, the streak and a blank row
@@ -741,7 +728,7 @@ fn today_bars(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSumma
     crate::tile::figure(buf, crate::balance::centre(x, w, fw), y, w, &fig, th.s(th.accent).add_modifier(Modifier::BOLD), th.s(th.dim));
     y += 4;
     for (s, st) in [(plays, th.s(th.fg)), (streak, streak_st)] {
-        let s = clip(s, w as usize);
+        let s = house::clip(s, w);
         text(buf, crate::balance::centre(x, w, s.width() as u16), y, w, &s, st);
         y += 1;
     }
@@ -753,7 +740,7 @@ fn today_bars(buf: &mut Buffer, r: Rect, sum: &singularity_proto::ListeningSumma
     for (i, m) in shown.iter().enumerate() {
         let is_today = i == days - 1;
         let wd = (sum.today_weekday as usize + 7 * 5 - (days - 1 - i)) % 7;
-        text(buf, x, y, 3, WEEKDAY_NAMES[wd], th.s(if is_today { th.accent } else { th.border }));
+        text(buf, x, y, 3, WEEKDAY_NAMES[wd], th.s(if is_today { th.accent } else { th.dim }));
         let t = *m as f32 / max as f32;
         let col = if is_today { th.accent } else { th.ramp_at(0.3 + 0.6 * t) };
         let eighths = (t * bw as f32 * 8.0).round() as u16;
@@ -834,7 +821,7 @@ mod tests {
         // (a narrow Pane under 24 rows: the columns still; taller, the bars below)
         for (w, h) in [(22, 20), (58, 18), (118, 38)] {
             let (buf, r) = draw(w, h);
-            let head = Rect::new(r.x, r.y, r.width, 3);
+            let head = Rect::new(r.x, r.y, r.width, 4);
             let (_, _, left, right) = crate::balance::margins(&buf, head);
             assert!(left >= 3 && left.abs_diff(right) <= 2, "{w}x{h}: {left} columns left of the headline, {right} right\n{}", rows(&buf, r).join("\n"));
         }
@@ -916,14 +903,8 @@ mod tests {
         }
         // medium, tiny and wide-short: as before, from the top
         for (w, h) in [(58, 18), (18, 4), (98, 6)] {
-            assert_eq!(draw(w, h).0 .0, 0, "{w}x{h}");
+            assert_eq!(draw(w, h).0 .0, u16::from(h >= crate::house::AIR), "{w}x{h}");
         }
     }
 
-    #[test]
-    fn clipping_counts_display_columns() {
-        assert_eq!(clip("Nova Drift", 20), "Nova Drift");
-        assert_eq!(clip("Nova Drift", 6), "Nova …");
-        assert!(clip("光が曲がる光が曲がる", 7).width() <= 7);
-    }
 }

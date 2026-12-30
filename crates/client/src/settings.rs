@@ -7,6 +7,7 @@
 //! happens in the file for now (D33).
 
 use crate::app::{Action, App, Hit};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -344,7 +345,7 @@ fn scrolled(all: &[Line], sel: usize, top: usize, visible: usize) -> usize {
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let Some(mut view) = app.page.settings().cloned() else { return };
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if w < 24 || r.height < 3 {
         return;
     }
@@ -367,7 +368,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     };
     // demo mode (D90): a config folder outside $HOME, or the user's name in it, doesn't show
     let path = path.map(|p| app.demo.as_ref().map(|d| d.redact(&p)).unwrap_or(p));
-    text(buf, tx + 1, y, (x + w).saturating_sub(tx + 1), &path.unwrap_or_default(), th.s(th.border));
+    text(buf, tx + 1, y, (x + w).saturating_sub(tx + 1), &path.unwrap_or_default(), th.s(th.dim));
     y += 1;
     // the newest library backup, when it came back short (#144): in the empty row under the tabs, so nothing moves
     if let Some(b) = app.listening.as_ref().and_then(|s| s.backup_short.as_ref()) {
@@ -505,7 +506,7 @@ fn draw_keys(buf: &mut Buffer, r: Rect, app: &App, th: &Theme, view: &mut Settin
         let bg = if selected { th.selection.color() } else { th.bg.color() };
         blank(buf, x, y, w, th.base().bg(bg));
         let keys = keys_of(*a);
-        let (keys, kst) = if keys.is_empty() { ("—".to_string(), th.s(th.border)) } else { (keys, th.s(th.accent).add_modifier(Modifier::BOLD)) };
+        let (keys, kst) = if keys.is_empty() { ("—".to_string(), th.s(th.dim)) } else { (keys, th.s(th.accent).add_modifier(Modifier::BOLD)) };
         text(buf, x + 1, y, kw - 2, &keys, kst.bg(bg));
         // the action's name in keys.toml at the right, if the label still fits beside it
         let (label, id) = (a.label(), a.id());

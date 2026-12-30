@@ -2,6 +2,7 @@
 //! by #23), Terminal's rain, scope and `top`. Colours come from the theme; motion from the Daemon's spectrum frames.
 
 use crate::app::App;
+use crate::house;
 use crate::theme::{Rgb, Theme};
 use crate::ui::text;
 use ratatui::buffer::Buffer;
@@ -43,7 +44,7 @@ pub fn nowplaying(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         return;
     }
     let Some(item) = app.playback.item.clone() else {
-        text(buf, x, r.y + r.height / 2, w, "nothing playing", th.s(th.dim));
+        house::empty(buf, r, "nothing playing", th);
         return;
     };
     let queue = np_queue(app);
@@ -189,7 +190,7 @@ fn np_column(buf: &mut Buffer, r: Rect, ch: u16, cw: u16, item: &singularity_pro
         if plain.len() > 3 {
             let rest = plain[2..].join(" ");
             plain.truncate(2);
-            plain.push(crate::sidebar::clip(&rest, r.width));
+            plain.push(house::clip(&rest, r.width).into_owned());
         }
     }
     let subs = np_subtitles(item, app);
@@ -492,7 +493,7 @@ pub fn listening(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
 fn listening_tall(buf: &mut Buffer, r: Rect, s: &singularity_proto::ListeningSummary, th: &Theme) {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const GRID_W: u16 = 13;
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let today_wd = s.today_weekday as i64;
     let max = s.minutes.iter().copied().max().unwrap_or(0).max(1) as f32;
     // a day's colour, `back` days before today: None later this week, the quiet colour for a day without listening
@@ -517,7 +518,7 @@ fn listening_tall(buf: &mut Buffer, r: Rect, s: &singularity_proto::ListeningSum
     let block = 1 + weeks as u16 + 1 + lines.len() as u16;
     let mut y = r.y + r.height.saturating_sub(block) / 2;
     for (d, n) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        text(buf, gx + d as u16 * 2, y, 1, n, th.s(th.border));
+        text(buf, gx + d as u16 * 2, y, 1, n, th.s(th.dim));
     }
     y += 1;
     let today_day = (singularity_proto::now_ms() / 86_400_000) as i64;
@@ -539,8 +540,8 @@ fn listening_tall(buf: &mut Buffer, r: Rect, s: &singularity_proto::ListeningSum
     }
     y += 1;
     for l in &lines {
-        let l = crate::sidebar::clip(l, w);
-        let lw = unicode_width::UnicodeWidthStr::width(l.as_str()) as u16;
+        let l = house::clip(l, w);
+        let lw = unicode_width::UnicodeWidthStr::width(l.as_ref()) as u16;
         text(buf, crate::balance::centre(x, w, lw), y, lw, &l, th.s(th.dim));
         y += 1;
     }
@@ -555,7 +556,7 @@ fn listening_large(buf: &mut Buffer, r: Rect, s: &singularity_proto::ListeningSu
     const DAYS: [&str; 7] = ["Mon", "", "Wed", "", "Fri", "", "Sun"];
     let figure_footer = r.height >= 22 && r.width >= 56;
     let footer = if figure_footer { 4 } else { 3 };
-    let (x0, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x0, w) = house::sides(r);
     let label_w = 4;
     let avail_h = r.height.saturating_sub(1 + footer);
     let weeks: u16 = 26;
@@ -618,19 +619,19 @@ fn listening_large(buf: &mut Buffer, r: Rect, s: &singularity_proto::ListeningSu
         }
     }
     for (d, name) in DAYS.iter().enumerate() {
-        text(buf, x0, gy + d as u16 * py + (py - 1) / 2, label_w - 1, name, th.s(th.border));
+        text(buf, x0, gy + d as u16 * py + (py - 1) / 2, label_w - 1, name, th.s(th.dim));
     }
     // the legend, right-aligned under the grid
     let ly = gy + 7 * py;
     let legend_w = 4 + 1 + 5 * 2 + 4;
     if grid_w >= legend_w + 10 && ly < r.bottom() {
         let lx = gx + grid_w - 1 - legend_w;
-        text(buf, lx, ly, 4, "less", th.s(th.border));
+        text(buf, lx, ly, 4, "less", th.s(th.dim));
         for i in 0..5u16 {
             let col = if i == 0 { quiet } else { th.ramp_at(0.15 + 0.85 * (i as f32 / 4.0)) };
             text(buf, lx + 5 + i * 2, ly, 1, "■", th.s(col));
         }
-        text(buf, lx + 5 + 10, ly, 4, "more", th.s(th.border));
+        text(buf, lx + 5 + 10, ly, 4, "more", th.s(th.dim));
     }
     // rows to spare between the grid and the numbers: the average day by weekday, and the months, side by side
     let mut end = ly + 1;
@@ -714,7 +715,7 @@ fn listening_breakdown(buf: &mut Buffer, r: Rect, s: &singularity_proto::Listeni
             if y >= r.bottom() {
                 break;
             }
-            text(buf, x, y, 4, name, th.s(th.border));
+            text(buf, x, y, 4, name, th.s(th.dim));
             let bw = colw.saturating_sub(5 + 7);
             let t = v as f32 / peak as f32;
             let fill = if v == peak { th.accent } else { th.ramp_at(0.3 + 0.6 * t) };
@@ -946,14 +947,14 @@ fn mem(rss: u64) -> String {
 pub fn top(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let s = &mut app.widgets.top;
     s.sample();
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if w < 8 || r.height == 0 {
         return;
     }
     let n = s.rows.len() as u16;
-    let mut y = r.y;
+    let mut y = house::below_air(r).y;
     if n == 0 {
-        text(buf, x, y, w, "no music processes running", th.s(th.dim));
+        house::empty(buf, r, "no music processes running", th);
         return;
     }
     // the columns: name, bar, CPU %, memory, pid, as many as fit
@@ -981,7 +982,7 @@ pub fn top(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         text(buf, x, y, w, "cpu ", th.s(th.dim));
         text(buf, x + 4, y, w.saturating_sub(4), &head, th.s(th.accent).add_modifier(Modifier::BOLD));
         let hw = head.len() as u16 + 5;
-        text(buf, x + hw, y, w.saturating_sub(hw), &format!("of {cores} cores"), th.s(th.border));
+        text(buf, x + hw, y, w.saturating_sub(hw), &format!("of {cores} cores"), th.s(th.dim));
         let m = format!("{} resident", mem(rss));
         let mw = m.len() as u16;
         if hw + 12 + mw < w {
@@ -993,19 +994,19 @@ pub fn top(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let gw = w.saturating_sub(6);
         crate::tile::area(buf, Rect::new(x, y, gw, gh), s.total.iter().copied(), peak, th, |v| th.ramp_at(0.3 + 0.7 * (v / peak)));
         let top_label = format!("{peak:.0}%");
-        text(buf, x + gw + 1, y, 5, &top_label, th.s(th.border));
-        text(buf, x + gw + 1, y + gh - 1, 5, "0%", th.s(th.border));
+        text(buf, x + gw + 1, y, 5, &top_label, th.s(th.dim));
+        text(buf, x + gw + 1, y + gh - 1, 5, "0%", th.s(th.dim));
         // a baseline under the graph, so an idle minute still reads as a graph
         crate::tile::rule(buf, x, y + gh, gw, th);
         let secs = s.total.len().min(gw as usize);
         if secs >= 60 {
-            text(buf, x, y + gh, 8, &format!("{}m ago", secs / 60), th.s(th.border));
+            text(buf, x, y + gh, 8, &format!("{}m ago", secs / 60), th.s(th.dim));
         }
         y += gh + 2;
     }
     let cpu_x = x + name_w + 1 + if bar_w > 0 { bar_w + 1 } else { 0 };
     if y < r.bottom() && w >= 24 {
-        let st = th.s(th.border).add_modifier(Modifier::BOLD);
+        let st = th.s(th.dim).add_modifier(Modifier::BOLD);
         text(buf, x, y, name_w, "PROCESS", st);
         if bar_w > 0 {
             text(buf, x + name_w + 1, y, bar_w, "CPU", st);
@@ -1046,7 +1047,7 @@ pub fn top(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             text(buf, cpu_x + 7, y, 6, &format!("{:>6}", mem(*rss)), th.s(th.dim));
         }
         if pid_w > 0 {
-            text(buf, x + w - pid_w, y, pid_w, &format!("{pid:>8}"), th.s(th.border));
+            text(buf, x + w - pid_w, y, pid_w, &format!("{pid:>8}"), th.s(th.dim));
         }
         y += 1;
         if spark {
@@ -1180,7 +1181,7 @@ mod tests {
         // medium and narrow Panes: as before, from the top
         for (w, h) in [(58, 18), (22, 28), (98, 6)] {
             let ((over, ..), _) = draw(w, h);
-            assert_eq!(over, 0, "{w}x{h}");
+            assert_eq!(over, u16::from(h >= crate::house::AIR), "{w}x{h}");
         }
     }
 

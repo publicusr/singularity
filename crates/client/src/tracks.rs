@@ -4,6 +4,7 @@
 //! Playing a row always starts the context at that track's position in the original list.
 
 use crate::app::{App, Hit};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -305,22 +306,6 @@ pub fn grouped(n: u64) -> String {
     out
 }
 
-/// `s` in `w` cells less a gutter, with `…` when cut; borrowed when it fits (most rows, every frame).
-fn clip(s: &str, w: u16) -> std::borrow::Cow<'_, str> {
-    let w = w.saturating_sub(1) as usize; // one cell of gutter
-    if s.chars().count() <= w {
-        return s.into();
-    }
-    let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
-    out.push('…');
-    out.into()
-}
-
-fn fmt_dur(ms: u64) -> String {
-    let s = ms / 1000;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
-}
-
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let Some(mut view) = app.page.list().map(str::to_string).and_then(|uri| app.open.take_view(&uri)) else { return };
     let empty = TrackList::default();
@@ -397,7 +382,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             sx += lw;
         }
         if !h.artists.is_empty() {
-            text(buf, sx, r.y + 1, 3, " · ", th.s(th.border));
+            text(buf, sx, r.y + 1, 3, " · ", th.s(th.dim));
             sx += 3;
         }
     }
@@ -406,7 +391,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     if let Some(d) = list.header.as_ref().map(|h| h.description.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty()) {
         sub = if sub.is_empty() { d } else { format!("{sub} — {d}") };
     }
-    text(buf, sx, r.y + 1, end.saturating_sub(sx), &clip(&sub, end.saturating_sub(sx)), th.s(th.dim));
+    text(buf, sx, r.y + 1, end.saturating_sub(sx), &house::clip(&sub, end.saturating_sub(sx + 1)), th.s(th.dim));
     let flabel = if view.filtering {
         format!("filter: {}▏", view.filter)
     } else if !view.filter.is_empty() {
@@ -415,7 +400,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         "/ filter".to_string()
     };
     let fw = flabel.chars().count() as u16;
-    text(buf, r.right().saturating_sub(fw + 2), r.y, fw, &flabel, th.s(if view.filtering || !view.filter.is_empty() { th.accent } else { th.border }));
+    text(buf, r.right().saturating_sub(fw + 2), r.y, fw, &flabel, th.s(if view.filtering || !view.filter.is_empty() { th.accent } else { th.dim }));
     // column headers: click to sort
     let cols = if show { show_columns(w) } else { columns(w) };
     let hy = r.y + 2;
@@ -457,18 +442,18 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let bg = if selected && focused { th.selection.color() } else { th.bg.color() };
         // the row first, so the links inside it win
         hits.push((Rect::new(x0, y, w, 1), Hit::Track(vi)));
-        let fg = if !row.playable { th.border } else if now { th.accent } else { th.fg };
+        let fg = if !row.playable { th.dim } else if now { th.accent } else { th.fg };
         blank(buf, x0, y, w, th.base().bg(bg));
         let num = if now { "  ♪".to_string() } else { format!("{:>3}", ri + 1) };
         text(buf, x0 + cols[0].0, y, cols[0].1, &num, th.s(if now { th.accent } else { th.dim }).bg(bg));
         let title_st = th.s(fg).bg(bg).add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() });
-        text(buf, x0 + cols[1].0, y, cols[1].1, &clip(&row.name, cols[1].1), title_st);
+        text(buf, x0 + cols[1].0, y, cols[1].1, &house::clip(&row.name, cols[1].1.saturating_sub(1)), title_st);
         if show {
             let p = progress_label(row.progress, row.duration_ms);
-            let st = if row.progress.is_some_and(|p| p.done) { th.s(th.border) } else { th.s(th.accent2) };
-            text(buf, x0 + cols[2].0, y, cols[2].1, &clip(&p, cols[2].1), st.bg(bg));
+            let st = if row.progress.is_some_and(|p| p.done) { th.s(th.dim) } else { th.s(th.accent2) };
+            text(buf, x0 + cols[2].0, y, cols[2].1, &house::clip(&p, cols[2].1.saturating_sub(1)), st.bg(bg));
         } else {
-            text(buf, x0 + cols[2].0, y, cols[2].1, &clip(&row.artists.join(", "), cols[2].1), th.s(if row.playable { th.dim } else { th.border }).bg(bg));
+            text(buf, x0 + cols[2].0, y, cols[2].1, &house::clip(&row.artists.join(", "), cols[2].1.saturating_sub(1)), th.s(th.dim).bg(bg));
         }
         // each artist name, and the album, opens its page
         let mut ax = x0 + cols[2].0;
@@ -485,7 +470,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             ax += nw;
         }
         if cols[3].1 > 0 {
-            text(buf, x0 + cols[3].0, y, cols[3].1, &clip(&row.album, cols[3].1), th.s(if row.playable { th.dim } else { th.border }).bg(bg));
+            text(buf, x0 + cols[3].0, y, cols[3].1, &house::clip(&row.album, cols[3].1.saturating_sub(1)), th.s(th.dim).bg(bg));
             if let Some(au) = &row.album_uri {
                 let aw = (row.album.chars().count() as u16).min(cols[3].1.saturating_sub(1));
                 hits.push((Rect::new(x0 + cols[3].0, y, aw, 1), Hit::Link(singularity_proto::Link { name: row.album.clone(), uri: au.clone() })));
@@ -495,7 +480,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let added = row.added_at.as_deref().map(|d| d.get(..10).unwrap_or(d)).unwrap_or("");
             text(buf, x0 + cols[4].0, y, cols[4].1, added, th.s(th.dim).bg(bg));
         }
-        text(buf, x0 + cols[5].0, y, cols[5].1, &format!("{:>w$}", fmt_dur(row.duration_ms), w = cols[5].1.saturating_sub(1) as usize), th.s(th.dim).bg(bg));
+        text(buf, x0 + cols[5].0, y, cols[5].1, &format!("{:>w$}", house::time(row.duration_ms), w = cols[5].1.saturating_sub(1) as usize), th.s(th.dim).bg(bg));
         if cols[6].1 > 0 {
             let liked = if view.uri == LIKED { Some(true) } else { app.is_saved(&row.uri) };
             hits.push(crate::saved::heart(buf, x0 + cols[6].0 + 1, y, &row.uri, &row.name, liked, bg, th));

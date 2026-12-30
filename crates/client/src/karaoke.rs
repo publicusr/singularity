@@ -697,7 +697,7 @@ fn unsynced(buf: &mut Buffer, r: Rect, app: &App, pos: u64, th: &Theme) {
         centre(buf, r, r.y + k as u16, row.trim(), th.s(th.fg));
     }
     if r.height >= 2 {
-        centre(buf, r, r.bottom() - 1, &format!("{} · not time-synced: no ball", lyr.source), th.s(th.border));
+        centre(buf, r, r.bottom() - 1, &format!("{} · not time-synced: no ball", lyr.source), th.s(th.dim));
     }
 }
 
@@ -780,7 +780,7 @@ fn synced(buf: &mut Buffer, r: Rect, lines: &[Line], pos: u64, source: &str, th:
         let credits = [format!("lyrics: {source}{hint}"), format!("{source}{hint}"), source.to_string()];
         let c = credits.iter().find(|c| c.width() < r.width as usize).unwrap_or(&credits[2]);
         let cw = c.width() as u16;
-        text(buf, r.right().saturating_sub(cw + 1), r.bottom() - 1, cw, c, th.s(th.border));
+        text(buf, r.right().saturating_sub(cw + 1), r.bottom() - 1, cw, c, th.s(th.dim));
     }
     if p.lane == 0 || line.words.is_empty() {
         return None;

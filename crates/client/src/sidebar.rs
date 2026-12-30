@@ -1,6 +1,7 @@
 //! The library sidebar (#9): Home, Liked Songs, playlists (folders indented), saved albums, followed artists.
 
 use crate::app::{App, Hit};
+use crate::house;
 use crate::theme::{Rgb, Theme};
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -137,26 +138,6 @@ pub fn tag(it: &LibraryItem) -> String {
     }
 }
 
-/// `s` in `w` display columns: whole when it fits, else cut with an ellipsis.
-pub fn clip(s: &str, w: u16) -> String {
-    use unicode_width::UnicodeWidthStr;
-    let w = w as usize;
-    if s.width() <= w {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for c in s.chars() {
-        if out.width() + c.to_string().width() + 1 > w {
-            break;
-        }
-        out.push(c);
-    }
-    if w > 0 {
-        out.push('…');
-    }
-    out
-}
-
 fn glyph(kind: &str) -> &'static str {
     match kind {
         "liked" => "♥",
@@ -242,7 +223,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             } else {
                 text(buf, tx, y, w, &name, st.add_modifier(Modifier::BOLD).bg(bg));
                 // (in columns, a tag too long for its column ends in an ellipsis)
-                let sub = if shape.cols > 1 { clip(&sub, w) } else { sub };
+                let sub = if shape.cols > 1 { house::clip(&sub, w).into_owned() } else { sub };
                 text(buf, tx, y + 1, w, &sub, th.s(th.dim).bg(bg));
             }
             continue;
@@ -258,7 +239,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         text(buf, x + 3, y, w, &name, st.bg(bg));
         // the subtitle fills whatever room the name leaves
         if name_w + 3 < w && !sub.is_empty() {
-            text(buf, x + 4 + name_w, y, w - name_w - 1, &sub, th.s(th.border).bg(bg));
+            text(buf, x + 4 + name_w, y, w - name_w - 1, &sub, th.s(th.dim).bg(bg));
         }
     }
     if app.library.is_none() && r.height > 2 {

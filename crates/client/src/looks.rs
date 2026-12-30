@@ -3,6 +3,7 @@
 
 use crate::app::{App, Hit};
 use crate::layout::{PaneId, Widget};
+use crate::house;
 use crate::theme::{self, Theme};
 use crate::ui::{centered, popup, text, blank};
 use ratatui::buffer::Buffer;
@@ -639,7 +640,7 @@ pub fn draw_picker(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         let (y, w) = (inner.bottom().saturating_sub(3), inner.width.saturating_sub(2));
         // a long name is cut short (…) so its hint always fits: the key before the action, as the hints show it (Q159)
         let room = (w as usize).saturating_sub(UnicodeWidthStr::width("Deleted \"\" · u Undo"));
-        let said = format!("Deleted \"{}\" · ", crate::sidebar::clip(&name, room as u16));
+        let said = format!("Deleted \"{}\" · ", house::clip(&name, room as u16));
         let n = (UnicodeWidthStr::width(said.as_str()) as u16).min(w);
         text(buf, inner.x + 1, y, w, &said, th.s(th.dim));
         text(buf, inner.x + 1 + n, y, w - n, "u Undo", th.s(th.accent));

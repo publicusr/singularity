@@ -7,6 +7,7 @@
 use crate::app::{App, Hit};
 use crate::gesture::Held;
 use singularity_proto::QueueEntry;
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -260,21 +261,12 @@ pub fn lines_of(q: &[QueueEntry], context_name: Option<&str>) -> Vec<Line> {
     out
 }
 
-fn fmt_ms(ms: u64) -> String {
-    format!("{}:{:02}", ms / 60_000, ms / 1000 % 60)
-}
-
-/// `s` cut to `w` cells, by display width: a wide title keeps its `…` (#75).
-fn clip(s: &str, w: usize) -> String {
-    crate::sidebar::clip(s, w.min(u16::MAX as usize) as u16)
-}
-
 /// The cover beside a song in a big queue, and the one of what's playing above it (cells: about square).
 const COVER: (u16, u16) = (4, 2);
 const NOW_COVER: (u16, u16) = (12, 6);
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let big = is_big(r);
     // (first: a drag aims by it, whatever is drawn)
     app.queue_view.big = big;
@@ -291,14 +283,14 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let (artists, album) = (i.artists.join(", "), i.album.clone().unwrap_or_default());
             let rows = [("Now playing", th.s(th.dim)), (i.name.as_str(), th.s(th.accent).add_modifier(Modifier::BOLD)), (artists.as_str(), th.s(th.fg)), (album.as_str(), th.s(th.dim))];
             for (k, (s, st)) in rows.into_iter().enumerate() {
-                text(buf, tx, y + 1 + k as u16, tw, &crate::sidebar::clip(s, tw), st);
+                text(buf, tx, y + 1 + k as u16, tw, &house::clip(s, tw), st);
             }
             y += NOW_COVER.1 + 1;
         }
         Some(i) => {
             text(buf, x, y, 2, "♪", th.s(th.accent));
             let line = format!("{} — {}", i.name, i.artists.join(", "));
-            text(buf, x + 2, y, w.saturating_sub(2), &clip(&line, w.saturating_sub(2) as usize), th.s(th.accent).add_modifier(Modifier::BOLD));
+            text(buf, x + 2, y, w.saturating_sub(2), &house::clip(&line, w.saturating_sub(2)), th.s(th.accent).add_modifier(Modifier::BOLD));
             y += 2;
         }
         None => {
@@ -347,7 +339,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     for line in all.iter().skip(view.top).take(fitting(&all, view.top, body, big)) {
         let h = height(line, big);
         match line {
-            Line::Heading(h) => text(buf, x, y, w, &clip(h, w as usize), th.s(th.dim).add_modifier(Modifier::BOLD)),
+            Line::Heading(h) => text(buf, x, y, w, &house::clip(h, w), th.s(th.dim).add_modifier(Modifier::BOLD)),
             Line::Entry(i) => {
                 let e = &q[*i];
                 let dragged = app.gesture.queue().is_some_and(|d| d.to == *i);
@@ -358,7 +350,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 }
                 let auto = e.source == "autoplay";
                 let name = if e.item.name.is_empty() { "…".to_string() } else { e.item.name.clone() };
-                let dur = if e.item.duration_ms > 0 { fmt_ms(e.item.duration_ms) } else { String::new() };
+                let dur = if e.item.duration_ms > 0 { house::time(e.item.duration_ms) } else { String::new() };
                 let tag = if auto { "autoplay " } else { "" };
                 let right = format!("{tag}{dur:>5}");
                 let rw = right.chars().count() as u16;
@@ -370,7 +362,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                     crate::home::cover(buf, Rect::new(x, y, COVER.0, COVER.1), &url, "♪", app, th);
                     let tx = x + COVER.0 + 2;
                     let lw = (x + w).saturating_sub(tx + rw + 1);
-                    text(buf, tx, y, lw, &crate::sidebar::clip(&name, lw), name_st.bg(bg));
+                    text(buf, tx, y, lw, &house::clip(&name, lw), name_st.bg(bg));
                     // the first artist and the album, the album left out where the two don't fit (#76)
                     let first = e.item.artists.first().cloned().unwrap_or_default();
                     let sub = match e.item.album.as_deref().filter(|a| !a.is_empty()) {
@@ -378,15 +370,15 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                         Some(a) if unicode_width::UnicodeWidthStr::width(format!("{first} · {a}").as_str()) as u16 <= lw => format!("{first} · {a}"),
                         _ => first,
                     };
-                    text(buf, tx, y + 1, lw, &crate::sidebar::clip(&sub, lw), th.s(th.dim).bg(bg));
+                    text(buf, tx, y + 1, lw, &house::clip(&sub, lw), th.s(th.dim).bg(bg));
                 } else {
                     let lw = w.saturating_sub(rw + 1) as usize;
                     let left = if artists.is_empty() { name.clone() } else { format!("{name} · {artists}") };
-                    text(buf, x, y, lw as u16, &clip(&left, lw), name_st.bg(bg));
+                    text(buf, x, y, lw as u16, &house::clip(&left, lw as u16), name_st.bg(bg));
                 }
                 // (a length wider than a narrow Pane is left out, not drawn over its frame and the next Pane: #75)
                 if rw <= w {
-                    text(buf, x + w - rw, y, rw, &right, th.s(if auto { th.border } else { th.dim }).bg(bg));
+                    text(buf, x + w - rw, y, rw, &right, th.s(th.dim).bg(bg));
                 }
                 hits.push((Rect::new(x, y, w, h), Hit::QueueRow(*i)));
             }
@@ -544,7 +536,7 @@ mod tests {
                     blank(buf, x, y, w, th.base().bg(bg));
                     let auto = e.source == "autoplay";
                     let name = if e.item.name.is_empty() { "…".to_string() } else { e.item.name.clone() };
-                    let dur = if e.item.duration_ms > 0 { fmt_ms(e.item.duration_ms) } else { String::new() };
+                    let dur = if e.item.duration_ms > 0 { house::time(e.item.duration_ms) } else { String::new() };
                     let tag = if auto { "autoplay " } else { "" };
                     let right = format!("{tag}{dur:>5}");
                     let rw = right.chars().count() as u16;
@@ -669,7 +661,7 @@ mod tests {
                 Hit::QueueRow(i) if rr.y == y => {
                     let e = &q[*i];
                     let wide = e.item.name.width() != e.item.name.chars().count();
-                    let right = format!("autoplay {:>5}", fmt_ms(e.item.duration_ms));
+                    let right = format!("autoplay {:>5}", house::time(e.item.duration_ms));
                     wide || (e.source == "autoplay" && right.len() > w)
                 }
                 _ => false,
@@ -753,7 +745,7 @@ mod tests {
                 let Hit::QueueRow(i) = h else { continue };
                 let row = row_text(&buf, x, x + w, rr.y);
                 let e = &q[i];
-                let dur = fmt_ms(e.item.duration_ms);
+                let dur = house::time(e.item.duration_ms);
                 let rw = if e.source == "autoplay" { 9 + 5 } else { 5 };
                 if rw <= w {
                     assert!(row.trim_end().ends_with(&dur), "{pw}, {i}: the length fits and shows: {row:?}");
@@ -827,7 +819,7 @@ mod tests {
         let tx = 1 + COVER.0 + 2;
         for i in [3, 4] {
             let rr = hits.iter().find_map(|(rr, h)| (*h == Hit::QueueRow(i)).then_some(*rr)).unwrap();
-            let dur = fmt_ms(app.playback.queue[i].item.duration_ms);
+            let dur = house::time(app.playback.queue[i].item.duration_ms);
             // the title's cells, up to the gap before the length (a cut by characters would lose the ellipsis to the
             // edge: a wide character takes two cells)
             let gap = rr.right() - 5 - 1;

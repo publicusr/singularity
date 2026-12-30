@@ -16,6 +16,7 @@
 //! image placed on cells.
 
 use crate::app::{App, Hit};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::text;
 use ratatui::buffer::Buffer;
@@ -302,39 +303,19 @@ pub fn tone(th: &Theme, d: i64, reach: usize) -> Style {
     if bold { th.s(c).add_modifier(Modifier::BOLD) } else { th.s(c) }
 }
 
-/// `s` wrapped by words and centred in `r`, under a ♪ when there's room: a calm Pane that says why it's empty.
-fn message(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
-    let rows = wrap_indented(s, r.width as usize, 0);
-    let note = r.height as usize >= rows.len() + 3;
-    let n = (rows.len() + if note { 2 } else { 0 }).min(r.height as usize) as u16;
-    let mut y = r.y + (r.height - n) / 2;
-    let centre = |buf: &mut Buffer, y: u16, s: &str, st| {
-        let w = (s.width() as u16).min(r.width);
-        text(buf, r.x + (r.width - w) / 2, y, w, s, st);
-    };
-    if note {
-        centre(buf, y, "♪", th.s(th.border));
-        y += 2;
-    }
-    for row in rows.iter().take((r.bottom() - y) as usize) {
-        centre(buf, y, row, th.s(th.dim));
-        y += 1;
-    }
-}
-
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     if r.height == 0 || r.width < 4 {
         return;
     }
     let Some(item) = app.playback.item.as_ref() else {
-        return message(buf, r, "nothing playing", th);
+        return house::empty(buf, r, "nothing playing", th);
     };
     let Some(lyr) = app.lyrics.for_song(&item.uri) else {
-        return message(buf, r, "looking for lyrics…", th);
+        return house::empty(buf, r, "looking for lyrics…", th);
     };
     if lyr.lines.is_empty() {
         let why = if lyr.missing.is_empty() { "no lyrics for this one" } else { lyr.missing.as_str() };
-        return message(buf, r, why, th);
+        return house::empty(buf, r, why, th);
     }
     let duration = item.duration_ms;
     let f = fit(r.width, r.height, lyr.synced);
@@ -458,7 +439,7 @@ fn finish(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, f: &Fit, hits: V
         let credits = if lyr.synced { vec![format!("lyrics: {}", lyr.source), lyr.source.clone()] } else { vec![format!("lyrics: {} · not time-synced", lyr.source), format!("{} · unsynced", lyr.source), lyr.source.clone()] };
         let credit = credits.iter().find(|c| c.width() < r.width as usize).unwrap_or(credits.last().unwrap());
         let cw = (credit.width() as u16).min(r.width);
-        text(buf, r.right().saturating_sub(cw + 1).max(r.x), r.bottom() - 1, cw, credit, th.s(th.border));
+        text(buf, r.right().saturating_sub(cw + 1).max(r.x), r.bottom() - 1, cw, credit, th.s(th.dim));
     }
     for (rect, h) in hits {
         app.hit(rect, h);

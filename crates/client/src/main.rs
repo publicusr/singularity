@@ -20,6 +20,7 @@ mod design;
 mod gesture;
 mod gfx;
 mod home;
+mod house;
 mod jam;
 mod keymap;
 mod layout;

@@ -89,6 +89,15 @@ impl Theme {
         r[i].lerp(r[(i + 1).min(r.len() - 1)], f)
     }
 
+    /// The title of the `i`-th Pane while it isn't lit: quiet, in its own frame's colour where the Panes have their own.
+    pub fn quiet_title(&self, i: usize) -> Style {
+        self.s(if self.boxes.is_empty() { self.dim } else { self.pane_border(i).lerp(self.fg, 0.45) })
+    }
+    /// The buttons in a Pane's title: quieter than the title itself.
+    pub fn title_button(&self, lit: bool) -> Style {
+        self.s(if lit { self.dim } else { self.border.lerp(self.dim, 0.55) })
+    }
+
     /// The border colour of the `i`-th Pane.
     pub fn pane_border(&self, i: usize) -> Rgb {
         if self.boxes.is_empty() { self.border } else { self.boxes[i % self.boxes.len()] }
@@ -161,11 +170,11 @@ const COCKPIT: [CockpitVariant; 5] = [
     ("cockpit-mono", "Cockpit · mono", [0x3a3a3a, 0x9a9a9a, 0xf0f0f0], [0x2e2e2e, 0x343434, 0x2e2e2e, 0x383838], 0xf0f0f0),
 ];
 
-/// Terminal's variants: name, accent, foreground, border.
-const TERMINAL: [(&str, &str, u32, u32, u32); 3] = [
-    ("terminal-green", "Terminal · phosphor green", 0x33ff66, 0x7dff9a, 0x15401f),
-    ("terminal-amber", "Terminal · amber CRT", 0xffb000, 0xffd27a, 0x4a3300),
-    ("terminal-ice", "Terminal · ice", 0x5fd7ff, 0xa8ecff, 0x123a4a),
+/// Terminal's variants: name, accent, foreground, dim (bright enough for a row its scan lines darken), border.
+const TERMINAL: [(&str, &str, u32, u32, u32, u32); 3] = [
+    ("terminal-green", "Terminal · phosphor green", 0x33ff66, 0x7dff9a, 0x35b559, 0x15401f),
+    ("terminal-amber", "Terminal · amber CRT", 0xffb000, 0xffd27a, 0xd19000, 0x4a3300),
+    ("terminal-ice", "Terminal · ice", 0x5fd7ff, 0xa8ecff, 0x4aa8c7, 0x123a4a),
 ];
 
 /// Palettes any design can wear (the Theme picker lists them for every design; `t` goes through them after the design's
@@ -208,7 +217,7 @@ pub fn builtin(id: &str) -> Option<Theme> {
         name: name.into(),
         bg: BLACK,
         fg: h(0xd6d6d6),
-        dim: h(0x585858),
+        dim: h(0x767676),
         accent: h(0xf2d3a0),
         accent2: h(0x8fb8ff),
         border: h(0x2a2a2a),
@@ -227,7 +236,7 @@ pub fn builtin(id: &str) -> Option<Theme> {
         // cream + ice: the colours of the disk itself (blackbody cream, Doppler-blue approaching side)
         "event-horizon" => Some(Theme {
             fg: h(0xe8e6e3),
-            dim: h(0x5f5d5a),
+            dim: h(0x7a7773),
             accent2: h(0x9cc4ff),
             border: h(0x1e1e1e),
             border_focus: h(0x6b6250),
@@ -253,7 +262,7 @@ pub fn builtin(id: &str) -> Option<Theme> {
             if let Some((id, name, ramp, boxes, acc)) = COCKPIT.iter().find(|c| c.0 == id) {
                 return Some(Theme {
                     fg: h(0xcccccc),
-                    dim: h(0x6a6a6a),
+                    dim: h(0x7a7a7a),
                     accent: h(*acc),
                     accent2: h(ramp[2]),
                     border: h(boxes[3]),
@@ -283,11 +292,11 @@ pub fn builtin(id: &str) -> Option<Theme> {
                     ..plain(id, name)
                 });
             }
-            let (id, name, acc, fg, bord) = TERMINAL.iter().find(|t| t.0 == id)?;
+            let (id, name, acc, fg, dim, bord) = TERMINAL.iter().find(|t| t.0 == id)?;
             let a = h(*acc);
             Some(Theme {
                 fg: h(*fg),
-                dim: a.scale(0.42),
+                dim: h(*dim),
                 accent: a,
                 accent2: h(*fg).lerp(h(0xffffff), 0.4),
                 border: h(*bord),
@@ -445,6 +454,21 @@ mod tests {
         };
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// D99: everything a built-in Theme writes in words reads on its background (4.5:1), on Terminal's darker rows too.
+    #[test]
+    fn every_builtins_words_are_readable_on_its_background() {
+        for id in builtin_ids() {
+            let t = builtin(id).unwrap();
+            let title = |i| match t.quiet_title(i).fg { Some(Color::Rgb(r, g, b)) => Rgb(r, g, b), c => panic!("{id}: {c:?}") };
+            for (what, c) in [("fg", t.fg), ("dim", t.dim)].into_iter().chain((0..4).map(|i| ("title", title(i)))) {
+                let c = if t.scanlines { c.scale(crate::ui::SCANLINE) } else { c };
+                assert!(contrast(c, t.bg) >= 4.5, "{id}: {what} {:.2}", contrast(c, t.bg));
+            }
+        }
+        // a user's Theme keeps the dim it was written with
+        assert_eq!(parse_file("mine", "[colors]\ndim = \"#404040\"\n").unwrap().dim, Rgb::hex(0x404040));
     }
 
     #[test]

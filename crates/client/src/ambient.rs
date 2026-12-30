@@ -5,6 +5,7 @@
 //! - **glow** (side Slots): the cover, with its colour bleeding out into the Pane
 
 use crate::app::App;
+use crate::house;
 use crate::theme::{Rgb, Theme};
 use crate::ui::text;
 use ratatui::buffer::Buffer;
@@ -264,7 +265,7 @@ pub fn pixel_line(buf: &mut Buffer, x: u16, y: u16, w: u16, line: &[char], s: u1
 /// size when it fits with room around it, else the small size, scrolling when even that is too long. It doesn't
 /// grow to fill a big Pane (the owner, 2026-11-06: filling it was too big).
 pub fn marquee(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     if w < 8 || r.height == 0 {
         return;
     }
@@ -485,28 +486,15 @@ const GLOW_ID: u32 = 3;
 /// The song under the cover: on one line when it fits, else the title over the artists; beside the cover when the
 /// Pane has no row under it (a wide, short Pane).
 fn glow_label(buf: &mut Buffer, r: Rect, cover: Rect, item: &singularity_proto::Item, th: &Theme) {
-    let clip = |s: &str, w: u16| -> String {
-        if s.width() as u16 <= w {
-            return s.to_string();
-        }
-        let mut out = String::new();
-        for c in s.chars() {
-            if out.width() + c.to_string().width() + 1 > w as usize {
-                break;
-            }
-            out.push(c);
-        }
-        out + "…"
-    };
     let artists = item.artists.join(", ");
     let ly = cover.bottom() + 1;
     let room = r.width.saturating_sub(2);
     if ly < r.bottom() {
         let one = format!("{} · {}", item.name, artists);
-        let lines: Vec<(String, Style)> = if one.width() as u16 <= room || ly + 1 >= r.bottom() || artists.is_empty() {
-            vec![(clip(&one, room), th.s(th.fg))]
+        let lines: Vec<(std::borrow::Cow<str>, Style)> = if one.width() as u16 <= room || ly + 1 >= r.bottom() || artists.is_empty() {
+            vec![(house::clip(&one, room), th.s(th.fg))]
         } else {
-            vec![(clip(&item.name, room), th.s(th.fg).add_modifier(Modifier::BOLD)), (clip(&artists, room), th.s(th.dim))]
+            vec![(house::clip(&item.name, room), th.s(th.fg).add_modifier(Modifier::BOLD)), (house::clip(&artists, room), th.s(th.dim))]
         };
         for (i, (l, st)) in lines.iter().enumerate() {
             let lw = l.width() as u16;
@@ -519,9 +507,9 @@ fn glow_label(buf: &mut Buffer, r: Rect, cover: Rect, item: &singularity_proto::
     let lw = r.right().saturating_sub(lx + 1);
     if lw >= 8 {
         let y = cover.y + cover.height.saturating_sub(2) / 2;
-        text(buf, lx, y, lw, &clip(&item.name, lw), th.s(th.fg).add_modifier(Modifier::BOLD));
+        text(buf, lx, y, lw, &house::clip(&item.name, lw), th.s(th.fg).add_modifier(Modifier::BOLD));
         if y + 1 < r.bottom() {
-            text(buf, lx, y + 1, lw, &clip(&artists, lw), th.s(th.dim));
+            text(buf, lx, y + 1, lw, &house::clip(&artists, lw), th.s(th.dim));
         }
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::app::{App, Hit, Page};
 use crate::home::HomeView;
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -44,16 +45,6 @@ impl ArtistView {
     }
 }
 
-fn clip(s: &str, w: u16) -> String {
-    let w = w as usize;
-    if s.chars().count() <= w {
-        return s.to_string();
-    }
-    let mut o: String = s.chars().take(w.saturating_sub(1)).collect();
-    o.push('…');
-    o
-}
-
 /// The lines above the popular tracks: Play and Follow, an empty one, "Popular".
 const ABOVE_TOP: u16 = 3;
 
@@ -69,7 +60,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         return;
     }
     let Page::Artist(mut v) = std::mem::replace(&mut app.page, Page::Home) else { return };
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     // (the name is the Pane's title)
     let Some(page) = v.page.clone() else {
         text(buf, x, r.y, w, if app.page_has_failed(&v.uri) { "loading failed" } else { "loading…" }, th.s(th.dim));
@@ -107,11 +98,10 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let num = if now { "  ♪".to_string() } else { format!("{:>3}", i + 1) };
             text(buf, x, y, 4, &num, th.s(if now { th.accent } else { th.dim }).bg(bg));
             let tw = (w.saturating_sub(12)) * 6 / 10;
-            text(buf, x + 5, y, tw, &clip(&t.name, tw.saturating_sub(1)), th.s(if now { th.accent } else { th.fg }).bg(bg));
+            text(buf, x + 5, y, tw, &house::clip(&t.name, tw.saturating_sub(1)), th.s(if now { th.accent } else { th.fg }).bg(bg));
             let aw = w.saturating_sub(14 + tw);
-            text(buf, x + 5 + tw, y, aw, &clip(&t.album, aw.saturating_sub(1)), th.s(th.dim).bg(bg));
-            let d = t.duration_ms / 1000;
-            text(buf, x + w - 8, y, 6, &format!("{:>2}:{:02}", d / 60, d % 60), th.s(th.dim).bg(bg));
+            text(buf, x + 5 + tw, y, aw, &house::clip(&t.album, aw.saturating_sub(1)), th.s(th.dim).bg(bg));
+            house::right(buf, x + w - 2, y, &house::time(t.duration_ms), th.s(th.dim).bg(bg));
             app.hit(Rect::new(x, y, w, 1), Hit::TopTrack(i));
             let liked = app.is_saved(&t.uri);
             let (hr, h) = crate::saved::heart(buf, x + w - 1, y, &t.uri, &t.name, liked, bg, th);

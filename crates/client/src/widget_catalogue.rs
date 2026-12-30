@@ -5,6 +5,7 @@
 //! `layouts`, `panemenu`, `arrangement`, `layout`, `app`) ask here.
 
 use crate::app::{Action, App, Hit};
+use crate::house::inset;
 use crate::layout::{MIN_H, MIN_W, WELL_ASPECT};
 use crate::pane::Widget;
 use crate::theme::Theme;
@@ -79,9 +80,9 @@ pub fn facts(w: Widget) -> Facts {
     // the meters and the ambient Visuals still read in the smallest Pane with two rows inside
     const VISUAL: (u16, u16) = (MIN_W, MIN_H + 1);
     match w {
-        Fft => plain("fft", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::spectrum(b, i, &a.meters, t)),
-        Loudness => plain("loudness", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::loudness(b, i, &a.meters, t)),
-        Levels => plain("levels", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::levels(b, i, a, t)),
+        Fft => plain("fft", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::spectrum(b, inset(i), &a.meters, t)),
+        Loudness => plain("loudness", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::meters::loudness(b, inset(i), &a.meters, t)),
+        Levels => plain("levels", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::levels(b, inset(i), a, t)),
         Scope => plain("osc", (20, 6), Some(Instruments), MOVES, |b, _, i, a, t| crate::osc::draw(b, i, a, t)),
         Rain => plain("rain", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::rain(b, i, a, t)),
         Starfield => plain("starfield", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::ambient::starfield(b, i, a, t)),

@@ -1,6 +1,7 @@
 //! Getting started and staying healthy (#5): the first-run setup wizard, the health check, and the stream stats Pane.
 
 use crate::app::{App, Link};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::text;
 use ratatui::buffer::Buffer;
@@ -370,9 +371,9 @@ fn wrapped(buf: &mut Buffer, x: u16, mut y: u16, w: u16, bottom: u16, words: &st
 /// The stream Pane with room: the badge, the bitrate as a figure, a gauge against lossy's best and a CD, the format
 /// in columns, the download speed with a graph of it against what the stream needs, and the device at the bottom.
 fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let bottom = r.bottom();
-    let mut y = r.y;
+    let mut y = house::below_air(r).y;
     // the badge, and the format beside it
     let (label, col) = badge(app, s, th);
     let bw = label.chars().count() as u16;
@@ -393,7 +394,7 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
         }
         let need = app.need_kbps().unwrap_or(0);
         if need > 0 {
-            text(buf, side, y + 2, sw, &format!("needs {need} kB/s"), th.s(th.border));
+            text(buf, side, y + 2, sw, &format!("needs {need} kB/s"), th.s(th.dim));
         }
     }
     y += 4;
@@ -406,7 +407,7 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
             text(buf, tx, y + 1, 1, "╵", th.s(th.border));
             let nw = name.chars().count() as u16;
             let lx = tx.saturating_sub(nw / 2).max(x).min((x + w).saturating_sub(nw));
-            text(buf, lx, y + 2, nw, name, th.s(th.border));
+            text(buf, lx, y + 2, nw, name, th.s(th.dim));
         }
     }
     y += 4;
@@ -440,7 +441,7 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
             let v = if short { format!("{k} kB/s, need {need}") } else { format!("{k} kB/s") };
             text(buf, x + 9, y, w.saturating_sub(9), &v, th.s(if short { th.error } else { th.fg }).add_modifier(Modifier::BOLD));
         } else {
-            text(buf, x + 9, y, w.saturating_sub(9), "not measured lately", th.s(th.border));
+            text(buf, x + 9, y, w.saturating_sub(9), "not measured lately", th.s(th.dim));
         }
         let stalls = d.stalls_last_minute(now);
         if stalls > 0 {
@@ -470,9 +471,9 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
                         text(buf, gx, ny, 1, "┄", th.s(th.border));
                     }
                 }
-                text(buf, gr.right() + 1, ny, 6, "need", th.s(th.border));
+                text(buf, gr.right() + 1, ny, 6, "need", th.s(th.dim));
             }
-            text(buf, gr.right() + 1, y, 6, &format!("{}", peak as u32), th.s(th.border));
+            text(buf, gr.right() + 1, y, 6, &format!("{}", peak as u32), th.s(th.dim));
             y += gh;
         }
     }
@@ -487,7 +488,7 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
             if !version.is_empty() && dw + version.chars().count() as u16 + 9 <= w {
                 let vw = version.chars().count() as u16;
                 text(buf, x + w - vw - 6, by, 6, "build ", th.s(th.dim));
-                text(buf, x + w - vw, by, vw, version, th.s(th.border));
+                text(buf, x + w - vw, by, vw, version, th.s(th.dim));
             }
         }
     }
@@ -500,9 +501,9 @@ fn draw_stream_large(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, th: &
 /// The stream Pane at the size most Designs give it (a side Pane): the badge and format, the bitrate as a figure when
 /// it fits, a gauge up to CD quality, the download with a graph of it, and the device at the bottom.
 fn draw_stream_medium(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, graph_max: u16, th: &Theme) {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let bottom = r.bottom();
-    let mut y = r.y;
+    let mut y = house::below_air(r).y;
     let (label, col) = badge(app, s, th);
     let bw = label.chars().count() as u16;
     text(buf, x, y, bw.min(w), label, th.chip(col));
@@ -538,7 +539,7 @@ fn draw_stream_medium(buf: &mut Buffer, r: Rect, app: &App, s: &StreamInfo, grap
         let (v, st) = match fresh {
             Some(k) if need > 0 && k < need => (format!("{k} kB/s, need {need}"), th.s(th.error)),
             Some(k) => (format!("{k} kB/s"), th.s(th.fg)),
-            None => ("not measured lately".to_string(), th.s(th.border)),
+            None => ("not measured lately".to_string(), th.s(th.dim)),
         };
         text(buf, x + 9, y, w.saturating_sub(9), &v, st.add_modifier(Modifier::BOLD));
         y += 1;
@@ -620,7 +621,7 @@ impl Flow {
 /// Returns how wide its columns are, from the first one's start to the end of the widest row in the last, when it
 /// took more than one.
 fn draw_stream_compact(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) -> Option<u16> {
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let mut y = r.y;
     let mut flow = Flow { x, y: r.y + 2, top: (r.y + 2).min(r.bottom().saturating_sub(1)), col_w: COMPACT_COL, r, end: x };
     let row = |buf: &mut Buffer, flow: &mut Flow, k: &str, v: &str, st| flow.row(buf, k, v, st, th);
@@ -761,7 +762,7 @@ pub fn draw_health(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) {
         scroll.draw(buf, body, |buf, body| health_body(buf, body, app, th));
     }
     let foot = "Soloist takes its key only on its command line: `ps` shows it to local users.";
-    text(buf, x, inner.bottom().saturating_sub(2), w, foot, th.s(th.border));
+    text(buf, x, inner.bottom().saturating_sub(2), w, foot, th.s(th.dim));
     text(buf, x, inner.bottom().saturating_sub(1), w, "Esc closes · refreshes every few seconds", th.s(th.dim));
 }
 
@@ -946,7 +947,7 @@ mod tests {
         assert!(left >= 10 && left.abs_diff(right) <= 2, "wide-short: {left} columns left of it, {right} right");
         // a short side Pane of the middle size, and a tiny one: as before, from the top left
         let (over, under, left, _) = margins(30, 14);
-        assert_eq!((over, under, left), (0, 0, 1), "a side Pane: from the top, the device at the bottom");
+        assert_eq!((over, under, left), (1, 0, 1), "a side Pane: from the top, the device at the bottom");
         let (over, _, left, _) = margins(18, 4);
         assert_eq!((over, left), (0, 1), "tiny");
     }

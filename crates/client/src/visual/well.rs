@@ -34,7 +34,7 @@ pub fn draw(buf: &mut Buffer, outer: Rect, app: &mut App, th: &Theme) {
     if app.idle_secs().is_some() {
         crate::visual::idle::empty_well(buf, inside, th);
         warped_frame(buf, outer, 0.0, [th.border, th.dim]);
-        text(buf, outer.x + 2, outer.y, 14, " gravity well ", th.s(th.accent));
+        text(buf, outer.x + 2, outer.y, 14, " gravity well ", th.s(th.dim));
         return;
     }
     let inner = picture(inside, app.cell_aspect());
@@ -44,7 +44,7 @@ pub fn draw(buf: &mut Buffer, outer: Rect, app: &mut App, th: &Theme) {
     }
     let focused = app.highlighted().is_some_and(|p| app.layout.widget_in(p) == Some(crate::layout::Widget::Well));
     warped_frame(buf, outer, 0.5 + app.hole.bass() * 0.9, if focused { [th.border_focus, th.accent] } else { [th.border, th.dim] });
-    text(buf, outer.x + 2, outer.y, 14, " gravity well ", if focused { th.title() } else { th.s(th.accent) });
+    text(buf, outer.x + 2, outer.y, 14, " gravity well ", if focused { th.title() } else { th.s(th.dim) });
     look_label(buf, outer, app, th);
 }
 

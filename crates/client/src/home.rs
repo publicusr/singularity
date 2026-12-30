@@ -6,6 +6,7 @@
 
 use crate::app::{App, Hit};
 use crate::gfx::{self, ImageKey};
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -367,17 +368,6 @@ impl HomeView {
     }
 }
 
-/// Shorten to `w` columns with an ellipsis.
-fn clip_text(s: &str, w: u16) -> String {
-    let w = w as usize;
-    if s.chars().count() <= w {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// Home's own feed.
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let Some(feed) = app.home.take() else { return };
@@ -421,7 +411,7 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
         if let Some(t) = &row.title {
             if on(cy) {
                 let ty = cy as u16;
-                text(buf, x0, ty, r.width.saturating_sub(10), &clip_text(t, r.width.saturating_sub(10)), th.title());
+                text(buf, x0, ty, r.width.saturating_sub(10), &house::clip(t, r.width.saturating_sub(10)), th.title());
                 if row.kind == RowKind::Shelf && row.cards.len() > row.per_view {
                     let first = view.first(row.cards[0].shelf);
                     let (lx, rx) = (r.right().saturating_sub(6), r.right().saturating_sub(3));
@@ -454,7 +444,7 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
                 let cw = m.tile_cover_w.min(tile_w);
                 let tw = tile_w.saturating_sub(cw + 1);
                 let bg = if selected { th.selection.color() } else { th.bg.color() };
-                for (dy, line, st) in [(0, clip_text(&card.name, tw), name_st), (1, clip_text(sub, tw), th.s(th.dim))] {
+                for (dy, line, st) in [(0, house::clip(&card.name, tw), name_st), (1, house::clip(sub, tw), th.s(th.dim))] {
                     if on(cy + dy) {
                         let ly = (cy + dy) as u16;
                         if selected {
@@ -477,12 +467,13 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
                     k => k.chars().take(1).flat_map(char::to_uppercase).chain(k.chars().skip(1)).collect(),
                 };
                 let mark = if selected { "▸ " } else { "" };
+                let name = format!("{mark}{}", card.name);
                 let lines = [
-                    (clip_text(&format!("{mark}{}", card.name), tw), name_st),
-                    (clip_text(&card.subtitle, tw), th.s(th.dim)),
-                    (clip_text(&kind, tw), th.s(th.dim)),
-                    (String::new(), th.s(th.dim)),
-                    (clip_text(if card.kind == "track" { "Enter plays" } else { "Enter opens" }, tw), th.s(th.border)),
+                    (house::clip(&name, tw), name_st),
+                    (house::clip(&card.subtitle, tw), th.s(th.dim)),
+                    (house::clip(&kind, tw), th.s(th.dim)),
+                    ("".into(), th.s(th.dim)),
+                    (house::clip(if card.kind == "track" { "Enter plays" } else { "Enter opens" }, tw), th.s(th.dim)),
                 ];
                 // centred on the cover when it is taller than the details
                 let top = cy + (m.cover_h.saturating_sub(lines.len() as u16) / 2) as i32;
@@ -501,10 +492,10 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
                 let ty = cy + m.cover_h as i32;
                 let mark = if selected { "▸ " } else { "" };
                 if on(ty) {
-                    text(buf, x, ty as u16, m.card_w, &clip_text(&format!("{mark}{}", card.name), m.card_w), name_st);
+                    text(buf, x, ty as u16, m.card_w, &house::clip(&format!("{mark}{}", card.name), m.card_w), name_st);
                 }
                 if on(ty + 1) {
-                    text(buf, x, ty as u16 + 1, m.card_w, &clip_text(sub, m.card_w), th.s(th.dim));
+                    text(buf, x, ty as u16 + 1, m.card_w, &house::clip(sub, m.card_w), th.s(th.dim));
                 }
                 if let Some(hr) = clip(x, cy, m.card_w, m.cover_h + 2) {
                     app.hit(hr, Hit::Card(*cref));
@@ -737,7 +728,7 @@ mod tests {
 
     #[test]
     fn clip_adds_an_ellipsis() {
-        assert_eq!(clip_text("Daily Mix 1", 20), "Daily Mix 1");
-        assert_eq!(clip_text("Daily Mix 1", 6), "Daily…");
+        assert_eq!(house::clip("Daily Mix 1", 20), "Daily Mix 1");
+        assert_eq!(house::clip("Daily Mix 1", 6), "Daily…");
     }
 }

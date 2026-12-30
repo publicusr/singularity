@@ -1,6 +1,7 @@
 //! Rendering: the Screen plan painted (`screen_plan`), plus the hit boxes the Widgets register as they draw.
 
 use crate::app::{Action, App, Hit, Link, Menu, Modal, Page};
+use crate::house;
 use crate::layout::Widget;
 use crate::screen_plan::{Drag, PanePlan, Rows, ScreenPlan};
 use crate::scrub::{self, Bar};
@@ -139,6 +140,9 @@ fn opaque_overlays(buf: &mut Buffer, overlays: &[Rect], th: &Theme) {
     }
 }
 
+/// How bright a scan line's dark row is.
+pub const SCANLINE: f32 = 0.75;
+
 /// Every other row a little dimmer, like a CRT (Terminal's themes).
 fn scanlines(buf: &mut Buffer, r: Rect) {
     for y in (r.y..r.bottom()).filter(|y| y % 2 == 1) {
@@ -146,7 +150,7 @@ fn scanlines(buf: &mut Buffer, r: Rect) {
             if let Some(c) = buf.cell_mut((x, y))
                 && let ratatui::style::Color::Rgb(r, g, b) = c.fg
             {
-                c.set_fg(ratatui::style::Color::Rgb((r as f32 * 0.75) as u8, (g as f32 * 0.75) as u8, (b as f32 * 0.75) as u8));
+                c.set_fg(Rgb(r, g, b).scale(SCANLINE).color());
             }
         }
     }
@@ -337,7 +341,7 @@ fn menu(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let items = m.items.clone();
     let selected = m.selected;
     f.render_widget(Clear, r);
-    let block = Block::default().borders(Borders::ALL).border_set(ratatui::symbols::border::ROUNDED).border_style(th.s(th.accent)).style(th.base());
+    let block = Block::default().borders(Borders::ALL).border_set(th.borders).border_style(th.s(th.accent)).style(th.base());
     let inner = block.inner(r);
     f.render_widget(block, r);
     // a menu taller than the screen scrolls with its selection
@@ -402,13 +406,13 @@ fn top_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
 
 /// The × that closes a Pane, at `r` in its title bar.
 fn close_button(buf: &mut Buffer, r: Rect, th: &Theme, focused: bool) {
-    text(buf, r.x, r.y, 3, " × ", th.s(if focused { th.accent } else { th.dim }));
+    text(buf, r.x, r.y, 3, " × ", th.title_button(focused));
 }
 
 /// Arrange mode's split button (D87), at `r` left of the × (or where it would be): a new empty Pane, the way the Pane
 /// menu's Split row splits it first.
 fn split_button(buf: &mut Buffer, r: Rect, th: &Theme, focused: bool) {
-    text(buf, r.x, r.y, 3, " ⊞ ", th.s(if focused { th.accent } else { th.dim }));
+    text(buf, r.x, r.y, 3, " ⊞ ", th.title_button(focused));
 }
 
 fn panes(f: &mut Frame, plan: &ScreenPlan, app: &mut App, th: &Theme) {
@@ -429,7 +433,7 @@ fn panes(f: &mut Frame, plan: &ScreenPlan, app: &mut App, th: &Theme) {
 /// its Widget can be drawn in, it is just its frame.
 fn pane(f: &mut Frame, app: &mut App, th: &Theme, p: &PanePlan) {
     let (w, rect, t) = (p.pane.widget, p.rect, &p.title);
-    let title_st = if t.lit { th.title() } else { th.s(th.accent) };
+    let title_st = if t.lit { th.title() } else { th.quiet_title(p.index) };
     // (an empty Pane has no title at all)
     let spans = if w.is_some() { vec![Span::styled(t.lead.as_str(), title_st), Span::styled(t.text.as_str(), title_st)] } else { vec![] };
     let block = Block::default()
@@ -473,7 +477,7 @@ fn pane(f: &mut Frame, app: &mut App, th: &Theme, p: &PanePlan) {
         text(buf, x + 3, y, 1, "→", on(!app.forward.is_empty()));
         text(buf, x + 4, y, 1, " ", title_st);
     } else if let Some(r) = t.swap {
-        text(f.buffer_mut(), r.x, r.y, 5, " ◂ ▸ ", th.s(if p.focused { th.accent } else { th.dim }));
+        text(f.buffer_mut(), r.x, r.y, 5, " ◂ ▸ ", th.title_button(p.focused));
     }
     buttons(f.buffer_mut());
     match w {
@@ -631,8 +635,8 @@ fn player_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
     let bar = Rect::new(mx + 6, y + 1, mid_w.saturating_sub(12), 1);
     let seeking = scrubbing == Some(Bar::Seek);
     let buf = f.buffer_mut();
-    text(buf, mx, y + 1, 6, &fmt_ms(pos), th.s(if seeking { th.accent } else { th.dim }));
-    text(buf, bar.right() + 1, y + 1, 6, &fmt_ms(dur), th.s(th.dim));
+    text(buf, mx, y + 1, 6, &house::time(pos), th.s(if seeking { th.accent } else { th.dim }));
+    text(buf, bar.right() + 1, y + 1, 6, &house::time(dur), th.s(th.dim));
     let (full, tip) = scrub::fill(pos, dur, bar.width);
     for x in 0..bar.width {
         let (ch, col) = if x < full { ("━", th.accent) } else if x == full && tip { ("╸", th.accent) } else { ("─", th.border) };
@@ -640,7 +644,7 @@ fn player_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
     }
     if seeking {
         // the target time floats above the knob while dragging
-        let label = format!(" {} ", fmt_ms(pos));
+        let label = format!(" {} ", house::time(pos));
         let w = label.chars().count() as u16;
         let kx = (bar.x + full.min(bar.width.saturating_sub(1))).saturating_sub(w / 2).clamp(bar.x, bar.right().saturating_sub(w));
         text(buf, kx, y, w, &label, th.chip(th.accent));
@@ -665,12 +669,6 @@ fn player_bar(f: &mut Frame, r: Rect, app: &mut App, th: &Theme) {
         app.hit(vbar, Hit::Bar(Bar::Volume, vbar));
     }
 }
-
-fn fmt_ms(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 
 /// Shows as many hints as fit; when space runs out, the least important go first
 /// (play/pause, palette, help and quit always stay).
@@ -728,7 +726,7 @@ pub fn popup(buf: &mut Buffer, r: Rect, th: &Theme, title: &str) -> Rect {
 fn overlay_block<'a>(th: &Theme, title: &'a str) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
-        .border_set(ratatui::symbols::border::ROUNDED)
+        .border_set(th.borders)
         .border_style(th.s(th.accent))
         .title(Span::styled(format!(" {title} "), th.title()))
         .style(th.base())
@@ -773,8 +771,7 @@ fn home_status(buf: &mut Buffer, r: Rect, app: &App, th: &Theme) -> bool {
         (Some(CatalogueStatus::Ready { .. }), Some(_)) => "your Home is empty right now",
         (None, _) => "Home appears once the Catalogue is connected",
     };
-    let w = m.chars().count() as u16;
-    text(buf, r.x + r.width.saturating_sub(w) / 2, r.y + r.height / 2, r.width, m, th.s(th.dim));
+    house::empty(buf, r, m, th);
     true
 }
 
@@ -1146,7 +1143,7 @@ mod tests {
         }
         assert!(sent(&mut rx).is_empty(), "no seeks while dragging");
         let s = render(&mut app, 120, 40);
-        let target = fmt_ms(start + 7000);
+        let target = house::time(start + 7000);
         assert!(s.lines().nth(row as usize - 1).unwrap().contains(&format!(" {target} ")), "tooltip with {target} above the bar:\n{s}");
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x0 + 7.0, row, false);
         assert_eq!(sent(&mut rx), vec![Command::Seek { position_ms: start + 7000 }]);
@@ -1907,7 +1904,7 @@ mod tests {
         let region = |r: Rect| s.lines().skip(r.y as usize + 1).take(r.height as usize - 2).map(|l| l.chars().skip(r.x as usize + 1).take(r.width as usize - 2).collect::<String>()).collect::<Vec<_>>().join("\n");
         assert!(region(pane(Widget::Fft)).contains('█'), "{}", region(pane(Widget::Fft)));
         let loud = region(pane(Widget::Loudness));
-        assert!(loud.starts_with("L ▬") && loud.contains('█'), "{loud}");
+        assert!(loud.starts_with(" L ▬") && loud.contains('█'), "{loud}");
         // the loudness Pane follows the real output level, not the gained one
         app.meters = Default::default();
         app.meters.push(singularity_proto::SpectrumFrame { bands: vec![200; 64], level: 230, vu: [230, 230], out_vu: [20, 20], ..Default::default() });

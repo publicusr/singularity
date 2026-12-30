@@ -3,6 +3,7 @@
 
 use crate::app::{App, Hit};
 use crate::home::HomeView;
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
@@ -337,16 +338,6 @@ pub fn save_recent(recent: &[String]) {
     }
 }
 
-fn clip(s: &str, w: u16) -> String {
-    let w = w as usize;
-    if s.chars().count() <= w {
-        return s.to_string();
-    }
-    let mut o: String = s.chars().take(w.saturating_sub(1)).collect();
-    o.push('…');
-    o
-}
-
 /// The search bar (D70, D72): one filled line, the same on Home and on the Search page, so opening Search brings it
 /// to life in place, on the first line of `r`. `active` shows the cursor; `hint` sits at the right when there is room.
 pub fn bar(buf: &mut Buffer, r: Rect, query: &str, active: bool, hint: &str, th: &Theme) {
@@ -379,7 +370,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         return;
     }
     let mut v = std::mem::take(&mut app.search);
-    let (x, w) = (r.x + 1, r.width.saturating_sub(2));
+    let (x, w) = house::sides(r);
     let focused = app.is_focused(crate::layout::Widget::Home);
     // the query, in the same bar Home shows
     bar(buf, Rect::new(x, r.y, w, 1), v.query(), focused, "Tab: filter · Esc: back", th);
@@ -419,7 +410,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 }
                 let sel = focused && i == v.recent_sel;
                 let st = if sel { th.s(th.accent).bg(th.selection.color()) } else { th.s(th.fg) };
-                text(buf, x, y, w, &format!("  {}", clip(q, w.saturating_sub(2))), st);
+                text(buf, x, y, w, &format!("  {}", house::clip(q, w.saturating_sub(2))), st);
                 hits.push((Rect::new(x, y, w, 1), Hit::Recent(i)));
                 y += 1;
             }
@@ -468,7 +459,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 // and a song's ♥ (owner: a tiny Home's results were only "…")
                 if w < NARROW_W {
                     let nw = w.saturating_sub(3);
-                    text(buf, x + 1, y, nw, &clip(&t.name, nw), th.s(if now { th.accent } else { th.fg }).bg(bg));
+                    text(buf, x + 1, y, nw, &house::clip(&t.name, nw), th.s(if now { th.accent } else { th.fg }).bg(bg));
                     if !episodes {
                         hits.push(crate::saved::heart(buf, x + w - 1, y, &t.uri, &t.name, app.is_saved(&t.uri), bg, th));
                     }
@@ -476,9 +467,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                     continue;
                 }
                 let nw = w.saturating_sub(8) / 2;
-                text(buf, x + 1, y, nw, &clip(&t.name, nw.saturating_sub(1)), th.s(if now { th.accent } else { th.fg }).bg(bg));
+                text(buf, x + 1, y, nw, &house::clip(&t.name, nw.saturating_sub(1)), th.s(if now { th.accent } else { th.fg }).bg(bg));
                 let aw = w.saturating_sub(10 + nw);
-                text(buf, x + 1 + nw, y, aw, &clip(&t.artists.join(", "), aw.saturating_sub(1)), th.s(th.dim).bg(bg));
+                text(buf, x + 1 + nw, y, aw, &house::clip(&t.artists.join(", "), aw.saturating_sub(1)), th.s(th.dim).bg(bg));
                 // the artists open their pages
                 let mut ax = x + 1 + nw;
                 for (k, (name, uri)) in t.artists.iter().zip(&t.artist_uris).enumerate() {
@@ -492,16 +483,15 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                     hits.push((Rect::new(ax, y, lw, 1), Hit::Link(singularity_proto::Link { name: name.clone(), uri: uri.clone() })));
                     ax += lw;
                 }
-                let d = t.duration_ms / 1000;
                 if episodes {
                     // an episode: how far you are and how long, where a song has its time and ♥
                     let p = crate::tracks::progress_label(t.progress, t.duration_ms);
                     let pw = p.chars().count() as u16;
-                    let tail = format!("{:>3} min", (d / 60).max(1));
-                    text(buf, x + w - 8 - pw - 2, y, pw, &p, th.s(if t.progress.is_some_and(|p| p.done) { th.border } else { th.accent2 }).bg(bg));
+                    let tail = format!("{:>3} min", (t.duration_ms / 60_000).max(1));
+                    text(buf, x + w - 8 - pw - 2, y, pw, &p, th.s(if t.progress.is_some_and(|p| p.done) { th.dim } else { th.accent2 }).bg(bg));
                     text(buf, x + w - 8, y, 8, &tail, th.s(th.dim).bg(bg));
                 } else {
-                    text(buf, x + w - 8, y, 6, &format!("{:>2}:{:02}", d / 60, d % 60), th.s(th.dim).bg(bg));
+                    house::right(buf, x + w - 2, y, &house::time(t.duration_ms), th.s(th.dim).bg(bg));
                     hits.push(crate::saved::heart(buf, x + w - 1, y, &t.uri, &t.name, app.is_saved(&t.uri), bg, th));
                 }
                 y += 1;

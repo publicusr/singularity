@@ -111,12 +111,6 @@ fn the_author_tag_names_the_first_author_whole_and_never_all_of_them() {
     }
 }
 
-#[test]
-fn a_tag_too_long_for_its_column_ends_in_an_ellipsis() {
-    assert_eq!(clip("Listen free until Oct 31 · Ada Quill", 12), "Listen free…");
-    assert_eq!((clip("Nova Drift", 10), clip("Nova Drift", 30), clip("Nova", 0)), ("Nova Drift".into(), "Nova Drift".into(), String::new()));
-}
-
 fn app(items: usize) -> App {
     let (tx, rx) = tokio::sync::mpsc::channel(4096);
     std::mem::forget(rx);

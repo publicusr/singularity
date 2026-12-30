@@ -5,6 +5,7 @@
 use crate::app::{Action, App, Hit};
 use crate::scrub::Bar;
 use crate::scrub;
+use crate::house;
 use crate::theme::Theme;
 use crate::ui::text;
 use ratatui::buffer::Buffer;
@@ -19,26 +20,6 @@ pub const MIN_H: u16 = 14;
 
 pub fn wanted(area: Rect) -> bool {
     area.width < MIN_W || area.height < MIN_H
-}
-
-fn fmt_ms(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
-fn clip(s: &str, w: usize) -> String {
-    if s.width() <= w {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for c in s.chars() {
-        if out.width() + c.to_string().width() + 1 > w {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
 }
 
 /// ◀ ▶ ▶|: drawn at (x, y), each with its hit; returns the width used.
@@ -74,7 +55,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let (title, artists) = item.as_ref().map(|i| (i.name.clone(), i.artists.join(", "))).unwrap_or_else(|| ("nothing playing".into(), String::new()));
     let pos = app.display_position(singularity_proto::now_ms());
     let dur = item.as_ref().map(|i| i.duration_ms).unwrap_or(0);
-    let time = format!("{} / {}", fmt_ms(pos), fmt_ms(dur));
+    let time = format!("{} / {}", house::time(pos), house::time(dur));
     let heart = item.as_ref().filter(|i| crate::saved::savable(&i.uri)).map(|i| (i.uri.clone(), i.name.clone(), app.is_saved(&i.uri)));
     let title_st = th.s(th.fg).add_modifier(Modifier::BOLD);
     match r.height {
@@ -84,7 +65,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let tw = time.width() as u16;
             let room = r.width.saturating_sub(used + if r.width >= used + tw + 12 { tw + 1 } else { 0 });
             let line = if artists.is_empty() { title } else { format!("{title} — {artists}") };
-            text(buf, r.x + used, r.y, room, &clip(&line, room as usize), title_st);
+            text(buf, r.x + used, r.y, room, &house::clip(&line, room), title_st);
             if r.width >= used + tw + 12 {
                 text(buf, r.right() - tw, r.y, tw, &time, th.s(th.dim));
             }
@@ -93,13 +74,13 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let hw = if heart.is_some() { 2 } else { 0 };
             let tw = r.width.saturating_sub(hw);
             let line = if artists.is_empty() { title } else { format!("{title} — {artists}") };
-            text(buf, r.x, r.y, tw, &clip(&line, tw as usize), title_st);
+            text(buf, r.x, r.y, tw, &house::clip(&line, tw), title_st);
             if let Some((uri, name, liked)) = &heart {
                 let (hr, h) = crate::saved::heart(buf, r.right() - 1, r.y, uri, name, *liked, th.bg.color(), th);
                 app.hit(hr, h);
             }
             let used = controls(buf, r.x, r.y + 1, app, th);
-            let t = fmt_ms(pos);
+            let t = house::time(pos);
             let bar_w = r.width.saturating_sub(used + t.width() as u16 + 2);
             if bar_w >= 4 {
                 progress(buf, Rect::new(r.x + used, r.y + 1, bar_w, 1), app, th);
@@ -113,7 +94,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let w = r.width.min(60);
             let x0 = r.x + (r.width - w) / 2;
             let centre = |buf: &mut Buffer, y: u16, s: &str, st| {
-                let s = clip(s, w as usize);
+                let s = house::clip(s, w);
                 let sw = s.width() as u16;
                 text(buf, x0 + (w - sw) / 2, y, sw, &s, st);
                 x0 + (w - sw) / 2 + sw
@@ -129,7 +110,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
                 centre(buf, y0 + 1, &artists, th.s(th.dim));
             }
             if rows >= 3 {
-                let (a, b) = (fmt_ms(pos), fmt_ms(dur));
+                let (a, b) = (house::time(pos), house::time(dur));
                 let bar = Rect::new(x0 + a.width() as u16 + 1, y0 + 2, w.saturating_sub(a.width() as u16 + b.width() as u16 + 2), 1);
                 text(buf, x0, y0 + 2, a.width() as u16, &a, th.s(th.dim));
                 progress(buf, bar, app, th);
