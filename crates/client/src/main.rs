@@ -2,6 +2,7 @@
 
 mod app;
 mod openlist;
+mod osc;
 mod pane;
 mod receive;
 mod arrange;
@@ -325,18 +326,19 @@ enum Wake {
     Daemon,
 }
 
-/// The Daemon's messages, passed on to the frame loop, each but a Spectrum frame also waking it (#187: music started
-/// from a phone shows at the full rate, not after a slow frame; Spectrum frames come 30 a second and change the meters
-/// anyway).
+/// The Daemon's messages, passed on to the frame loop, each but the sound's own frames also waking it (#187: music started
+/// from a phone shows at the full rate, not after a slow frame; Spectrum and Scope frames come 30 a second each, and
+/// the Visuals draw them at their own rate).
 fn wake_on(mut daemon: tokio::sync::mpsc::Receiver<conn::ConnEvent>, wake: mpsc::Sender<Wake>) -> tokio::sync::mpsc::Receiver<conn::ConnEvent> {
     let (tx, rx) = tokio::sync::mpsc::channel(256);
     tokio::spawn(async move {
         while let Some(ev) = daemon.recv().await {
-            let spectrum = matches!(&ev, conn::ConnEvent::Msg(singularity_proto::DaemonMsg::Event(singularity_proto::Event::Spectrum(_))));
+            use singularity_proto::{DaemonMsg, Event};
+            let sound = matches!(&ev, conn::ConnEvent::Msg(DaemonMsg::Event(Event::Spectrum(_) | Event::Scope(_))));
             if tx.send(ev).await.is_err() {
                 break;
             }
-            if !spectrum {
+            if !sound {
                 let _ = wake.send(Wake::Daemon);
             }
         }

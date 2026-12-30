@@ -699,7 +699,7 @@ fn the_picker_offers_every_widget_and_says_what_a_pane_too_small_for_one_needs()
     let line = row_text(&buf, row.x, row.right(), row.y);
     assert!(line.contains(&format!("needs {kw} × {kh}")), "{line:?}");
     // one that fits says nothing
-    let j = a.widget_choices().iter().position(|c| c.widget == Widget::Scope).unwrap();
+    let j = a.widget_choices().iter().position(|c| c.widget == Widget::Rain).unwrap();
     if let Some(row) = a.hit_rect(&Hit::PickWidget(j)) {
         assert!(!row_text(&buf, row.x, row.right(), row.y).contains("needs"));
     }

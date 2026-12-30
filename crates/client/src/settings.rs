@@ -158,6 +158,8 @@ impl App {
                 let n = number(&e.value).unwrap_or(min);
                 // back onto the step grid, then one step, inside the range
                 let n = ((n / step).round() + d as f64) * step;
+                // (0.15, not 0.15000000000000002)
+                let n = (n * 1e6).round() / 1e6;
                 number_value(n.clamp(min, max), whole)
             }
         };

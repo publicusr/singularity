@@ -135,7 +135,7 @@ All of them show up in Spotify's device pickers and are driven the same way; the
 - **Jam**: `d` opens the device picker; its last row starts a Jam on this device (`j` there too). Friends scan the QR
   or open the link to add songs and skip; Enter on the row twice ends it, and the music keeps playing. Hosting needs
   Premium.
-- Keys worth knowing: Space play/pause, Shift+←/→ seek, Ctrl+K palette, Ctrl+L search, `d` devices, `v` swaps the focused Pane's Widget (on the black hole: its Disk look), `w` picks any Widget for it,
+- Keys worth knowing: Space play/pause, Shift+←/→ seek, Ctrl+K palette, Ctrl+L search, `d` devices, `v` swaps the focused Pane's Widget (on the black hole: its Disk look; on the oscilloscope: its next look), `w` picks any Widget for it,
   Alt+←/→ back/forward, `l` like, `?` help. Everything is clickable too. `q` (or Esc) quits the Client; the music
   keeps playing.
 - **Settings**: Ctrl+K → "Settings", or `~/.config/singularity/config.toml` and `keys.toml` (written with comments on
