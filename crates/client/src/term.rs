@@ -79,7 +79,7 @@ impl MouseUnits {
     pub fn measure() -> Option<MouseUnits> {
         let ws = ratatui::crossterm::terminal::window_size().ok()?;
         (ws.width > 0 && ws.height > 0 && ws.columns > 0 && ws.rows > 0)
-            .then(|| MouseUnits::Pixels { cell_w: ws.width as f64 / ws.columns as f64, cell_h: ws.height as f64 / ws.rows as f64 })
+            .then_some(MouseUnits::Pixels { cell_w: ws.width as f64 / ws.columns as f64, cell_h: ws.height as f64 / ws.rows as f64 })
     }
 
     pub fn enable(self, out: &mut impl Write) -> std::io::Result<()> {
