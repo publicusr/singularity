@@ -4289,6 +4289,30 @@ mod tests {
         assert_eq!(enter(devs("", &[]), Action::Devices, 0, devs("", &["Kitchen", "Phone"])), to("kitchen"));
     }
 
+    /// A seek by key or wheel goes out once it settles: not to the next song, if that starts meanwhile. A volume
+    /// change isn't about the song, and still goes.
+    #[test]
+    fn a_settling_seek_never_lands_in_the_next_song() {
+        use singularity_proto::Command;
+        let seek_then = |next: &str| {
+            let (mut app, mut rx) = playing_app(240_000);
+            app.playback.item.as_mut().unwrap().uri = "spotify:track:now".into();
+            app.playback.volume = 50;
+            let mut p = app.playback.clone();
+            p.item.as_mut().unwrap().uri = next.into();
+            app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+            render(&mut app, 160, 40);
+            let vbar = app.all_hits().iter().find_map(|(_, h)| match h { Hit::Bar(Bar::Volume, r) => Some(*r), _ => None }).unwrap();
+            mouse(&mut app, MouseEventKind::ScrollDown, vbar.x as f64 + 1.5, vbar.y, false);
+            app.playback_event(p);
+            std::thread::sleep(crate::app::NUDGE_SETTLE + std::time::Duration::from_millis(20));
+            app.tick();
+            sent(&mut rx).into_iter().filter(|c| matches!(c, Command::Seek { .. } | Command::SetVolume { .. })).collect::<Vec<_>>()
+        };
+        assert_eq!(seek_then("spotify:track:next"), [Command::SetVolume { percent: 49 }]);
+        assert!(matches!(seek_then("spotify:track:now")[..], [Command::Seek { .. }, Command::SetVolume { percent: 49 }]));
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {
