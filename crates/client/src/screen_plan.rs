@@ -78,6 +78,7 @@ pub struct PanePlan {
     /// its place among the Panes (its number in a numbered Theme, its border's colour)
     pub index: usize,
     pub rect: Rect,
+    /// drawn highlighted (`App::highlighted`; the focus itself can be on a Pane that isn't)
     pub focused: bool,
     /// its Widget is being moved (by the mouse or picked up with Enter)
     pub held: bool,
@@ -119,6 +120,7 @@ pub struct Facts<'a> {
     pub window: Rect,
     pub arranging: bool,
     pub layout: &'a Arrangement,
+    /// the Pane drawn highlighted
     pub focus: Option<PaneId>,
     /// the Pane whose Widget is being moved
     pub moving: Option<PaneId>,
@@ -329,7 +331,7 @@ impl App {
             window: self.window,
             arranging: self.arrange.is_on(),
             layout: &self.layout,
-            focus: self.focus,
+            focus: self.highlighted(),
             moving: self.moving(),
             design: self.shown.design(),
             numbered: self.theme.numbered,

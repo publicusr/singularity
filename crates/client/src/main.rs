@@ -280,6 +280,7 @@ fn handle(app: &mut App, ev: TermEvent, at: Instant, focused: &mut bool, units: 
         TermEvent::Paste(s) => app.paste(&s),
         TermEvent::FocusLost => {
             *focused = false;
+            app.dim_focus();
             app.pointer_gone();
         }
         TermEvent::FocusGained => *focused = true,

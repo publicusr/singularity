@@ -49,6 +49,12 @@ pub const STILL_AFTER: Duration = Duration::from_secs(1);
 /// once, and so does a frame that changes something.
 pub const QUIET_FPS: u64 = 10;
 
+/// How long an unfocused Client with nothing playing is left alone before it draws at `AWAY_FPS` (#235: one forgotten
+/// in a background terminal animated its Visuals at 30 frames a second for hours).
+pub const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The rate for that. The focus, input or music brings the full rate back.
+pub const AWAY_FPS: u64 = 2;
+
 /// Whether the screen has stood still (#187: a Client with nothing playing drew 30 frames a second that changed
 /// nothing). Only while nothing plays: a playing song moves its clock and its lyrics glide, which mustn't wait for a
 /// slow frame. A Visual that moves changes nearly every frame, so it never slows down (D62).

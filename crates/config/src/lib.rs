@@ -17,7 +17,7 @@ pub mod app_folders;
 pub mod host;
 
 /// The `config.toml` schema this build writes and reads.
-pub const CONFIG_SCHEMA: i64 = 7;
+pub const CONFIG_SCHEMA: i64 = 8;
 /// The `keys.toml` schema.
 pub const KEYS_SCHEMA: i64 = 1;
 
@@ -176,7 +176,8 @@ impl EngineKind {
     }
 }
 
-/// The idle takeover: after `minutes` without input the black hole leaves its Pane and drifts over the screen.
+/// The idle takeover, off unless asked for (D95): after `minutes` without input the black hole leaves its Pane and
+/// drifts over the screen for a while.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Idle {
@@ -186,7 +187,7 @@ pub struct Idle {
 
 impl Default for Idle {
     fn default() -> Self {
-        Idle { enabled: true, minutes: 3.0 }
+        Idle { enabled: false, minutes: 3.0 }
     }
 }
 
@@ -248,7 +249,7 @@ pub enum GpuPower {
 /// What a fresh `config.toml` says.
 pub const DEFAULT_CONFIG: &str = r#"# Singularity settings. Changes apply as soon as you save this file.
 # (Don't change `schema`: Singularity uses it to update this file when settings change between versions.)
-schema = 7
+schema = 8
 
 [ui]
 # the design: "singularity", "event-horizon", "classic", "cockpit" or "terminal" (Ctrl+K → Pick a design)
@@ -277,9 +278,9 @@ unfocused_fps = 30
 motion_fps = 120
 
 [idle]
-# after this many minutes without input the black hole leaves its Pane and drifts over the screen; any key wakes it
-# (Shift+I switches it off and on)
-enabled = true
+# after this many minutes without input the black hole leaves its Pane and drifts over the screen for two minutes; any
+# key wakes it (Shift+I switches it on and off)
+enabled = false
 minutes = 3
 
 [engine]
@@ -334,7 +335,7 @@ preset = "standard"
 pub type Migration = fn(&mut DocumentMut);
 
 /// `config.toml`'s migrations: entry `i` takes schema `i + 1` to `i + 2`.
-pub const CONFIG_MIGRATIONS: &[Migration] = &[add_tint_art, add_engine, add_cache_gb, smooth_unfocused, add_motion_fps, add_lyrics];
+pub const CONFIG_MIGRATIONS: &[Migration] = &[add_tint_art, add_engine, add_cache_gb, smooth_unfocused, add_motion_fps, add_lyrics, idle_off];
 
 /// 1 → 2: `ui.tint_art` (#33) appears at the end of `[ui]`, with its comment, so it can be found.
 fn add_tint_art(doc: &mut DocumentMut) {
@@ -409,6 +410,28 @@ fn add_lyrics(doc: &mut DocumentMut) {
     let mut lyrics = fresh["lyrics"].as_table().expect("[lyrics] in the default file").clone();
     lyrics.decor_mut().set_prefix("\n");
     doc.insert("lyrics", Item::Table(lyrics));
+}
+
+/// 7 → 8: the idle takeover is off unless asked for (D95). Files got `enabled = true` from the old default, so it is
+/// switched off once; switching it on again (Shift+I) then stays.
+fn idle_off(doc: &mut DocumentMut) {
+    let Some(idle) = doc.get_mut("idle").and_then(Item::as_table_mut) else { return };
+    if idle.get("enabled").and_then(Item::as_bool) == Some(true)
+        && let Some(v) = idle.get_mut("enabled").and_then(Item::as_value_mut)
+    {
+        let decor = v.decor().clone();
+        *v = Value::from(false);
+        *v.decor_mut() = decor;
+    }
+    if let Some(mut key) = idle.key_mut("enabled")
+        && let Some(old) = key.leaf_decor().prefix().and_then(|p| p.as_str()).map(String::from)
+    {
+        let new = old.replace(
+            "drifts over the screen; any key wakes it\n# (Shift+I switches it off and on)",
+            "drifts over the screen for two minutes; any\n# key wakes it (Shift+I switches it on and off)",
+        );
+        key.leaf_decor_mut().set_prefix(new);
+    }
 }
 
 /// Bring `doc` up to `target` with `migrations`. Returns whether anything changed; a document from a newer
@@ -852,7 +875,7 @@ mod tests {
         assert!(gpu.description.starts_with("which graphics chip draws the black hole"), "{}", gpu.description);
         // two comment lines become one; the first key of a table has its comment too
         let idle = e.iter().find(|e| e.key == "idle.enabled").unwrap();
-        assert!(idle.description.contains("drifts over the screen; any key wakes it (Shift+I"), "{}", idle.description);
+        assert!(idle.description.contains("drifts over the screen for two minutes; any key wakes it (Shift+I"), "{}", idle.description);
         // the user's own comment wins; a setting left out of the file shows its default and the default's comment
         let mine = "schema = 2\n[ui]\n# my words\ntransparent = true # tail\n";
         let e = entries(mine);
@@ -979,7 +1002,7 @@ minutes = 3
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.value.ui.tint_art && r.value.ui.design == "cockpit");
         assert!(r.migrated.unwrap().contains("design = \"cockpit\" # mine\n# covers"));
-        let off = parse::<Config>("config.toml", "schema = 7\n[ui]\ntint_art = false\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        let off = parse::<Config>("config.toml", "schema = 8\n[ui]\ntint_art = false\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(!off.value.ui.tint_art && off.migrated.is_none());
     }
 
@@ -989,12 +1012,12 @@ minutes = 3
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         let text = r.migrated.unwrap();
-        assert!(text.starts_with("schema = 7\n\n[idle]\n# never\nenabled = false\n\n[engine]\n# what plays the music"), "{text}");
+        assert!(text.starts_with("schema = 8\n\n[idle]\n# never\nenabled = false\n\n[engine]\n# what plays the music"), "{text}");
         assert_eq!((r.value.engine.kind, r.value.idle.enabled), (EngineKind::Auto, false));
         // an [engine] of the user's own is left as it is
         let theirs = parse::<Config>("config.toml", "schema = 2\n[engine]\nkind = \"soloist\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(theirs.value.engine.kind, EngineKind::Soloist);
-        assert!(theirs.migrated.unwrap().starts_with("schema = 7\n[engine]\nkind = \"soloist\"\n# disk space"));
+        assert!(theirs.migrated.unwrap().starts_with("schema = 8\n[engine]\nkind = \"soloist\"\n# disk space"));
         let here = if host::Host::this().soloist_cpu() { EngineKind::Soloist } else { EngineKind::Librespot };
         assert_eq!(EngineKind::Auto.resolved(), here);
     }
@@ -1005,7 +1028,7 @@ minutes = 3
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         let text = r.migrated.unwrap();
-        assert!(text.starts_with("schema = 7\n\n[engine]\n# mine\nkind = \"librespot\"\n# disk space for Soloist's cache"), "{text}");
+        assert!(text.starts_with("schema = 8\n\n[engine]\n# mine\nkind = \"librespot\"\n# disk space for Soloist's cache"), "{text}");
         assert!(text.contains("cache_gb = 5\n\n[lyrics]"), "{text}");
         assert_eq!((r.value.engine.kind, r.value.engine.cache_gb), (EngineKind::Librespot, 5.0));
         // the Settings page finds it, with its comment
@@ -1019,7 +1042,7 @@ minutes = 3
         let r = parse::<Config>("config.toml", old, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(r.value.visuals.unfocused_fps, 30);
         let text = r.migrated.unwrap();
-        assert!(text.starts_with("schema = 7\n\n[visuals]\n# frames per second while the terminal isn't focused (1–30; lower saves a little CPU, but looks choppier)\nunfocused_fps = 30 # hm\n# frames per second while something moves"), "{text}");
+        assert!(text.starts_with("schema = 8\n\n[visuals]\n# frames per second while the terminal isn't focused (1–30; lower saves a little CPU, but looks choppier)\nunfocused_fps = 30 # hm\n# frames per second while something moves"), "{text}");
         let mine = parse::<Config>("config.toml", "schema = 4\n[visuals]\nunfocused_fps = 12\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(mine.value.visuals.unfocused_fps, 12);
     }
@@ -1031,14 +1054,14 @@ minutes = 3
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!((r.value.visuals.unfocused_fps, r.value.visuals.motion_fps), (12, 120));
         let text = r.migrated.unwrap();
-        assert!(text.starts_with("schema = 7\n\n[visuals]\n# mine\nunfocused_fps = 12\n# frames per second while something moves"), "{text}");
+        assert!(text.starts_with("schema = 8\n\n[visuals]\n# mine\nunfocused_fps = 12\n# frames per second while something moves"), "{text}");
         assert!(text.contains("motion_fps = 120\n\n[idle]\nenabled = false\n"), "{text}");
         let e = entries(&text).into_iter().find(|e| e.key == "visuals.motion_fps").unwrap();
         assert!(e.description.contains("30–240") && e.description.contains("repaint"), "{}", e.description);
         // no [visuals]: nothing added, the default applies; a rate of the user's own stays
         let bare = parse::<Config>("config.toml", "schema = 5\n[idle]\nenabled = true\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(!bare.migrated.unwrap().contains("visuals") && bare.value.visuals.motion_fps == 120);
-        let set = parse::<Config>("config.toml", "schema = 7\n[visuals]\nmotion_fps = 240\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        let set = parse::<Config>("config.toml", "schema = 8\n[visuals]\nmotion_fps = 240\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(set.migrated.is_none() && set.value.visuals.motion_fps == 240);
     }
 
@@ -1048,14 +1071,25 @@ minutes = 3
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         let text = r.migrated.unwrap();
-        assert!(text.starts_with("schema = 7\n\n[idle]\n# mine\nenabled = false\n\n[lyrics]\n# how much later"), "{text}");
+        assert!(text.starts_with("schema = 8\n\n[idle]\n# mine\nenabled = false\n\n[lyrics]\n# how much later"), "{text}");
         assert_eq!(r.value.lyrics.delay(), 0);
         let e = entries(&text).into_iter().find(|e| e.key == "lyrics.delay_ms").unwrap();
         assert!(e.description.contains("Bluetooth"), "{}", e.description);
         // a [lyrics] of the user's own stays; a silly shift is held to ±5 s
         let theirs = parse::<Config>("config.toml", "schema = 6\n[lyrics]\ndelay_ms = -99999\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!((theirs.value.lyrics.delay_ms, theirs.value.lyrics.delay()), (-99_999, -5_000));
-        assert_eq!(theirs.migrated.unwrap(), "schema = 7\n[lyrics]\ndelay_ms = -99999\n");
+        assert_eq!(theirs.migrated.unwrap(), "schema = 8\n[lyrics]\ndelay_ms = -99999\n");
+    }
+
+    #[test]
+    fn a_schema_7_config_has_the_idle_takeover_switched_off_once() {
+        let old = "schema = 7\n[idle]\nenabled = true # mine\nminutes = 9\n";
+        let r = parse::<Config>("config.toml", old, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        assert_eq!((r.value.idle.enabled, r.value.idle.minutes), (false, 9.0));
+        assert_eq!(r.migrated.unwrap(), "schema = 8\n[idle]\nenabled = false # mine\nminutes = 9\n");
+        // switched on again, it stays on
+        let on = parse::<Config>("config.toml", "schema = 8\n[idle]\nenabled = true\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        assert!(on.value.idle.enabled && on.migrated.is_none());
     }
 
     #[test]
@@ -1077,7 +1111,7 @@ minutes = 3
 
     #[test]
     fn a_typo_in_one_section_leaves_the_others_as_written() {
-        let text = "schema = 7\n[ui]\ndesign = \"cockpit\"\ntransparent = \"yes\"\n[engine]\nkind = \"librespot\"\ndevice = \"Den\"\n";
+        let text = "schema = 8\n[ui]\ndesign = \"cockpit\"\ntransparent = \"yes\"\n[engine]\nkind = \"librespot\"\ndevice = \"Den\"\n";
         let r = parse::<Config>("config.toml", text, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!((r.value.engine.kind, r.value.engine.device.as_str()), (EngineKind::Librespot, "Den"), "[engine] stays");
         assert_eq!((r.value.ui.design.as_str(), r.value.ui.transparent), ("cockpit", false), "only the bad key defaults");
@@ -1088,14 +1122,14 @@ minutes = 3
 
     #[test]
     fn an_unknown_engine_is_named_and_the_default_used() {
-        let r = parse::<Config>("config.toml", "schema = 7\n[engine]\nkind = \"x\"\ncache_gb = 2\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        let r = parse::<Config>("config.toml", "schema = 8\n[engine]\nkind = \"x\"\ncache_gb = 2\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(r.problems, ["config.toml: engine.kind = \"x\" isn't known; using auto"]);
         assert_eq!((r.value.engine.kind, r.value.engine.cache_gb), (EngineKind::Auto, 2.0));
     }
 
     #[test]
     fn every_bad_key_is_reported_and_a_section_of_the_wrong_shape_defaults_whole() {
-        let text = "schema = 7\nui = 5\n[visuals]\ngpu = \"quantum\"\nunfocused_fps = \"fast\"\nmotion_fps = 60\n[idle]\nminutes = 9\n";
+        let text = "schema = 8\nui = 5\n[visuals]\ngpu = \"quantum\"\nunfocused_fps = \"fast\"\nmotion_fps = 60\n[idle]\nminutes = 9\n";
         let r = parse::<Config>("config.toml", text, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!(r.problems.len(), 3, "{:?}", r.problems);
         assert!(r.problems.iter().any(|p| p.starts_with("config.toml: ui = 5 isn't valid") && p.ends_with("; using its defaults")), "{:?}", r.problems);
@@ -1108,7 +1142,7 @@ minutes = 3
 
     #[test]
     fn a_table_where_a_value_belongs_defaults_that_key() {
-        let r = parse::<Config>("config.toml", "schema = 7\n[ui.design]\nx = 1\n[engine]\nkind = \"librespot\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        let r = parse::<Config>("config.toml", "schema = 8\n[ui.design]\nx = 1\n[engine]\nkind = \"librespot\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert_eq!((r.value.engine.kind, r.value.ui.design.as_str()), (EngineKind::Librespot, "singularity"));
         assert!(r.problems.len() == 1 && r.problems[0].starts_with("config.toml: ui.design = a table isn't valid"), "{:?}", r.problems);
     }
@@ -1173,7 +1207,7 @@ minutes = 3
         assert!(r.value.notifications.track_change && r.problems.is_empty());
         assert_eq!(r.value.idle.minutes, 5.0);
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("# (Shift+I switches it off and on)\nenabled = true\nminutes = 5\n"), "{text}");
+        assert!(text.contains("# key wakes it (Shift+I switches it on and off)\nenabled = false\nminutes = 5\n"), "{text}");
         // a table that isn't there yet is added at the end
         set(&p, DEFAULT_CONFIG, "later.answer", Value::from(42)).unwrap();
         assert!(std::fs::read_to_string(&p).unwrap().ends_with("[later]\nanswer = 42\n"));

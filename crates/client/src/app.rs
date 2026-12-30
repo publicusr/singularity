@@ -664,6 +664,12 @@ pub struct Menu {
 /// Wheel and key nudges are coalesced: the bar moves at once, the command goes out once the nudging pauses.
 pub(crate) const NUDGE_SETTLE: Duration = Duration::from_millis(180);
 
+/// How long the focused Pane stays highlighted after it was chosen or used (#236).
+const FOCUS_SHOWN: Duration = Duration::from_secs(4);
+
+/// How long the idle takeover's hole stays out before it goes back to its Pane (D95).
+const IDLE_OUT_SECS: f32 = 120.0;
+
 #[derive(Default)]
 struct Nudge {
     seek: Option<u64>,
@@ -850,6 +856,10 @@ pub struct App {
     idle_preview: bool,
     pub hole_origin: Option<crate::visual::idle::Origin>,
     last_tick: Instant,
+    /// when the focused Pane was last chosen or used: it is drawn highlighted for `FOCUS_SHOWN` after (#236)
+    focus_lit: Option<Instant>,
+    /// the focus at the last tick (None: before the first), to tell when it moves
+    focus_seen: Option<Option<PaneId>>,
     told_backend: bool,
     /// demo mode (D90): what this Client hides and replaces; None: everything shows
     pub demo: Option<crate::demo::Demo>,
@@ -954,6 +964,8 @@ impl App {
             idle_preview: false,
             hole_origin: None,
             last_tick: Instant::now(),
+            focus_lit: None,
+            focus_seen: None,
             told_backend: false,
             demo: None,
             demo_file: None,
@@ -1138,6 +1150,23 @@ impl App {
         self.config.idle.enabled = on;
         let mins = self.config.idle.minutes;
         self.say(if on { format!("Idle takeover on (after {mins} min)") } else { "Idle takeover off".into() });
+    }
+
+    /// The focused Pane was chosen or used: highlight it for a while.
+    pub(crate) fn light_focus(&mut self) {
+        self.focus_lit = Some(Instant::now());
+    }
+
+    /// No Pane is highlighted (the terminal lost the focus). The focus itself stays where it is.
+    pub fn dim_focus(&mut self) {
+        self.focus_lit = None;
+    }
+
+    /// The Pane drawn highlighted: the focused one, for `FOCUS_SHOWN` after it was chosen or used, and all through
+    /// Arrange mode, whose keys act on it (#236).
+    pub fn highlighted(&self) -> Option<PaneId> {
+        let lit = self.arrange.is_on() || self.focus_lit.is_some_and(|t| t.elapsed() < FOCUS_SHOWN);
+        self.focus.filter(|_| lit)
     }
 
     // ── frame bookkeeping ─────────────────────────────────────────────
@@ -1344,6 +1373,10 @@ impl App {
     pub fn run(&mut self, a: Action) {
         if self.building() && Action::NOT_WHILE_BUILDING.contains(&a) {
             return;
+        }
+        // these act on the focused Pane: show which one that is
+        if matches!(a, Action::FocusNext | Action::ReplaceWidget | Action::NextLook | Action::SplitLeft | Action::SplitRight | Action::SplitUp | Action::SplitDown | Action::ClosePane) {
+            self.light_focus();
         }
         match a {
             Action::TogglePlay => self.toggle_play(),
@@ -1574,6 +1607,7 @@ impl App {
         // a focused Pane showing its needs line has no keys of its own: they'd act on what it hides (#36)
         let shown = !self.focus.is_some_and(|p| self.pane_is_short(p));
         if shown && self.is_focused(Widget::Home) && self.page_key(k, shift) {
+            self.light_focus();
             return;
         }
         // Esc on an artist, search, Stats or Settings page goes back, never quits
@@ -1585,9 +1619,11 @@ impl App {
             return self.run(Action::Back);
         }
         if shown && self.is_focused(Widget::Library) && !shift && self.side_key(k) {
+            self.light_focus();
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
             return;
         }
         // the keymap (keys.toml); arrows a focused Pane didn't use fall through to here and seek
@@ -2711,7 +2747,8 @@ impl App {
     }
 
     /// Frames a second: 30, or `visuals.unfocused_fps` while the terminal isn't focused (D60, D62); while anything
-    /// moves (a held Widget's chip, a divider being dragged) `visuals.motion_fps`, focused or not.
+    /// moves (a held Widget's chip, a divider being dragged) `visuals.motion_fps`, focused or not. Unfocused, with
+    /// nothing playing and no input for `pace::AWAY_AFTER`: `pace::AWAY_FPS` (#235).
     /// The karaoke ball, moving on the pixel tier and focused: up to 60 (it glides along the line as it is sung; more
     /// buys nothing a singer sees, and every frame is a whole redraw).
     pub fn frame_rate(&self, focused: bool) -> u64 {
@@ -2721,7 +2758,17 @@ impl App {
         if focused && self.lyrics.karaoke().smooth() {
             return self.motion_fps().min(60);
         }
-        if focused { 30 } else { self.config.visuals.unfocused_fps.clamp(1, 30) as u64 }
+        if focused {
+            return 30;
+        }
+        let fps = self.config.visuals.unfocused_fps.clamp(1, 30) as u64;
+        if self.left_alone() { fps.min(crate::pace::AWAY_FPS) } else { fps }
+    }
+
+    /// Nothing plays and nobody has touched the Client for `pace::AWAY_AFTER`: in an unfocused terminal it is likely
+    /// out of view (#235).
+    fn left_alone(&self) -> bool {
+        self.playback.status != singularity_proto::PlayStatus::Playing && self.last_input.elapsed() >= crate::pace::AWAY_AFTER
     }
 
     /// The frame rate for motion (`visuals.motion_fps`, 30–240).
@@ -2741,7 +2788,8 @@ impl App {
         self.poll_config();
         self.poll_themes(false);
         let idle = &self.config.idle;
-        let due = self.idle_preview || (idle.enabled && idle.minutes > 0.0 && self.last_input.elapsed().as_secs_f32() >= idle.minutes * 60.0);
+        let (still, after) = (self.last_input.elapsed().as_secs_f32(), idle.minutes * 60.0);
+        let due = self.idle_preview || (idle.enabled && idle.minutes > 0.0 && (after..after + IDLE_OUT_SECS).contains(&still));
         match (due, self.idle_since) {
             (true, None) => self.idle_since = Some(Instant::now()),
             (false, Some(_)) => self.idle_since = None,
@@ -2751,6 +2799,11 @@ impl App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
         self.hole.advance(dt, self.meters.frame.as_ref());
+        // the focus moved, whichever way (Tab, a click, a menu, an undo): show where it went
+        if self.focus_seen.is_some_and(|f| f != self.focus) {
+            self.light_focus();
+        }
+        self.focus_seen = Some(self.focus);
         // search while typing, once typing pauses
         if let Some(q) = self.searching_mut().and_then(|s| s.due()) {
             self.send(Command::Search { query: q });
@@ -3153,7 +3206,10 @@ impl App {
                     }
                     Some(Hit::History(d)) if d < 0 => self.go_back(),
                     Some(Hit::History(_)) => self.go_forward(),
-                    Some(Hit::Focus(p)) => self.focus = Some(p),
+                    Some(Hit::Focus(p)) => {
+                        self.focus = Some(p);
+                        self.light_focus();
+                    }
                     Some(Hit::Title(_) | Hit::TitleName(_) | Hit::Close(_)) => self.arrange_route(m, coarse),
                     Some(Hit::PickWidget(_)) => {}
                     Some(Hit::Divider(_)) => self.arrange_route(m, coarse),
@@ -3856,6 +3912,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let mut app = App::new(Some(tx));
         app.link = Link::Connected { version: "t".into() };
+        app.config.idle.enabled = true;
         idled(&mut app);
         assert!(app.idle_secs().is_some(), "idle after idle.minutes");
         press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
@@ -3882,8 +3939,26 @@ mod tests {
     }
 
     #[test]
-    fn shift_i_turns_the_takeover_off_in_config_toml() {
+    fn the_takeover_is_off_unless_asked_for_and_goes_home_by_itself() {
+        let mut app = App::new(None);
+        idled(&mut app);
+        assert!(app.idle_secs().is_none(), "off by default");
+        app.config.idle.enabled = true;
+        idled(&mut app);
+        assert!(app.idle_secs().is_some());
+        app.last_input -= Duration::from_secs_f32(IDLE_OUT_SECS);
+        app.tick();
+        assert!(app.idle_secs().is_none(), "back in its Pane, and it stays there until the next input");
+    }
+
+    #[test]
+    fn shift_i_turns_the_takeover_on_and_off_in_config_toml() {
         let (mut app, dir) = with_files();
+        press(&mut app, KeyCode::Char('I'), KeyModifiers::SHIFT);
+        assert!(app.config.idle.enabled);
+        idled(&mut app);
+        assert!(app.idle_secs().is_some());
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         press(&mut app, KeyCode::Char('I'), KeyModifiers::SHIFT);
         assert!(!app.config.idle.enabled);
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
@@ -3981,5 +4056,80 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Command::DeleteLocalData)));
         app.run(Action::ExportListening);
         assert!(matches!(rx.try_recv(), Ok(Command::ExportLocalData)));
+    }
+
+    /// The Panes drawn highlighted.
+    fn lit_panes(app: &App) -> Vec<Option<Widget>> {
+        app.plan().panes.iter().filter(|p| p.focused).map(|p| p.pane.widget).collect()
+    }
+
+    /// The focused Pane's highlight has run out.
+    fn wait_out(app: &mut App) {
+        app.focus_lit = Some(Instant::now() - FOCUS_SHOWN);
+        assert!(lit_panes(app).is_empty(), "the highlight goes by itself");
+    }
+
+    /// #236: no Pane stays highlighted while just listening; choosing or using one shows it again, and the focus (what
+    /// keys act on) never moves by itself.
+    #[test]
+    fn the_focused_panes_highlight_goes_by_itself() {
+        let mut app = App::new(None);
+        app.window_resized(200, 60);
+        app.tick();
+        assert!(lit_panes(&app).is_empty(), "nothing is highlighted at the start");
+        assert_eq!(app.focused(), Some(Widget::Home));
+        // Tab: the Pane it moves to
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.tick();
+        let there = app.focused();
+        assert_eq!(lit_panes(&app), [there]);
+        wait_out(&mut app);
+        assert_eq!(app.focused(), there, "the focus stays");
+        // a focus moved some other way (a menu, an undo) shows at the next frame
+        app.focus_on(Widget::Home);
+        app.tick();
+        assert_eq!(lit_panes(&app), [Some(Widget::Home)]);
+        wait_out(&mut app);
+        // a key the focused Pane uses (Settings' page moves its highlight)
+        app.run(Action::Settings);
+        app.focus_lit = None;
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(lit_panes(&app), [Some(Widget::Home)]);
+        // the terminal lost the focus: at once
+        app.dim_focus();
+        assert!(lit_panes(&app).is_empty());
+        // a click on the Pane that already has the focus
+        let r = app.plan().panes.iter().find(|p| p.pane.widget == Some(Widget::Home)).unwrap().rect;
+        let (x, y) = (r.x + r.width / 2, r.y + r.height - 1);
+        let hit = app.hit_at(x, y);
+        if let Some(Hit::Focus(_)) = hit {
+            app.pointer(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64, false);
+            assert_eq!(lit_panes(&app), [Some(Widget::Home)]);
+        }
+        // playing and pausing isn't about a Pane (on Home; Settings' page uses Space)
+        app.run(Action::Back);
+        wait_out(&mut app);
+        app.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(lit_panes(&app).is_empty());
+        // Arrange mode's keys act on the focused Pane: always shown
+        app.run(Action::Arrange);
+        app.focus_lit = None;
+        assert_eq!(lit_panes(&app).len(), 1);
+    }
+
+    /// #235: left alone in an unfocused terminal with nothing playing, the Client draws two frames a second. The focus,
+    /// input or music brings the rate back; the rate with music stays (D62).
+    #[test]
+    fn a_client_left_alone_slows_down() {
+        let mut app = App::new(None);
+        app.playback.status = singularity_proto::PlayStatus::Paused;
+        assert_eq!(app.frame_rate(false), 30, "just left");
+        app.last_input = Instant::now() - crate::pace::AWAY_AFTER;
+        assert_eq!((app.frame_rate(false), app.frame_rate(true)), (crate::pace::AWAY_FPS, 30));
+        app.playback.status = singularity_proto::PlayStatus::Playing;
+        assert_eq!(app.frame_rate(false), 30, "music plays");
+        app.playback.status = singularity_proto::PlayStatus::Paused;
+        app.pointer(MouseEvent { kind: MouseEventKind::Moved, column: 1, row: 1, modifiers: KeyModifiers::NONE }, 1.0, false);
+        assert_eq!(app.frame_rate(false), 30, "the pointer came over it");
     }
 }
