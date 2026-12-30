@@ -4253,6 +4253,42 @@ mod tests {
         assert!(render(&mut app, w, h).contains("word39!"));
     }
 
+    /// The device list changing while the picker is open: Enter goes to the device that was highlighted, or to the Jam's
+    /// row if that was; a device that went away leaves the highlight on a device.
+    #[test]
+    fn the_device_picker_keeps_its_highlight_when_the_list_changes() {
+        use singularity_proto::{Command, Device};
+        // (sorted as the Daemon sorts them: the active one first, then by name)
+        let devs = |active: &str, names: &[&str]| {
+            let mut devices: Vec<Device> = names.iter().map(|n| Device { id: n.to_lowercase(), name: n.to_string(), kind: "speaker".into(), active: *n == active, volume: Some(50), is_engine: *n == "Desk" }).collect();
+            devices.sort_by(|x, y| y.active.cmp(&x.active).then_with(|| x.name.cmp(&y.name)));
+            singularity_proto::Event::Devices { devices }
+        };
+        // open with `action`, ↓ `down` times, the list becomes `after`, Enter
+        let enter = |before: singularity_proto::Event, action: Action, down: usize, after: singularity_proto::Event| {
+            let (mut app, mut rx) = playing_app(1);
+            app.hear(before);
+            app.run(action);
+            (0..down).for_each(|_| app.key(KeyEvent::from(KeyCode::Down)));
+            app.hear(after);
+            sent(&mut rx);
+            app.key(KeyEvent::from(KeyCode::Enter));
+            sent(&mut rx)
+        };
+        let to = |id: &str| vec![Command::Transfer { device_id: id.into() }];
+        let three = || devs("Desk", &["Desk", "Kitchen", "Phone"]);
+        assert_eq!(enter(three(), Action::Devices, 1, devs("Desk", &["Bedroom", "Desk", "Kitchen", "Phone"])), to("kitchen"));
+        assert_eq!(enter(three(), Action::Devices, 1, devs("Phone", &["Desk", "Kitchen", "Phone"])), to("kitchen"));
+        // gone: the last device, not the Jam's row below it
+        assert_eq!(enter(three(), Action::Devices, 2, devs("Desk", &["Desk", "Kitchen"])), to("kitchen"));
+        assert_eq!(enter(three(), Action::Devices, 1, devs("", &[])), [], "no device left: no Jam either");
+        // the Jam's row, whether it was gone to, or the picker opened for it (before any device was known too)
+        assert_eq!(enter(three(), Action::Devices, 3, devs("Desk", &["Bedroom", "Desk", "Kitchen", "Phone"])), [Command::StartJam]);
+        assert_eq!(enter(three(), Action::Jam, 0, devs("Desk", &["Desk", "Kitchen"])), [Command::StartJam]);
+        assert_eq!(enter(devs("", &[]), Action::Jam, 0, three()), [Command::StartJam]);
+        assert_eq!(enter(devs("", &[]), Action::Devices, 0, devs("", &["Kitchen", "Phone"])), to("kitchen"));
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {

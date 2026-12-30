@@ -100,7 +100,7 @@ impl App {
             ConnEvent::Msg(DaemonMsg::Event(Event::Artist(p))) => self.artist_page(p),
             ConnEvent::Msg(DaemonMsg::Event(Event::PageFailed { uri })) => self.page_failed(uri),
             ConnEvent::Msg(DaemonMsg::Event(Event::EpisodeShow { episode, show })) => self.episode_show(episode, show),
-            ConnEvent::Msg(DaemonMsg::Event(Event::Devices { devices })) => self.devices = devices,
+            ConnEvent::Msg(DaemonMsg::Event(Event::Devices { devices })) => self.devices_event(devices),
             ConnEvent::Msg(DaemonMsg::Event(Event::Jam { jam })) => self.jam = jam,
             ConnEvent::Msg(DaemonMsg::Event(Event::Search(r))) => {
                 self.search.receive(r);

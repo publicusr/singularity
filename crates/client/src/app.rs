@@ -1422,7 +1422,7 @@ impl App {
             Action::SortDuration => self.sort(Col::Duration),
             Action::Devices | Action::Jam => {
                 let sel = if a == Action::Jam { self.devices.len() } else { self.devices.iter().position(|d| d.active).unwrap_or(0) };
-                self.open_popup(Popup::Devices { sel });
+                self.open_popup(Popup::Devices { sel, jam: a == Action::Jam });
                 if matches!(self.link, Link::Connected { .. }) {
                     self.send(Command::GetDevices);
                 }
@@ -2123,14 +2123,30 @@ impl App {
         }
     }
 
+    /// `Event::Devices`: the picker's highlight stays on its device, or on the Jam's row; if the device is gone, on the
+    /// one that took its place, never on the Jam's row.
+    pub(crate) fn devices_event(&mut self, devices: Vec<singularity_proto::Device>) {
+        let was = std::mem::replace(&mut self.devices, devices);
+        let Some(Popup::Devices { sel, jam }) = self.popup.as_mut() else { return };
+        *jam = if was.is_empty() { *jam } else { *sel >= was.len() };
+        let id = was.get(*sel).map(|d| &d.id);
+        *sel = match self.devices.iter().position(|d| Some(&d.id) == id) {
+            _ if *jam => self.devices.len(),
+            Some(i) => i,
+            None => (*sel).min(self.devices.len().saturating_sub(1)),
+        };
+    }
+
     fn devices_key(&mut self, k: KeyEvent) {
         let n = self.devices.len();
-        let Some(Popup::Devices { sel }) = self.popup.as_mut() else { return };
+        let Some(Popup::Devices { sel, jam }) = self.popup.as_mut() else { return };
         match k.code {
             KeyCode::Up => *sel = sel.saturating_sub(1),
             // the row after the devices is the Jam's
             KeyCode::Down => *sel = (*sel + 1).min(n),
             KeyCode::Char('j') => self.jam_row(),
+            // (no devices yet, and not here for the Jam: nothing is highlighted)
+            KeyCode::Enter if n == 0 && !*jam => {}
             KeyCode::Enter => {
                 let i = *sel;
                 self.transfer_to(i);
@@ -3390,8 +3406,9 @@ pub(crate) enum Popup {
     Details(crate::playlists::Details),
     Adding(crate::playlists::Adding),
     Cover(crate::cover::CoverForm),
-    /// the highlighted row (the one after the devices is the Jam's)
-    Devices { sel: usize },
+    /// the highlighted row (the one after the devices is the Jam's); `jam`: the picker was opened for the Jam, for as
+    /// long as there are no devices to have a row after
+    Devices { sel: usize, jam: bool },
     Health { scroll: crate::scroll::TextScroll },
     Menu(Menu),
     Help { scroll: crate::scroll::TextScroll },
@@ -3508,7 +3525,7 @@ impl App {
     /// The devices picker's highlighted row, while it's open.
     pub(crate) fn devices_sel(&self) -> Option<usize> {
         match self.popup {
-            Some(Popup::Devices { sel }) => Some(sel),
+            Some(Popup::Devices { sel, .. }) => Some(sel),
             _ => None,
         }
     }
@@ -3585,7 +3602,7 @@ impl App {
             // the row after the devices is the Jam's
             Modal::Devices => {
                 let n = self.devices.len() + 1;
-                if let Some(Popup::Devices { sel }) = self.popup.as_mut() {
+                if let Some(Popup::Devices { sel, .. }) = self.popup.as_mut() {
                     *sel = moved(*sel, rows, n);
                 }
             }
