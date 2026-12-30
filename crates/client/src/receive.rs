@@ -4,7 +4,7 @@
 
 use crate::app::{App, Link};
 use crate::conn::ConnEvent;
-use singularity_proto::{DaemonMsg, EngineStatus, Event};
+use singularity_proto::{CatalogueStatus, DaemonMsg, EngineStatus, Event};
 
 impl App {
     /// A Daemon event, or a change in the connection.
@@ -46,8 +46,8 @@ impl App {
             ConnEvent::Msg(DaemonMsg::Event(Event::Error { message })) => self.say(message),
             ConnEvent::Msg(DaemonMsg::Event(Event::NoAudioPermission { player })) => self.want_audio_ask(player),
             ConnEvent::Msg(DaemonMsg::Event(Event::Catalogue(c))) => {
-                if let singularity_proto::CatalogueStatus::LoginPending { url, .. } = &c
-                    && !matches!(self.catalogue, Some(singularity_proto::CatalogueStatus::LoginPending { .. }))
+                if let CatalogueStatus::LoginPending { url, .. } = &c
+                    && !matches!(self.catalogue, Some(CatalogueStatus::LoginPending { .. }))
                 {
                     self.login_hidden = false;
                     // the main loop opens the pairing page in the browser; not in demo mode, where it would show the
@@ -56,6 +56,7 @@ impl App {
                         self.open_url = Some(url.clone());
                     }
                 }
+                self.account_said(&c);
                 self.catalogue = Some(c);
             }
             // demo mode: Home waits for the library, the Demo set it's built from
@@ -121,6 +122,27 @@ impl App {
         self.demo_follow_up();
     }
 
+    /// Whose login it is, as the Catalogue says it: another account's lists, hearts and artist pages aren't shown to
+    /// this one. A logout takes Home and the library too; with another account's `Ready` those two are its own already
+    /// (they come just before it). Anything else (`Unavailable`, a login under way) isn't a logout.
+    fn account_said(&mut self, c: &CatalogueStatus) {
+        let now = match c {
+            CatalogueStatus::LoggedOut => None,
+            CatalogueStatus::Ready { username, .. } => Some(username.clone()),
+            _ => return,
+        };
+        let was = std::mem::replace(&mut self.account, now);
+        if self.account.is_none() {
+            self.change_library(|lib| *lib = None);
+            self.home = None;
+            self.home_view = Default::default();
+        } else if was.is_none() || was == self.account {
+            return;
+        }
+        self.forget_pages();
+        self.saved = Default::default();
+    }
+
     /// Every frame, in demo mode: Home's looks that went unanswered for a while are given up on (#170: a Daemon older
     /// than `Peek` never answers), and what waited for them goes ahead.
     pub(crate) fn demo_tick(&mut self) {
@@ -168,7 +190,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use singularity_proto::{CatalogueStatus, Command, EngineKind};
+    use singularity_proto::{Card, Command, EngineKind, HomeFeed, Library, LibraryItem, SavedFlag, Shelf, TrackPage, TrackRow};
 
     fn event(e: Event) -> ConnEvent {
         ConnEvent::Msg(DaemonMsg::Event(e))
@@ -197,6 +219,83 @@ mod tests {
         app.receive(pending());
         assert_eq!(app.open_url, None, "still the same login: not opened again");
         assert!(matches!(app.catalogue, Some(CatalogueStatus::LoginPending { .. })));
+    }
+
+    fn ready(name: &str) -> Event {
+        Event::Catalogue(CatalogueStatus::Ready { username: name.into(), country: "SE".into(), premium: true })
+    }
+
+    fn home_and_library(whose: &str) -> [Event; 2] {
+        let card = Card { uri: format!("spotify:album:{whose}"), name: whose.into(), subtitle: String::new(), image_url: None, kind: "album".into() };
+        let item = |uri: &str, name: &str, kind: &str| LibraryItem { uri: uri.into(), name: name.into(), subtitle: String::new(), kind: kind.into(), image_url: None, depth: 0, own: true, authors: vec![] };
+        [
+            Event::Home(HomeFeed { fetched_unix_ms: 1, shelves: vec![Shelf { id: "s".into(), title: "S".into(), kind: "shelf".into(), cards: vec![card] }] }),
+            Event::Library(Library { items: vec![item("spotify:collection", "Liked Songs", "liked"), item(&format!("spotify:playlist:{whose}"), whose, "playlist")] }),
+        ]
+    }
+
+    /// "ann" logged in, Liked Songs (one song, liked) and an artist page opened, then `left` on screen.
+    fn anns(left: &str) -> (App, tokio::sync::mpsc::Receiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::channel(256);
+        let mut app = App::new(Some(tx));
+        app.receive(ConnEvent::Connected { daemon_version: "1".into(), engine: EngineKind::Librespot, demo: false, account: String::new() });
+        home_and_library("ann").into_iter().for_each(|e| app.hear(e));
+        app.hear(ready("ann"));
+        app.open("spotify:artist:x", "X", "", "artist");
+        app.hear(Event::Artist(singularity_proto::ArtistPage { uri: "spotify:artist:x".into(), name: "X".into(), ..Default::default() }));
+        app.open(crate::tracks::LIKED, "Liked Songs", "", "liked");
+        app.hear(Event::Tracks(TrackPage { uri: crate::tracks::LIKED.into(), offset: 0, total: 1, tracks: vec![TrackRow { uri: "spotify:track:1".into(), name: "One".into(), ..Default::default() }], header: None }));
+        app.hear(Event::Saved { entries: vec![SavedFlag { uri: "spotify:album:1".into(), saved: true }] });
+        if left == "Home" {
+            app.run(crate::app::Action::GoHome);
+        }
+        (app, rx)
+    }
+
+    fn asks(app: &mut App, rx: &mut tokio::sync::mpsc::Receiver<Command>, kind: &str, uri: &str) -> bool {
+        while rx.try_recv().is_ok() {}
+        app.open(uri, "", "", kind);
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::GetTracks { uri: u } | Command::GetArtist { uri: u } if u == uri))
+    }
+
+    fn knows_ann(app: &App) -> bool {
+        app.open.has(crate::tracks::LIKED) || app.is_saved("spotify:track:1").is_some() || app.is_saved("spotify:album:1").is_some()
+    }
+
+    #[test]
+    fn a_logout_takes_the_accounts_pages_hearts_home_and_library() {
+        for left in ["Home", "Liked Songs"] {
+            let (mut app, mut rx) = anns(left);
+            app.hear(Event::Catalogue(CatalogueStatus::LoggedOut));
+            assert!(!knows_ann(&app) && app.home.is_none() && app.library.is_none(), "{left}");
+            assert_eq!(app.current_page(), crate::app::PageName::Home, "{left}: no page of the old account is left on screen");
+            assert!(app.back.is_empty() && app.forward.is_empty(), "nor to go back to");
+            // the next account's Home and library come before its Ready
+            home_and_library("bob").into_iter().for_each(|e| app.hear(e));
+            app.hear(ready("bob"));
+            assert!(app.home.is_some() && app.library.as_ref().is_some_and(|l| l.items[1].name == "bob"));
+            assert!(asks(&mut app, &mut rx, "liked", crate::tracks::LIKED) && asks(&mut app, &mut rx, "artist", "spotify:artist:x"), "asked for bob");
+        }
+    }
+
+    #[test]
+    fn another_account_without_a_logout_keeps_only_its_own_home_and_library() {
+        let (mut app, mut rx) = anns("Liked Songs");
+        home_and_library("bob").into_iter().for_each(|e| app.hear(e));
+        app.hear(ready("bob"));
+        assert!(!knows_ann(&app));
+        assert!(app.home.is_some() && app.library.as_ref().is_some_and(|l| l.items[1].name == "bob"), "they came just before");
+        assert!(asks(&mut app, &mut rx, "liked", crate::tracks::LIKED));
+    }
+
+    #[test]
+    fn the_same_account_again_or_an_outage_forgets_nothing() {
+        let (mut app, mut rx) = anns("Home");
+        app.hear(Event::Catalogue(CatalogueStatus::Unavailable { message: "no network".into() }));
+        app.hear(Event::Catalogue(CatalogueStatus::Connecting));
+        app.hear(ready("ann"));
+        assert!(knows_ann(&app) && app.home.is_some() && app.library.is_some());
+        assert!(!asks(&mut app, &mut rx, "liked", crate::tracks::LIKED));
     }
 
     #[test]

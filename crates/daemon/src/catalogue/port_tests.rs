@@ -1514,3 +1514,27 @@ fn an_ask_made_during_a_try_is_answered_by_that_try() {
     assert!(r.tried_since(asked, now), "the try ended after the ask");
     assert!(!r.tried_since(now, now + REDIAL_FIRST), "a new ask, 5 s on, tries");
 }
+
+/// "Log in to Spotify" while logged in, as somebody else or as the same account: Liked Songs kept for the first account
+/// are sent only to that account.
+#[tokio::test]
+async fn another_accounts_login_never_gets_the_lists_kept_for_the_last_one() {
+    for (name, kept) in [("somebody else", false), ("someone", true)] {
+        let (mut st, mut ev, _dir) = logged_in_with_a_code(|| Ok("a new token".into())).await;
+        let f = Fixtures::new(|op, _| if op == "fetchLibraryTracks" { Ok(fixture("liked.json")) } else { Err(anyhow::anyhow!("not asked here")) });
+        st.queries = f.clone();
+        handle(&mut st, CatCmd::Tracks(library::LIKED.into())).await;
+        let asked = f.asked.lock().unwrap().len();
+        assert!(asked > 0);
+        st.dial = Arc::new(move |s: Session, _| {
+            s.set_username(name);
+            s.set_user_attribute("type", "premium");
+            Box::pin(async move { Ok(()) })
+        });
+        handle(&mut st, CatCmd::Login).await;
+        events_until(&mut ev, Duration::from_millis(100), |_| false).await;
+        handle(&mut st, CatCmd::Tracks(library::LIKED.into())).await;
+        assert!(events_until(&mut ev, Duration::from_millis(100), |_| false).await.iter().any(|e| matches!(e, CatEvent::Tracks(_))));
+        assert_eq!(f.asked.lock().unwrap().len() == asked, kept, "{name}");
+    }
+}

@@ -374,6 +374,8 @@ struct State<Q> {
     /// a login under way: Connect waits for it rather than failing (D79)
     logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
     tracks: HashMap<String, (Instant, Vec<TrackPage>)>,
+    /// the account `tracks` are of: the last session's
+    tracks_of: Option<String>,
     /// shows found to be audiobooks (#62): their pages come from `queryBookChapters`
     books: std::collections::HashSet<String>,
     described: HashMap<String, singularity_proto::Item>,
@@ -1062,7 +1064,7 @@ fn cache(dirs: &Dirs) -> anyhow::Result<Cache> {
 impl<Q: Fetch + Sync + Clone> State<Q> {
     #[allow(clippy::too_many_arguments)]
     fn new(dirs: Dirs, queries: Q, slot: SessionSlot, ev: mpsc::Sender<CatEvent>, to_connect: mpsc::UnboundedSender<CatCmd>, logging_in: std::sync::Arc<tokio::sync::watch::Sender<bool>>, inbox: mpsc::UnboundedReceiver<CatCmd>, to_browse: mpsc::WeakUnboundedSender<CatCmd>) -> State<Q> {
-        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), config: SessionConfig::default(), ask_code: spotify_code(), login_failed: None }
+        State { dirs, session: None, slot, queries, ev, to_connect, logging_in, tracks: HashMap::new(), tracks_of: None, books: Default::default(), described: HashMap::new(), describe_failed: HashMap::new(), lyrics: HashMap::new(), word_tried: HashMap::new(), to_browse, lrclib_asking: Default::default(), karaoke_waiting: HashMap::new(), artists: HashMap::new(), searches: HashMap::new(), pending: Default::default(), in_a_row: 0, inbox, waiting: VecDeque::new(), busy: None, last: None, redial: Redial::new(), reusable: None, unread: false, never_found: false, start_tries: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), clients: &CLIENTS, tried: false, dial: spotify_dial(), config: SessionConfig::default(), ask_code: spotify_code(), login_failed: None }
     }
 
     /// The session changes in one place, so the query port's adapter always asks through the current one. The one
@@ -1070,6 +1072,11 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
     fn set_session(&mut self, s: Option<Session>) {
         // answers kept for one account (or none) aren't the next one's
         self.searches.clear();
+        // (the lists stay while the same account logs in again)
+        if let Some(name) = s.as_ref().map(|s| s.username()).filter(|n| self.tracks_of.as_ref() != Some(n)) {
+            self.tracks.clear();
+            self.tracks_of = Some(name);
+        }
         self.slot.send_replace(s.clone());
         let old = std::mem::replace(&mut self.session, s);
         if let Some(old) = old.filter(|o| self.session.as_ref().is_none_or(|s| s.session_id() != o.session_id())) {

@@ -777,6 +777,8 @@ pub struct App {
     /// when each list and artist page last arrived: one older than [`KEPT_FOR`] is fetched again when opened, and only
     /// the newest [`KEPT`] are kept (B6: a Client left open for days showed last week's lists)
     fetched: HashMap<String, Instant>,
+    /// the account the lists, hearts and artist pages kept are of (the last `Ready`'s; None: logged out, or not known yet)
+    pub(crate) account: Option<String>,
     /// history: pages to go back and forward to
     pub back: Vec<PageName>,
     pub forward: Vec<PageName>,
@@ -904,6 +906,7 @@ impl App {
             jam: None,
             confirm_end_jam: None,
             artist_pages: HashMap::new(),
+            account: None,
             fetched: HashMap::new(),
             back: vec![],
             forward: vec![],
@@ -1782,6 +1785,18 @@ impl App {
             self.fetched.remove(&uri);
             self.open.forget(&uri);
             self.artist_pages.remove(&uri);
+        }
+    }
+
+    /// Every list and artist page goes, and the history that leads to them; one on screen gives way to Home.
+    pub(crate) fn forget_pages(&mut self) {
+        self.open = Default::default();
+        self.artist_pages.clear();
+        self.fetched.clear();
+        self.back.clear();
+        self.forward.clear();
+        if matches!(self.page, Page::List { .. } | Page::Artist(_)) {
+            self.show(PageName::Home);
         }
     }
 
