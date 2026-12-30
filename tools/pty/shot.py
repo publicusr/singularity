@@ -1920,7 +1920,7 @@ class Alone:
         open(f"{self.cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else ""))
         self.t = Term(env)
         self.t.pump(1.5)
-        self.top = next(i for i, l in enumerate(self.t.screen.display) if f" {title} " in l)
+        self.top = next(i for i, l in enumerate(self.t.screen.display) if re.search(rf"(?<![a-z]){title}(?![a-z])", l, re.I))
 
     def pane(self):
         return [l[:self.w] for l in self.t.screen.display[self.top:self.top + self.h]]
@@ -1996,10 +1996,11 @@ def contour(env, out):
 def patchbay(env, out):
     """D101: the patch bay alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), PTY_DEVICES devices (5):
     playing, a click on the last socket shown (the cable on its way, then there) and paused; then the devices popup at
-    160×48, 80×24 and 56×24: opened with `d`, two rows down, Enter; opened with a click on the player bar's device, the last
+    160×48, 80×24 and 56×24 (PTY_TERMS; empty: none): opened with `d`, two rows down, Enter; opened with a click on the player bar's device, the last
     row clicked. Prints how soon it is still and what the bar says after each move."""
     global COLS, ROWS
-    sockets = lambda rows: [(x, y) for y, l in enumerate(rows) for x in [l.find("( )")] if x >= 0]
+    def sockets(rows, free=r"\( \)"):
+        return [(m.start(), y) for y, l in enumerate(rows) for m in [re.search(free, l)] if m]
     for size in os.environ.get("PTY_SIZES", "24x8,60x20,120x40").split(","):
         a = Alone(env, "patchbay", "patch bay", size)
         a.t.send(b" ", 3.0)
@@ -2016,7 +2017,7 @@ def patchbay(env, out):
         a.t.shot(f"{out}/{size}-paused.png")
         a.close()
     cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
-    for term in ["160x48", "80x24", "56x24"]:
+    for term in filter(None, os.environ.get("PTY_TERMS", "160x48,80x24,56x24").split(",")):
         COLS, ROWS = (int(n) for n in term.split("x"))
         open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
         t = Term(env)
@@ -2034,10 +2035,11 @@ def patchbay(env, out):
             mouse(t, 0, at[0] + 2, at[1]); mouse(t, 0, at[0] + 2, at[1], release=True, wait=1.5)
             t.shot(f"{out}/popup-{term}-click.png")
             title = t.find("Play on")
-            rows = [(x, y) for x, y in sockets(t.screen.display) if y > title[1]] if title else []
+            # (the plain list has kind signs)
+            rows = [(x, y) for x, y in sockets(t.screen.display, r"\( \)|[▯▭▢◉] \w.* vol \d") if y > title[1]] if title else []
             if rows:
                 mouse(t, 0, rows[-1][0] + 5, rows[-1][1]); mouse(t, 0, rows[-1][0] + 5, rows[-1][1], release=True, wait=1.5)
-            print(f"{term}: opened by click: {bool(title)}, a click on a free socket: {bool(rows)}, the bar: {bar()!r}")
+            print(f"{term}: opened by click: {bool(title)}, a click on the last free one: {bool(rows)}, the bar: {bar()!r}")
         t.shot(f"{out}/popup-{term}-after.png")
         t.send(b"q", 0.3)
         try:
@@ -3573,7 +3575,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
         if scenario == "design-sizes":
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
-        if scenario == "sizes":
+        if scenario in ("sizes", "patchbay"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
         # kitty's layer under cell backgrounds (#41); the harness composites it as kitty does
         env["SINGULARITY_BELOW_BG"] = "1" if scenario in ("popup", "ambient") else "0"
