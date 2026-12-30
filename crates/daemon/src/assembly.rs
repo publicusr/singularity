@@ -194,7 +194,7 @@ mod tests {
 
     /// config.toml with this `[engine]` (and anything else after it).
     fn config(engine: &str) -> Read<Config> {
-        singularity_config::parse("config.toml", &format!("schema = 7\n[engine]\n{engine}\n"), CONFIG_MIGRATIONS, CONFIG_SCHEMA)
+        singularity_config::parse("config.toml", &format!("schema = 8\n[engine]\n{engine}\n"), CONFIG_MIGRATIONS, CONFIG_SCHEMA)
     }
 
     fn no_env(_: &str) -> Option<String> {
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn config_problems_reach_the_caller_and_a_typo_elsewhere_keeps_the_engine() {
-        let r = singularity_config::parse("config.toml", "schema = 7\n[ui]\ntransparent = \"yes\"\n[engine]\nkind = \"librespot\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        let r = singularity_config::parse("config.toml", "schema = 8\n[ui]\ntransparent = \"yes\"\n[engine]\nkind = \"librespot\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         let a = assemble(r, &[], no_env, &linux());
         assert_eq!(a.plan, Plan::Librespot);
         assert!(a.problems.len() == 1 && a.problems[0].starts_with("config.toml: ui.transparent = \"yes\""), "{:?}", a.problems);
