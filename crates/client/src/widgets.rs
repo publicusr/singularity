@@ -100,7 +100,8 @@ pub fn nowplaying(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     if r.width == 0 || r.height == 0 {
         return;
     }
-    let f = NowFit::of(r, true);
+    // (a Marquee on the screen has the title big already)
+    let f = NowFit::of(r, !app.layout.has(crate::layout::Widget::Marquee));
     if f.cover.width > 0 {
         crate::home::cover(buf, f.cover, item.cover_url.as_deref().unwrap_or_default(), "♪", app, th);
     }
@@ -1208,6 +1209,13 @@ mod tests {
         assert!(now(&mut app, 30, 20).1.join("\n").contains("Hey Jude"), "no room");
         app.playback.item.as_mut().unwrap().name = "夜に駆ける".into();
         assert!(now(&mut app, 118, 38).1.join("\n").contains("夜"), "no letters");
+        // a Marquee on the screen shows it big already: here at the text's size, and big again once that Pane is gone
+        app.playback.item.as_mut().unwrap().name = "Hey Jude".into();
+        let was = app.layout.clone();
+        app.layout = crate::layout::Node::split(crate::layout::Axis::Vertical, crate::layout::Size::Cells(8), crate::layout::Node::pane(crate::layout::Widget::Marquee), crate::layout::Node::pane(crate::layout::Widget::NowPlaying)).into();
+        assert!(now(&mut app, 118, 38).1.join("\n").contains("Hey Jude"));
+        app.layout = was;
+        assert!(!now(&mut app, 118, 38).1.join("\n").contains("Hey Jude"));
     }
 
     #[test]
