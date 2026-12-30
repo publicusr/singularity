@@ -1,4 +1,5 @@
-//! A layer of braille dots, 2 × 4 a cell, put on the screen in one colour a cell.
+//! A layer of braille dots, 2 × 4 a cell, put on the screen in one colour a cell. The thin-line pictures (the osc, the
+//! contour map, the patch bay's cable) are drawn with it.
 
 use crate::theme::Rgb;
 use ratatui::buffer::Buffer;

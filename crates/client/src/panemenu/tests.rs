@@ -248,7 +248,9 @@ fn picking_one_on_screen_swaps_the_two_panes_widgets() {
     render(&mut a);
     let i = a.widget_choices().iter().position(|c| c.widget == Widget::Stream).expect("stream is listed");
     assert_eq!(a.widget_choices()[i].from, Some(stream));
-    // a click on its row
+    // a click on its row (scrolled to: the list is longer than the popup)
+    a.widget_picker_mut().unwrap().sel = i;
+    render(&mut a);
     let r = a.hit_rect(&Hit::PickWidget(i)).expect("its row is drawn");
     click(&mut a, r.x + 3, r.y);
     assert_eq!((a.layout.widget_in(fft), a.layout.widget_in(stream)), (Some(Widget::Stream), Some(Widget::Fft)));

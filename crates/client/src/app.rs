@@ -832,6 +832,8 @@ pub struct App {
     pub ambient: crate::ambient::State,
     /// the oscilloscope's samples and picture (D96)
     pub osc: crate::osc::State,
+    /// the contour map (D100)
+    pub contour: crate::contour::State,
     /// Arrange mode (D87, its own module since D89): on or off, a Widget held by its Pane's title or picked up with
     /// Enter, a divider held, and layout undo
     pub arrange: crate::arrange::Arrange,
@@ -957,6 +959,7 @@ impl App {
             widgets: Default::default(),
             ambient: Default::default(),
             osc: Default::default(),
+            contour: Default::default(),
             arrange: Default::default(),
             mini: false,
             body: Rect::default(),

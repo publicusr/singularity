@@ -144,7 +144,7 @@ mod tests {
         use Widget::*;
         let shown = [Fft, Loudness, Lyrics];
         assert_eq!(next(Fft, &shown, 1), Some(Levels));
-        assert_eq!(next(Fft, &shown, -1), Some(Starfield), "back from the first wraps to the last (the demos end each cycle)");
+        assert_eq!(next(Fft, &shown, -1), Some(Contour), "back from the first wraps to the last (the demos end each cycle)");
         assert_eq!(next(Lyrics, &shown, 1), Some(Karaoke));
         assert_eq!(next(Home, &shown, 1), None, "home keeps its Pane");
     }

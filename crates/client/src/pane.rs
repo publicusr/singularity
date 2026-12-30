@@ -53,6 +53,7 @@ widgets! {
     Scope = "scope",
     Rain = "rain",
     Starfield = "starfield",
+    Contour = "contour",
     Lyrics = "lyrics",
     Karaoke = "karaoke",
     Queue = "queue",

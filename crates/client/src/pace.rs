@@ -88,6 +88,37 @@ impl Still {
     }
 }
 
+/// The most often a Visual's picture moves on, in steps a second.
+pub const PICTURE_FPS: u64 = 30;
+
+/// A Visual's own clock. The screen is drawn as often as whatever moves the fastest on it needs (up to 240 times a
+/// second); a picture that asks this first moves on at most [`PICTURE_FPS`] times a second and shows the last one again
+/// in between.
+#[derive(Default)]
+pub struct Steps {
+    /// the grid the steps keep to, and when the last one was
+    last: Option<(Pacer, Instant)>,
+}
+
+impl Steps {
+    /// The picture is drawn at `now`: the seconds to move it on by, or None to show the last one again. The first step
+    /// is a whole one.
+    pub fn next(&mut self, now: Instant) -> Option<f32> {
+        // (a frame a little early for its step takes it: at 30 frames a second each one is a step)
+        let early = period(PICTURE_FPS) / 6;
+        let Some((grid, last)) = &mut self.last else {
+            self.last = Some((Pacer::new(now), now));
+            return Some(1.0 / PICTURE_FPS as f32);
+        };
+        let due = grid.due(PICTURE_FPS);
+        if now + early < due {
+            return None;
+        }
+        grid.begin(now, due, PICTURE_FPS);
+        Some((now - std::mem::replace(last, now)).as_secs_f32())
+    }
+}
+
 /// Pointer moves wait for the frame: of a run of moves of the same kind (hovering, or dragging with the same button
 /// and keys) only the last counts (a mouse sends hundreds a second). Any other event lets the waiting move through
 /// first, so a release is never handled before the move that came ahead of it.
@@ -200,6 +231,25 @@ mod tests {
         // idle at 30, a drag starts: the next frame is a 240 fps period after the last, not a 30 fps one
         assert_eq!(p.due(240), t0 + period(240));
         assert!(period(240) < Duration::from_micros(4200) && period(30) > Duration::from_millis(33));
+    }
+
+    #[test]
+    fn a_picture_steps_thirty_times_a_second_however_often_it_is_drawn() {
+        let t0 = Instant::now();
+        // (`shake`: every other frame comes a little late)
+        let steps = |fps: u64, shake: Duration| {
+            let mut s = Steps::default();
+            (0..fps * 2).filter_map(|i| s.next(t0 + period(fps) * i as u32 + if i % 2 == 1 { shake } else { Duration::ZERO })).collect::<Vec<_>>()
+        };
+        for fps in [30, 60, 120, 240] {
+            for shake in [Duration::ZERO, 2 * MS] {
+                let dts = steps(fps, shake);
+                assert!((58..=61).contains(&dts.len()), "{fps} frames a second: {} steps in two", dts.len());
+                assert!((dts.iter().sum::<f32>() - 2.0).abs() < 0.08, "{fps}: the steps add up to the time that went by");
+            }
+        }
+        // slower than that, every frame is a step
+        assert_eq!(steps(10, Duration::ZERO).len(), 20);
     }
 
     /// Frames at `fps` for `secs`, each changing the screen or not by `changed(i)`: the rate asked for after each.
