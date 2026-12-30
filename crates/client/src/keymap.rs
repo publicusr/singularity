@@ -4,6 +4,12 @@
 use crate::app::Action;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// Whether a character key types in a text field: a Ctrl+letter is a shortcut, unless Alt is with it (some terminals
+/// report AltGr as Ctrl+Alt).
+pub fn types(k: KeyEvent) -> bool {
+    !k.modifiers.contains(KeyModifiers::CONTROL) || k.modifiers.contains(KeyModifiers::ALT)
+}
+
 /// One key with its modifiers, normalised: a character carries its own case (no Shift), Ctrl+letter is lowercase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Chord {

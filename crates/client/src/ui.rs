@@ -4402,6 +4402,33 @@ mod tests {
         }
     }
 
+    /// Ctrl+letters aren't text: not in the palette's search, a list's filter or a name. AltGr's characters (Ctrl+Alt
+    /// in some terminals) are.
+    #[test]
+    fn ctrl_letters_arent_typed_into_text_fields() {
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let alt_gr = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let (mut app, _rx) = library_app();
+        app.key(ctrl('k'));
+        app.key(ctrl('k'));
+        app.key(alt_gr('@'));
+        assert_eq!(app.palette().unwrap().query, "@");
+        app.key(KeyEvent::from(KeyCode::Esc));
+        app.ask_new_playlist();
+        app.key(ctrl('k'));
+        app.key(alt_gr('@'));
+        assert_eq!(app.naming().unwrap().text, "@");
+        app.key(KeyEvent::from(KeyCode::Esc));
+        app.open("spotify:playlist:p", "P", "", "playlist");
+        app.track_page(page(0, 10, 10));
+        app.focus_on(Widget::Home);
+        app.key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(app.list_view().unwrap().filtering);
+        app.key(ctrl('f'));
+        app.key(alt_gr('@'));
+        assert_eq!(app.list_view().unwrap().filter, "@");
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {

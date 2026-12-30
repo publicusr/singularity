@@ -363,7 +363,7 @@ impl App {
                     n.text.pop();
                 }
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if crate::keymap::types(k) => {
                 if let Some(n) = self.naming_mut().filter(|n| n.text.chars().count() < max) {
                     n.text.push(c);
                 }

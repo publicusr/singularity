@@ -2358,7 +2358,7 @@ impl App {
             }
             KeyCode::Up => return v.move_sel(-1, len),
             KeyCode::Down => return v.move_sel(1, len),
-            KeyCode::Char(c) => format!("{}{c}", v.filter),
+            KeyCode::Char(c) if crate::keymap::types(k) => format!("{}{c}", v.filter),
             _ => return,
         };
         self.open.set_filter(self.page.list().unwrap_or_default(), filter);
@@ -2651,7 +2651,7 @@ impl App {
                 self.setup.forced = false;
                 self.setup.rekey = false;
             }
-            KeyCode::Char(c) if step == Step::Key => self.setup.key.push(c),
+            KeyCode::Char(c) if step == Step::Key && crate::keymap::types(k) => self.setup.key.push(c),
             KeyCode::Backspace if step == Step::Key => {
                 self.setup.key.pop();
             }
@@ -2717,7 +2717,7 @@ impl App {
                 p.query.pop();
                 p.selected = 0;
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if crate::keymap::types(k) => {
                 p.query.push(c);
                 p.selected = 0;
             }
