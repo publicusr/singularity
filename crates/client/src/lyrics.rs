@@ -1,10 +1,10 @@
 //! Synced lyrics (#14): the current line lit and held a third of the way down, timestamps like a log
 //! (`tail -f lyrics.log`), click a line to seek there. Unsynced lyrics follow the song's progress until the wheel takes
-//! over; no lyrics is a calm, empty Pane that says why. Long lines wrap (#30): continuation rows are indented, the
-//! timestamp only on the first.
+//! over; no lyrics is a calm, empty Pane that says why. Long lines wrap (#30), the timestamp only on the first row; a bar
+//! of the accent beside the current line holds its rows together (D99).
 //!
 //! Scaling: how the lyrics sit in a Pane comes from its size alone (`fit`): a tiny Pane shows the current line and the
-//! next, a tall one fades the far lines. The text always runs from the Pane's left edge like a log and wraps only at
+//! next. The text always runs from the Pane's left edge like a log and wraps only at
 //! the Pane's width, one row after another with no blank rows between lines (a blank row read as a line split in
 //! two, and a centred column left dead space either side: both tried and taken out). Between lines the view glides
 //! (`ease`). The layout pieces (`wrap`, `fit`, `first_row`, `ease`, `tone`) are plain functions, so another lyrics
@@ -21,7 +21,7 @@ use crate::theme::Theme;
 use crate::ui::text;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use singularity_proto::LyricLine;
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
@@ -30,10 +30,6 @@ use unicode_width::UnicodeWidthStr;
 pub fn current(lines: &[LyricLine], pos_ms: u64) -> Option<usize> {
     let n = lines.partition_point(|l| l.start_ms <= pos_ms);
     n.checked_sub(1)
-}
-
-fn stamp(ms: u64) -> String {
-    format!("[{:02}:{:02}]", ms / 60_000, ms / 1000 % 60)
 }
 
 /// Every line's rows, kept between frames for the lyrics in hand at one width: wrapping all of a song's lines on every
@@ -45,7 +41,7 @@ pub struct Wrapped {
     key: Option<u64>,
     /// whether the fonts draw every line (else big text keeps to the cells), once worked out
     covers: Option<bool>,
-    /// the widest row, its indent included, in the units the rows were wrapped in (columns, or big text's pixels)
+    /// the widest row, in the units the rows were wrapped in (columns, or big text's pixels)
     widest: f32,
     /// (line, text)
     rows: Vec<(usize, String)>,
@@ -77,9 +73,9 @@ impl Wrapped {
         *self.covers.get_or_insert_with(|| lines.iter().all(|l| crate::bigtext::covers(&l.text)))
     }
 
-    /// The widest row as `measure` measures it, a continuation row's `indent` included.
-    fn widest(&self, measure: impl Fn(&str) -> f32, indent: f32) -> f32 {
-        self.rows.iter().enumerate().map(|(k, (i, t))| measure(t) + if self.starts[*i] == k { 0.0 } else { indent }).fold(0.0, f32::max)
+    /// The widest row as `measure` measures it.
+    fn widest(&self, measure: impl Fn(&str) -> f32) -> f32 {
+        self.rows.iter().map(|(_, t)| measure(t)).fold(0.0, f32::max)
     }
 
     /// Every line's rows for a layout (`key`: the text width, or the big text's size) as `wrap` breaks a line: wrapped
@@ -111,26 +107,20 @@ impl Wrapped {
     }
 }
 
-/// How far continuation rows are indented.
-const INDENT: usize = 2;
-/// The timestamp column, `[mm:ss] `.
-const STAMP_W: u16 = 8;
+/// The timestamps' column at least, `0:14`, and the gap after it.
+const STAMP_W: u16 = 4;
+const STAMP_GAP: u16 = 2;
+/// The current line's bar and the blank after it.
+const BAR_W: u16 = 2;
 
-/// A line's rows: words fill `w` columns (continuations `w - INDENT`, indent not included); a word too long for a
-/// row is broken. Widths are display columns.
+/// A line's rows: words fill `w` columns; a word too long for a row is broken. Widths are display columns.
 pub fn wrap(s: &str, w: usize) -> Vec<String> {
-    wrap_indented(s, w, INDENT)
-}
-
-/// `wrap` with continuation rows `indent` columns narrower (0: all rows `w` wide).
-pub fn wrap_indented(s: &str, w: usize, indent: usize) -> Vec<String> {
-    let w = w.max(indent + 1);
+    let w = w.max(1);
     let mut rows = vec![String::new()];
-    let room = |rows: &Vec<String>| if rows.len() == 1 { w } else { w - indent };
     for word in s.split_whitespace() {
         let cur = rows.last().unwrap();
         let need = if cur.is_empty() { word.width() } else { cur.width() + 1 + word.width() };
-        if need <= room(&rows) {
+        if need <= w {
             let cur = rows.last_mut().unwrap();
             if !cur.is_empty() {
                 cur.push(' ');
@@ -144,7 +134,7 @@ pub fn wrap_indented(s: &str, w: usize, indent: usize) -> Vec<String> {
         // a word wider than a row is broken across rows
         for c in word.chars() {
             let cur = rows.last().unwrap();
-            if !cur.is_empty() && cur.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) > room(&rows) {
+            if !cur.is_empty() && cur.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) > w {
                 rows.push(String::new());
             }
             rows.last_mut().unwrap().push(c);
@@ -157,8 +147,12 @@ pub fn wrap_indented(s: &str, w: usize, indent: usize) -> Vec<String> {
 /// while a song plays. Offsets are from the Pane's left edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fit {
-    /// the timestamp column, when there's room for one (synced lyrics only)
-    pub stamp_x: Option<u16>,
+    /// where the lines start, timestamps and bar included
+    pub left: u16,
+    /// the timestamps' width, when there's room for them (0: none)
+    pub stamp_w: u16,
+    /// the columns of the current line's bar (0: no bar)
+    pub bar_w: u16,
     pub text_x: u16,
     pub text_w: u16,
     /// rows for the lyrics (the credit's row not included)
@@ -167,19 +161,19 @@ pub struct Fit {
     pub credit: bool,
     /// the body row the current line starts on: about a third of the way down
     pub anchor: u16,
-    /// the current line on a faint band of the accent, across the column (a Pane big enough to lose it in)
-    pub band: bool,
 }
 
-/// The layout for a `w`×`h` Pane: flush left like a log (`[mm:ss] text`), the text as wide as the Pane allows.
-pub fn fit(w: u16, h: u16, synced: bool) -> Fit {
-    let margin = u16::from(w >= 12);
-    let avail = w.saturating_sub(2 * margin);
-    let stamps = synced && avail >= 30;
-    let gutter = if stamps { STAMP_W } else { 0 };
+/// The layout for a `w`×`h` Pane: flush left like a log (`0:14 │ text`), the text as wide as the Pane allows. `stamp`:
+/// how wide the song's last timestamp is (None: the lyrics aren't synced).
+pub fn fit(w: u16, h: u16, stamp: Option<u16>) -> Fit {
+    let left = u16::from(w > 1);
+    let avail = w.saturating_sub(2 * left);
+    let stamp_w = stamp.filter(|_| avail >= 34).map_or(0, |s| s.max(STAMP_W));
+    let bar_w = if stamp.is_some() && avail >= 8 { BAR_W } else { 0 };
+    let gutter = bar_w + if stamp_w > 0 { stamp_w + STAMP_GAP } else { 0 };
     let credit = h >= 8;
     let body = h - u16::from(credit);
-    Fit { stamp_x: stamps.then_some(margin), text_x: margin + gutter, text_w: avail - gutter, body, credit, anchor: body / 3, band: body >= 12 && avail >= 30 }
+    Fit { left, stamp_w, bar_w, text_x: left + gutter, text_w: avail - gutter, body, credit, anchor: body / 3 }
 }
 
 /// The first row in view for a current line whose rows are `top..end`: it starts on row `anchor` of the `body` rows,
@@ -202,7 +196,7 @@ pub fn ease(shown: f32, target: f32, dt: f32) -> f32 {
 /// The smallest Pane (inside its frame, credit row not counted) whose lines grow and move to the middle: smaller ones
 /// stay as they are, flush left at the cells' size.
 const BIG_W: u16 = 96;
-const BIG_H: u16 = 24;
+const BIG_H: u16 = 23;
 /// How much bigger than the cells a big Pane's lyrics get at most (#53, the owner: "the same font, only a little
 /// bigger"; the full screen "a slightly larger font", not the far bigger one before).
 pub const MAX_STEP: f32 = 1.5;
@@ -238,7 +232,7 @@ pub fn centring(f: &Fit, w: u16) -> f32 {
 pub fn centred(f: Fit, widest: f32, t: f32) -> Fit {
     let spare = (f.text_w as f32 - widest).max(0.0);
     let shift = (spare / 2.0 * t).floor() as u16;
-    Fit { stamp_x: f.stamp_x.map(|x| x + shift), text_x: f.text_x + shift, text_w: f.text_w - 2 * shift, ..f }
+    Fit { left: f.left + shift, text_x: f.text_x + shift, text_w: f.text_w - 2 * shift, ..f }
 }
 
 /// How a big Pane on the pixel tier draws its lines a step larger: their size, a row's height, the columns in pixels.
@@ -251,9 +245,8 @@ pub struct BigFit {
     pub row: f32,
     /// pixels from the column's left: where the text starts (after the timestamps)
     pub text_x: f32,
-    /// pixels for the text, and the indent of a wrapped line's continuation rows
+    /// pixels for the text
     pub text_w: f32,
-    pub indent: f32,
 }
 
 impl BigFit {
@@ -278,29 +271,24 @@ pub fn big_fit(f: &Fit, w: u16, (cw, ch): (f64, f64)) -> Option<BigFit> {
     }
     let row = (s as f64 * ch).round() as f32;
     let px = row / crate::bigtext::line();
-    let left = f.stamp_x.unwrap_or(f.text_x);
-    let avail = (f.text_x + f.text_w - left) as f32 * cw as f32;
-    let text_x = if f.stamp_x.is_some() { crate::bigtext::width("[00:00] ", px, false) } else { 0.0 };
-    Some(BigFit { px, row, text_x, text_w: avail - text_x, indent: crate::bigtext::width("  ", px, false) })
+    let avail = (f.text_x + f.text_w - f.left) as f32 * cw as f32;
+    let text_x = (f.text_x - f.left) as f32 * crate::bigtext::width("0", px, false);
+    Some(BigFit { px, row, text_x, text_w: avail - text_x })
 }
 
-/// A line's colour by where it is from the current one, and whether it is bold: `tone`'s colours.
-pub fn tone_rgb(th: &Theme, d: i64, reach: usize) -> (crate::theme::Rgb, bool) {
-    let reach = reach.max(2) as f32;
+/// A line's colour by where it is from the current one (`d` = line − current), and whether it is bold: the current line
+/// lit, the next one plain, the rest dim, all of them readable.
+fn tone(th: &Theme, d: i64) -> (crate::theme::Rgb, bool) {
     match d {
         0 => (th.accent, true),
         1 => (th.fg, false),
-        d if d > 1 => (th.dim.lerp(th.border, ((d - 2) as f32 / reach).min(1.0)), false),
-        d => (th.border.lerp(th.bg, ((-d - 1) as f32 / reach).min(0.5)), false),
+        _ => (th.dim, false),
     }
 }
 
-/// A line's style by where it is from the current one (`d` = line − current): the current line lit and bold, the
-/// next one plain, those further on dimmer, the sung ones quietest. `reach`: lines over which the far ones fade (a
-/// third of the view, so a tall Pane keeps more context readable).
-pub fn tone(th: &Theme, d: i64, reach: usize) -> Style {
-    let (c, bold) = tone_rgb(th, d, reach);
-    if bold { th.s(c).add_modifier(Modifier::BOLD) } else { th.s(c) }
+/// Line `i`'s `tone` while line `now` is current (before the first one, that is the next); unsynced lyrics are plain.
+fn line_tone(th: &Theme, i: usize, now: Option<usize>, synced: bool) -> (crate::theme::Rgb, bool) {
+    if synced { tone(th, i as i64 - now.map_or(-1, |c| c as i64)) } else { (th.fg, false) }
 }
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
@@ -318,7 +306,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         return house::empty(buf, r, why, th);
     }
     let duration = item.duration_ms;
-    let f = fit(r.width, r.height, lyr.synced);
+    let r = house::below_air(r);
+    let last = lyr.lines.last().map_or(0, |l| l.start_ms);
+    let f = fit(r.width, r.height, lyr.synced.then(|| house::time(last).len() as u16));
     let pos = app.lyrics_position(singularity_proto::now_ms());
     // a big Pane on the pixel tier: the lines a step larger, rows `b.row` pixels tall
     let cpx = app.pixel_text_for(r);
@@ -330,13 +320,13 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     };
     // every line's rows, and where each line's rows are
     let fresh = match big {
-        Some((b, _)) => cache.wrap(&lyr.lines, b.key(), |s| crate::bigtext::wrap(s, b.text_w, b.indent, |s| crate::bigtext::width(s, b.px, true))),
+        Some((b, _)) => cache.wrap(&lyr.lines, b.key(), |s| crate::bigtext::wrap(s, b.text_w, |s| crate::bigtext::width(s, b.px, true))),
         None => cache.wrap(&lyr.lines, f.text_w as u64, |s| wrap(s, f.text_w as usize)),
     };
     if fresh {
         cache.widest = match big {
-            Some((b, _)) => cache.widest(|s| crate::bigtext::width(s, b.px, true), b.indent),
-            None => cache.widest(|s| s.width() as f32, INDENT as f32),
+            Some((b, _)) => cache.widest(|s| crate::bigtext::width(s, b.px, true)),
+            None => cache.widest(|s| s.width() as f32),
         };
     }
     // a big Pane holds the lines in its middle
@@ -392,10 +382,9 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     cache.at = Some(Instant::now());
     if let Some((b, cpx)) = big {
         let top = if glide >= 0.0 { glide } else { first as f32 };
-        let hits = draw_big(r, app, th, &f, &b, cpx, top, now, body);
+        let hits = draw_big(r, app, th, &f, &b, cpx, top, now);
         return finish(buf, r, app, th, &f, hits);
     }
-    let reach = body / 3;
     let mut hits = vec![];
     for (k, (i, words)) in cache.rows.iter().enumerate().skip(first).take(body) {
         let (i, y) = (*i, r.y + (k - first) as u16);
@@ -404,26 +393,17 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         if lyr.synced && cache.starts[i] < first && now != Some(i) {
             continue;
         }
-        let st = match now {
-            Some(c) => tone(th, i as i64 - c as i64, reach),
-            None if lyr.synced => tone(th, i as i64 + 1, reach),
-            None => th.s(th.fg),
-        };
-        let first_row = cache.starts[i] == k;
-        if f.band && now == Some(i) {
-            // a cell of the band either side of the column, inside the Pane
-            let from = r.x + f.stamp_x.unwrap_or(f.text_x).saturating_sub(1);
-            let to = (r.x + f.text_x + f.text_w + 1).min(r.right());
-            crate::ui::blank(buf, from, y, to - from, th.base().bg(th.bg.lerp(th.accent, 0.12).color()));
+        let current = now == Some(i);
+        if f.stamp_w > 0 && cache.starts[i] == k {
+            let st = th.s(if current { th.accent } else { th.dim });
+            house::right(buf, r.x + f.left + f.stamp_w, y, &house::time(lyr.lines[i].start_ms), st);
         }
-        if let Some(sx) = f.stamp_x
-            && first_row
-        {
-            let st = if now == Some(i) { th.s(th.accent) } else { th.s(th.border) };
-            text(buf, r.x + sx, y, STAMP_W, &stamp(lyr.lines[i].start_ms), st);
+        if current && f.bar_w > 0 {
+            text(buf, r.x + f.text_x - f.bar_w, y, 1, "│", th.s(th.accent));
         }
-        let indent = if first_row { 0 } else { (INDENT as u16).min(f.text_w.saturating_sub(1)) };
-        text(buf, r.x + f.text_x + indent, y, f.text_w - indent, words, st);
+        let (c, bold) = line_tone(th, i, now, lyr.synced);
+        let st = if bold { th.s(c).add_modifier(Modifier::BOLD) } else { th.s(c) };
+        text(buf, r.x + f.text_x, y, f.text_w, words, st);
         if lyr.synced {
             hits.push((Rect::new(r.x, y, r.width, 1), Hit::Lyric(lyr.lines[i].start_ms)));
         }
@@ -448,11 +428,11 @@ fn finish(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, f: &Fit, hits: V
 
 /// The view a step larger: each row in view an image `b.row` pixels tall, the view's top `top` rows down the song (a
 /// fraction while it glides: it moves by whole cells, so a row keeps where it falls in its cells and its image). A row
-/// that doesn't start on a cell's edge is drawn that far down its image; the current line's band is in its images.
+/// that doesn't start on a cell's edge is drawn that far down its image.
 /// Returns the lines' click targets, each cell the row mostly over it.
 #[allow(clippy::too_many_arguments)]
-fn draw_big(r: Rect, app: &mut App, th: &Theme, f: &Fit, b: &BigFit, (cw, ch): (f64, f64), top: f32, now: Option<usize>, body: usize) -> Vec<(Rect, Hit)> {
-    use crate::bigtext::{Span, key_on, render_on, width};
+fn draw_big(r: Rect, app: &mut App, th: &Theme, f: &Fit, b: &BigFit, (cw, ch): (f64, f64), top: f32, now: Option<usize>) -> Vec<(Rect, Hit)> {
+    use crate::bigtext::{Span, key, render, width};
     let Some((lyr, cache)) = app.lyrics.lyrics_view() else { return vec![] };
     let (cells, row) = (f.body as i64, b.row as f64);
     let body_px = cells as f64 * ch;
@@ -466,10 +446,9 @@ fn draw_big(r: Rect, app: &mut App, th: &Theme, f: &Fit, b: &BigFit, (cw, ch): (
     let column = (b.text_x + b.text_w) as f64;
     let block = (b.text_x + cache.widest + b.px * 0.15) as f64;
     let shift = ((column - block).max(0.0) / 2.0 * centring(f, r.width) as f64 / cw).floor() as u16;
-    let left = r.x + f.stamp_x.unwrap_or(f.text_x) + shift;
-    let band = (left.saturating_sub(1).max(r.x), (left + (block / cw).ceil() as u16 + 1).min(r.right()));
-    let band_rgb = th.bg.lerp(th.accent, 0.12);
-    let reach = body / 3;
+    let left = r.x + f.left + shift;
+    // a column of the timestamps and the bar, at the lines' size (a digit: the font may have narrower spaces)
+    let col = width("0", b.px, false);
     let mut hits = vec![];
     let mut places = vec![];
     for (k, (i, words)) in cache.rows.iter().enumerate().skip(first) {
@@ -486,11 +465,6 @@ fn draw_big(r: Rect, app: &mut App, th: &Theme, f: &Fit, b: &BigFit, (cw, ch): (
         if lyr.synced && cache.starts[i] < top_row && now != Some(i) {
             continue;
         }
-        let (rgb, bold) = match now {
-            Some(c) => tone_rgb(th, i as i64 - c as i64, reach),
-            None if lyr.synced => tone_rgb(th, i as i64 + 1, reach),
-            None => (th.fg, false),
-        };
         // the image: from the cell the row starts in, as many cells as it reaches, the row `sub` pixels down it
         let cy = (y / ch).floor() as i64;
         let sub = y - cy as f64 * ch;
@@ -502,29 +476,27 @@ fn draw_big(r: Rect, app: &mut App, th: &Theme, f: &Fit, b: &BigFit, (cw, ch): (
         }
         // the text in the middle of its row
         let baseline = (sub as f32 + (b.row - b.px * crate::bigtext::line()) / 2.0 + b.px * crate::bigtext::ascent()).round();
-        let current = f.band && now == Some(i);
-        let x0 = if current { band.0 } else { left };
-        let pad = (left - x0) as f32 * cw as f32;
-        let first_row = cache.starts[i] == k;
-        let st = stamp(lyr.lines[i].start_ms);
+        let (current, (rgb, bold)) = (now == Some(i), line_tone(th, i, now, lyr.synced));
+        let st = house::time(lyr.lines[i].start_ms);
         let mut spans = vec![];
-        if f.stamp_x.is_some() && first_row {
-            let c = if now == Some(i) { th.accent } else { th.border };
-            spans.push(Span { x: pad, text: &st, rgb: c, px: b.px, bold: false });
+        if f.stamp_w > 0 && cache.starts[i] == k {
+            let x = f.stamp_w.saturating_sub(st.len() as u16) as f32 * col;
+            spans.push(Span { x, text: &st, rgb: if current { th.accent } else { th.dim }, px: b.px, bold: false });
         }
-        let x = pad + b.text_x + if first_row { 0.0 } else { b.indent };
-        spans.push(Span { x, text: words, rgb, px: b.px, bold });
-        // as wide as the text (and a little for the last letter's overhang), in whole cells; the band's row the band's
-        let room = r.right().saturating_sub(x0).max(1);
-        let w_cells = if current { band.1 - band.0 } else { (((x + width(words, b.px, bold) + b.px * 0.15) as f64 / cw).ceil() as u16).clamp(1, room) };
+        if current && f.bar_w > 0 {
+            spans.push(Span { x: b.text_x - f.bar_w as f32 * col, text: "│", rgb: th.accent, px: b.px, bold: false });
+        }
+        spans.push(Span { x: b.text_x, text: words, rgb, px: b.px, bold });
+        // as wide as the text (and a little for the last letter's overhang), in whole cells
+        let room = r.right().saturating_sub(left).max(1);
+        let w_cells = (((b.text_x + width(words, b.px, bold) + b.px * 0.15) as f64 / cw).ceil() as u16).clamp(1, room);
         let img_w = (w_cells as f64 * cw).round() as u32;
-        let fill = current.then(|| (band_rgb, sub.round() as u32, (sub + row).round() as u32));
         let t = ((c0 - cy) as f64 * ch).round() as u32;
         let crop = (c0 > cy || c1 < cy + n).then(|| [0, t, img_w, (((c1 - c0) as f64 * ch).round() as u32).min(img_h - t)]);
-        let k = key_on(&spans, img_w, img_h, baseline, fill);
+        let k = key(&spans, img_w, img_h, baseline);
         // rendered only when the terminal doesn't hold it yet
-        let px = (!app.kitty.as_ref().is_some_and(|kt| kt.holds(&k))).then(|| render_on(&spans, img_w, img_h, baseline, fill));
-        places.push((k, Rect::new(x0, r.y + c0 as u16, w_cells, (c1 - c0) as u16), crop, img_w, img_h, px));
+        let px = (!app.kitty.as_ref().is_some_and(|kt| kt.holds(&k))).then(|| render(&spans, img_w, img_h, baseline));
+        places.push((k, Rect::new(left, r.y + c0 as u16, w_cells, (c1 - c0) as u16), crop, img_w, img_h, px));
         // the cells mostly under this row click to it
         let (h0, h1) = ((y / ch).round().max(0.0) as u16, ((y + row) / ch).round().min(cells as f64) as u16);
         if lyr.synced && h1 > h0 {
@@ -556,47 +528,44 @@ pub(crate) mod tests {
     fn long_lines_wrap_by_words_and_long_words_break() {
         assert_eq!(wrap("short", 20), ["short"]);
         assert_eq!(wrap("we drift past the photon sphere", 12), ["we drift", "past the", "photon", "sphere"]);
-        // continuations have INDENT fewer columns
         assert_eq!(wrap("aaaa bbbb cccc", 9), ["aaaa bbbb", "cccc"]);
-        assert_eq!(wrap("aaaa bbb cc", 6), ["aaaa", "bbb", "cc"]);
-        assert_eq!(wrap("abcdefghij", 5), ["abcde", "fgh", "ij"]);
+        assert_eq!(wrap("aaaa bbb cc", 6), ["aaaa", "bbb cc"]);
+        assert_eq!(wrap("abcdefghijkl", 5), ["abcde", "fghij", "kl"]);
         // wide characters count two columns
         assert_eq!(wrap("光が曲がる", 6), ["光が曲", "がる"]);
-        for w in 3..40 {
-            for (k, row) in wrap("Every line a slow orbit, and the long ones fold over onto the next row", w).iter().enumerate() {
-                assert!(row.width() <= if k == 0 { w } else { w - INDENT }, "{w}: {row:?}");
+        for w in 1..40 {
+            for row in wrap("Every line a slow orbit, and the long ones fold over onto the next row", w) {
+                assert!(row.width() <= w, "{w}: {row:?}");
             }
         }
-        // no indent: every row as wide; a wide character never makes an empty row
-        assert_eq!(wrap_indented("aaaa bbbb cccc", 9, 0), ["aaaa bbbb", "cccc"]);
-        assert_eq!(wrap_indented("光光", 1, 0), ["光", "光"]);
+        // a wide character never makes an empty row
+        assert_eq!(wrap("光光", 1), ["光", "光"]);
     }
 
     #[test]
     fn the_layout_fits_every_size() {
         for w in 0..=300u16 {
             for h in 0..=100u16 {
-                for synced in [true, false] {
-                    let f = fit(w, h, synced);
-                    let ctx = format!("{w}x{h} synced {synced}: {f:?}");
+                // no times, minutes, an hour
+                for stamp in [None, Some(4), Some(7)] {
+                    let f = fit(w, h, stamp);
+                    let ctx = format!("{w}x{h} {stamp:?}: {f:?}");
                     assert!(f.text_x + f.text_w <= w, "{ctx}");
                     assert!(f.body + u16::from(f.credit) <= h && f.anchor < f.body.max(1), "{ctx}");
-                    if let Some(sx) = f.stamp_x {
-                        assert!(sx + STAMP_W <= f.text_x, "{ctx}");
-                    }
+                    assert!(f.left + f.stamp_w + f.bar_w <= f.text_x, "{ctx}");
+                    assert!(stamp.is_some() || f.text_x == f.left, "no times, no bar: {ctx}");
                     // flush left like a log, as wide as the Pane: a cell of margin either side, no dead space
-                    let left = f.stamp_x.unwrap_or(f.text_x);
-                    assert_eq!(left, u16::from(w >= 12), "{ctx}");
-                    assert_eq!(w - f.text_x - f.text_w, left, "{ctx}");
+                    assert_eq!(f.left, u16::from(w > 1), "{ctx}");
+                    assert_eq!(w - f.text_x - f.text_w, f.left, "{ctx}");
                 }
             }
         }
-        // the owner's Terminal design: `[mm:ss] text` from the left edge, wrapped only at the Pane's width
-        let f = fit(72, 27, true);
-        assert!(f.stamp_x == Some(1) && f.text_x == 9 && f.text_w == 62 && f.anchor == 8, "{f:?}");
+        // the owner's Terminal design: `0:14 │ text` from the left edge, wrapped only at the Pane's width
+        let f = fit(72, 27, Some(4));
+        assert!(f.stamp_w == 4 && f.text_x == 9 && f.text_w == 62 && f.anchor == 8, "{f:?}");
         // a short one: no credit, the current line on the first row
-        let f = fit(10, 2, true);
-        assert!(!f.credit && f.anchor == 0 && f.stamp_x.is_none() && f.body == 2, "{f:?}");
+        let f = fit(10, 2, Some(4));
+        assert!(!f.credit && f.anchor == 0 && f.stamp_w == 0 && f.body == 2, "{f:?}");
     }
 
     #[test]
@@ -637,13 +606,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn far_lines_fade_and_the_current_one_stands_out() {
+    fn the_current_line_has_a_bar_and_every_other_line_stays_readable() {
         let th = Theme::singularity();
-        assert_eq!(tone(&th, 0, 5).fg, th.s(th.accent).fg);
-        assert!(tone(&th, 0, 5).add_modifier.contains(Modifier::BOLD));
-        assert_eq!(tone(&th, 1, 5).fg, th.s(th.fg).fg);
-        assert_ne!(tone(&th, 2, 5).fg, tone(&th, 6, 5).fg, "further is fainter");
-        assert_ne!(tone(&th, -1, 5).fg, tone(&th, -5, 5).fg);
+        let mut app = pixel_app(60, 101_000);
+        app.kitty = None;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 20));
+        draw(&mut buf, Rect::new(0, 0, 40, 20), &mut app, &th);
+        // the current line's rows, from its click targets: the bar beside each, bold in the accent
+        let rows = |app: &App, ms: u64| app.hits.iter().filter(|(_, h)| *h == Hit::Lyric(ms)).map(|(r, _)| r.y).collect::<Vec<_>>();
+        for y in 0..19 {
+            let (bar, word) = (&buf[(7, y)], &buf[(9, y)]);
+            let now = rows(&app, 100_000).contains(&y);
+            assert_eq!(bar.symbol() == "│", now, "row {y}");
+            if word.symbol() != " " {
+                let next = rows(&app, 104_000).contains(&y);
+                let want = if now { th.accent } else if next { th.fg } else { th.dim };
+                assert_eq!(word.fg, want.color(), "row {y}");
+                assert_eq!(word.modifier.contains(Modifier::BOLD), now, "row {y}");
+            }
+        }
+        assert!((0..40).all(|x| buf[(x, 0)].symbol() == " "), "a blank first row");
+    }
+
+    /// Lines of a song past ten minutes, or an hour's Episode, keep their timestamps whole and the words in one column.
+    #[test]
+    fn long_timestamps_get_a_wider_column() {
+        for (last, x) in [(200_000u64, 9usize), (700_000, 10), (4_000_000, 12)] {
+            let mut app = pixel_app(1, 0);
+            app.kitty = None;
+            let mut lyr = app.lyrics.current().unwrap().clone();
+            lyr.lines = [0, last].map(|start_ms| LyricLine { start_ms, text: "word".into(), ..Default::default() }).to_vec();
+            app.playback.item.as_mut().unwrap().uri = "spotify:track:long".into();
+            lyr.uri = "spotify:track:long".into();
+            app.lyrics_event(lyr);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+            draw(&mut buf, Rect::new(0, 0, 40, 6), &mut app, &Theme::singularity());
+            let row = |y: u16| (0..40).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+            assert_eq!(row(1).trim_end(), format!(" {}   {}", house::time(last), " word"), "{last}");
+            assert!([0, 1].iter().all(|&y| row(y).chars().skip(x).collect::<String>().starts_with("word")), "{last}: {}", row(0));
+        }
     }
 
     /// An App on the pixel tier (cells of 10×20 pixels) playing a song of `n` synced lines, paused at `pos`.
@@ -687,7 +688,8 @@ pub(crate) mod tests {
             let rows: Vec<String> = (0..80).map(|y| (0..240).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
             let mut out = vec![];
             app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
-            (rows, placements(&String::from_utf8_lossy(&out)).len())
+            // (the player bar's own pictures are below row 75)
+            (rows, placements(&String::from_utf8_lossy(&out)).iter().filter(|p| p.1 < 75).count())
         };
         // `widget` in a big Pane, Home beside it
         let alone = |widget| Node::split(Axis::Horizontal, Size::Cells(200), Node::pane(widget), Node::pane(Widget::Home)).into();
@@ -781,7 +783,7 @@ pub(crate) mod tests {
     fn lyrics_grow_a_step_with_the_pane_and_never_jump() {
         for w in 0..=300u16 {
             for h in 0..=100u16 {
-                let f = fit(w, h, true);
+                let f = fit(w, h, Some(4));
                 let (s, t) = (step(&f, w), centring(&f, w));
                 let ctx = format!("{w}x{h}: {s} {t}");
                 assert!((1.0..=MAX_STEP).contains(&s) && (0.0..=1.0).contains(&t), "{ctx}");
@@ -789,7 +791,7 @@ pub(crate) mod tests {
                     assert!(s == 1.0 && t == 0.0, "small and medium Panes as before: {ctx}");
                 }
                 for (w2, h2) in [(w + 1, h), (w, h + 1)] {
-                    let f2 = fit(w2, h2, true);
+                    let f2 = fit(w2, h2, Some(4));
                     let (s2, t2) = (step(&f2, w2), centring(&f2, w2));
                     let most = if w2 > w { 1.0 / BIG_W as f32 } else { 1.0 / BIG_H as f32 };
                     assert!(s2 >= s && s2 - s <= most + 1e-4, "a cell bigger, a little bigger: {ctx} → {s2}");
@@ -800,22 +802,22 @@ pub(crate) mod tests {
                     assert!(s >= PIXEL_STEP, "{ctx}");
                     // the row `s` cells tall, the font's height filling it, the timestamps as big as the lines
                     assert!((b.row - s * 20.0).abs() <= 0.5 && (b.px * crate::bigtext::line() - b.row).abs() < 0.01, "{ctx}");
-                    assert!((b.text_x - crate::bigtext::width("[00:00] ", b.px, false)).abs() < 0.01, "{ctx}");
+                    assert!((b.text_x - 8.0 * crate::bigtext::width("0", b.px, false)).abs() < 0.01, "{ctx}");
                     assert!(b.text_x + b.text_w <= (w - 2) as f32 * 10.0 + 0.01, "{ctx}");
                     assert!(b.rows(f.body, 20.0) as f32 * b.row <= (f.body - 1) as f32 * 20.0, "{ctx}");
                 }
             }
         }
         // the contact sheet's big Pane a step larger, the full screen and the owner's big window the most
-        let at = |w: u16, h: u16| step(&fit(w - 2, h - 2, true), w - 2);
+        let at = |w: u16, h: u16| step(&fit(w - 2, h - 2, Some(4)), w - 2);
         assert!((1.2..1.25).contains(&at(120, 40)), "{}", at(120, 40));
         assert_eq!((at(180, 49), at(242, 67)), (MAX_STEP, MAX_STEP));
         // medium Panes, the Terminal design's lyrics: the cells' own
-        assert!(big_fit(&fit(58, 18, true), 58, (10.0, 20.0)).is_none() && big_fit(&fit(72, 27, true), 72, (10.0, 20.0)).is_none());
+        assert!(big_fit(&fit(58, 18, Some(4)), 58, (10.0, 20.0)).is_none() && big_fit(&fit(72, 27, Some(4)), 72, (10.0, 20.0)).is_none());
     }
 
     /// The owner's marks on the contact sheet (#53): a big Pane jumped to a far bigger font, out of place in the app.
-    /// Now it is the cells' own look (the same font, timestamps as big as the lines, the current line bold on its band)
+    /// Now it is the cells' own look (the same font, timestamps as big as the lines, the current line bold beside its bar)
     /// a step larger, growing with the Pane to 1.5×, as a block in the Pane's middle.
     #[test]
     fn a_big_pane_on_the_pixel_tier_draws_the_cells_text_a_step_larger_and_centred() {
@@ -824,7 +826,7 @@ pub(crate) mod tests {
         for (w, h, step) in [(118u16, 38u16, 118.0f32 / 96.0), (178, 47, 1.5), (240, 65, 1.5)] {
             let (rows, out) = frame(&mut app, w, h);
             // the lyrics are images now, not cells (the credit is still text)
-            assert!(!rows.iter().any(|r| r.contains("photon") || r.contains("[00:")), "{w}x{h}: {rows:#?}");
+            assert!(!rows.iter().any(|r| r.contains("photon") || r.contains("1:40")), "{w}x{h}: {rows:#?}");
             assert!(rows.iter().any(|r| r.contains("lyrics: fake")));
             let placed = placements(&out);
             assert!(placed.len() >= 8, "{w}x{h}: {placed:?}");
@@ -839,15 +841,15 @@ pub(crate) mod tests {
             let span = (ys.last().unwrap().1 - ys[0].0) as f32;
             assert!((span / ys.len() as f32 - step).abs() < 0.1, "{w}x{h}: {} rows over {span} cells: {ys:?}", ys.len());
             assert!(ys.windows(2).all(|p| p[0].1 == p[1].0), "{w}x{h}: one row after another: {ys:?}");
-            // centred: the current line's band spans the block a cell either side, as much Pane left of it as right
-            let band = *placed.iter().min_by_key(|p| p.0).unwrap();
-            let (left, right) = (band.0 - 1, w + 1 - (band.0 + band.2));
-            assert!(left.abs_diff(right) <= 1 && left >= 3, "{w}x{h}: {left} left, {right} right: {placed:?}");
-            assert!(placed.iter().all(|p| *p == band || (p.0 == band.0 + 1 && p.0 + p.2 < band.0 + band.2)), "{w}x{h}: {placed:?}");
+            // centred: as much Pane left of the block, from the timestamps to the widest line, as right
+            let (left, right) = (placed[0].0 - 1, w + 1 - placed.iter().map(|p| p.0 + p.2).max().unwrap());
+            // (its widest row is measured in bold, as it is while it is sung: a little more room on the right)
+            assert!(left >= 3 && right + 1 >= left && right <= left + w / 12, "{w}x{h}: {left} left, {right} right: {placed:?}");
+            assert!(placed.iter().all(|p| p.0 == left + 1), "{w}x{h}: {placed:?}");
             // the current line (line 25, at 100 s) a third of the way down
             let cur = app.hits.iter().find(|(_, h)| *h == Hit::Lyric(100_000)).map(|(r, _)| *r).unwrap();
             let third = 1 + (h - 1) / 3;
-            assert!(cur.y.abs_diff(third) <= 2 && cur.y.abs_diff(band.1) <= 1, "{w}x{h}: {cur:?} {band:?}");
+            assert!(cur.y.abs_diff(third) <= 2, "{w}x{h}: {cur:?}");
         }
         // steady: the next frame sends nothing new and renders no glyph
         let _ = frame(&mut app, 240, 65);
@@ -858,12 +860,12 @@ pub(crate) mod tests {
         // a popup over the Pane: the cells take over and the images go
         app.overlays = vec![Rect::new(50, 20, 40, 10)];
         let (rows, out) = frame(&mut app, 240, 65);
-        assert!(rows.iter().any(|r| r.contains("[01:40] Light bends")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("1:40  │ Light bends")), "{rows:#?}");
         assert!(out.contains("a=d,d=i") && placements(&out).is_empty(), "{out:.300}");
         app.overlays.clear();
         // a small Pane: the cells, as before
         let (rows, out) = frame(&mut app, 72, 27);
-        assert!(rows.iter().any(|r| r.contains("[01:40] Light bends")) && placements(&out).is_empty());
+        assert!(rows.iter().any(|r| r.contains("1:40  │ Light bends")) && placements(&out).is_empty());
     }
 
     /// As in the cells (the 2026-11-05 audit): the tail of a line that starts above the view never shows alone on the
@@ -885,7 +887,7 @@ pub(crate) mod tests {
                     let _ = frame(&mut app, w, h);
                 }
                 let (cells, _) = frame(&mut app, w, h);
-                assert!(!cells.iter().any(|r| r.contains("[0")), "{w}x{h}: big text");
+                assert!(!cells.iter().any(|r| r.contains("│")), "{w}x{h}: big text");
                 let (lyr, cache) = app.lyrics.lyrics_view().unwrap();
                 let wraps = cache.ends.iter().zip(&cache.starts).any(|(e, s)| e - s > 1);
                 assert!(wraps, "{w}x{h}: the long lines wrap in big text");

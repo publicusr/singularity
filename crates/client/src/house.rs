@@ -59,7 +59,7 @@ fn rows(s: &str, lines: u16, wrap: impl Fn(&str) -> Vec<String>, cut: impl Fn(&s
 
 /// The name a Pane is about, in bold at the text's size, on the last of `r`'s rows (a longer one grows upwards).
 pub fn strong(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
-    let rows = rows(s, r.height, |s| crate::lyrics::wrap_indented(s, r.width as usize, 0), |s| clip(s, r.width).into_owned());
+    let rows = rows(s, r.height, |s| crate::lyrics::wrap(s, r.width as usize), |s| clip(s, r.width).into_owned());
     for (y, row) in (r.bottom().saturating_sub(rows.len() as u16)..r.bottom()).zip(&rows) {
         text(buf, r.x, y, r.width, row, th.s(th.fg).add_modifier(Modifier::BOLD));
     }
@@ -81,7 +81,7 @@ pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
         }
         format!("{}…", out.trim_end())
     };
-    let rows = rows(s, r.height / 2, |s| crate::bigtext::wrap(s, w as f32, 0.0, measure), |s| if measure(s) <= w as f32 { s.to_string() } else { cut(s) });
+    let rows = rows(s, r.height / 2, |s| crate::bigtext::wrap(s, w as f32, measure), |s| if measure(s) <= w as f32 { s.to_string() } else { cut(s) });
     let Some(kitty) = app.kitty.as_mut() else { return };
     let top = r.bottom().saturating_sub(2 * rows.len() as u16);
     for (i, row) in rows.iter().enumerate() {
@@ -168,7 +168,7 @@ pub fn right(buf: &mut Buffer, x: u16, y: u16, s: &str, st: Style) {
 /// A Pane with nothing to show: one dim sentence saying why, in its middle.
 pub fn empty(buf: &mut Buffer, r: Rect, why: &str, th: &Theme) {
     let (x, w) = if r.width > 2 { sides(r) } else { (r.x, r.width) };
-    let rows = crate::lyrics::wrap_indented(why, w as usize, 0);
+    let rows = crate::lyrics::wrap(why, w as usize);
     let top = crate::balance::centre(r.y, r.height, rows.len() as u16);
     for (y, row) in (top..r.bottom()).zip(&rows) {
         let rw = row.width() as u16;

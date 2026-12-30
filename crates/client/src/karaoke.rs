@@ -1,6 +1,6 @@
 //! The Karaoke Widget: the line being sung big and centred, its words filling with the accent as they are sung (left
 //! to right, a character at a time), and a ball hopping from word to word above them, landing on each as it starts.
-//! The next lines wait dimmed below, the last one fades above. Before a line that follows an instrumental, dots
+//! The next lines wait dimmed below, the last one stays dimmed above. Before a line that follows an instrumental, dots
 //! count it in; during the instrumental the Pane says what comes next and when.
 //!
 //! It scales with its Pane: one or two rows give the line alone (scrolled to the word being sung); a few more add the
@@ -450,20 +450,15 @@ fn narrow_plan(words: &[Word], w: u16, h: u16, big: Option<((f64, f64), f32)>, s
     plan(words, w, h, scale)
 }
 
-/// The lines around the one on stage in a narrow, tall Pane, each wrapped whole and a row apart, fading the further
-/// they are: upwards from `top` and downwards from `below` to `bottom`, running on past the Pane's edges like a sheet
+/// The lines around the one on stage in a narrow, tall Pane, each wrapped whole and a row apart:
+/// upwards from `top` and downwards from `below` to `bottom`, running on past the Pane's edges like a sheet
 /// (the rows that fit of a line cut there).
 fn narrow_context(buf: &mut Buffer, r: Rect, lines: &[Line], i: usize, (top, below, bottom): (u16, u16, u16), th: &Theme, hits: &mut Vec<(Rect, Hit)>) {
     let w = r.width.saturating_sub(2) as usize;
-    let rows_of = |k: usize| crate::lyrics::wrap_indented(&plain_text(&lines[k].words), w, 0);
-    let fade = |d: usize| match d {
-        0 => th.dim,
-        1 => th.dim.lerp(th.border, 0.5),
-        _ => th.border,
-    };
+    let rows_of = |k: usize| crate::lyrics::wrap(&plain_text(&lines[k].words), w);
     let (ry0, bottom) = (r.y as i32, bottom as i32);
     let mut y = top as i32;
-    for (d, k) in (0..i).rev().enumerate() {
+    for k in (0..i).rev() {
         let rows = rows_of(k);
         let y0 = y - 1 - rows.len() as i32;
         if y - 1 <= ry0 {
@@ -471,7 +466,7 @@ fn narrow_context(buf: &mut Buffer, r: Rect, lines: &[Line], i: usize, (top, bel
         }
         for (j, row) in rows.iter().enumerate() {
             if y0 + j as i32 >= ry0 {
-                centre(buf, r, (y0 + j as i32) as u16, row.trim(), th.s(fade(d + 1)));
+                centre(buf, r, (y0 + j as i32) as u16, row.trim(), th.s(th.dim));
             }
         }
         let from = y0.max(ry0) as u16;
@@ -479,18 +474,18 @@ fn narrow_context(buf: &mut Buffer, r: Rect, lines: &[Line], i: usize, (top, bel
         y = y0;
     }
     let mut y = below as i32 + 1;
-    for (d, k) in (i + 1..lines.len()).enumerate() {
+    for (k, line) in lines.iter().enumerate().skip(i + 1) {
         if y >= bottom {
             break;
         }
         let rows = rows_of(k);
         for (j, row) in rows.iter().enumerate() {
             if y + (j as i32) < bottom {
-                centre(buf, r, (y + j as i32) as u16, row.trim(), th.s(fade(d)));
+                centre(buf, r, (y + j as i32) as u16, row.trim(), th.s(th.dim));
             }
         }
         let n = rows.len() as i32;
-        hits.push((Rect::new(r.x, y as u16, r.width, ((y + n).min(bottom) - y) as u16), Hit::Lyric(lines[k].start)));
+        hits.push((Rect::new(r.x, y as u16, r.width, ((y + n).min(bottom) - y) as u16), Hit::Lyric(line.start)));
         y += n + 1;
     }
 }
@@ -576,7 +571,7 @@ fn draw_at(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, now_ms: u64) {
     if lyr.lines.is_empty() {
         let why = if lyr.missing.is_empty() { "no lyrics for this one" } else { lyr.missing.as_str() };
         if r.height >= 3 {
-            centre(buf, r, mid.saturating_sub(1), "♪", th.s(th.border));
+            centre(buf, r, mid.saturating_sub(1), "♪", th.s(th.dim));
         }
         centre(buf, r, mid, "nothing to sing along to", th.s(th.fg));
         return centre(buf, r, mid + 1, why, th.s(th.dim));
@@ -752,20 +747,19 @@ fn synced(buf: &mut Buffer, r: Rect, lines: &[Line], pos: u64, source: &str, th:
             (Some((sp, rows)), Some(b)) => side_line(b.kitty, r, y, s, c, sp, rows, b.cpx),
             _ => centre(buf, r, y, s, th.s(c)),
         };
-        // the last line, fading, above
+        // the last line above
         if i > 0 && top > r.y + side_rows {
             let y = top - side_rows - 1;
-            aside(y, &plain_text(&lines[i - 1].words), th.border, &mut big);
+            aside(y, &plain_text(&lines[i - 1].words), th.dim, &mut big);
             hits.push((Rect::new(r.x, y, r.width, side_rows), Hit::Lyric(lines[i - 1].start)));
         }
-        // the next ones below, dimmer the further they are
+        // the next ones below
         let mut y = top + block + 1;
-        for (k, nx) in lines.iter().enumerate().skip(i + 1).take(3) {
+        for nx in lines.iter().skip(i + 1).take(3) {
             if y + side_rows > bottom {
                 break;
             }
-            let c = if k == i + 1 { th.dim } else { th.border };
-            aside(y, &plain_text(&nx.words), c, &mut big);
+            aside(y, &plain_text(&nx.words), th.dim, &mut big);
             hits.push((Rect::new(r.x, y, r.width, side_rows), Hit::Lyric(nx.start)));
             y += match p.font {
                 Font::Plain => 1,
@@ -1577,7 +1571,6 @@ mod tests {
         let th = Theme::singularity();
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         draw_at(&mut buf, Rect::new(0, 0, w, h), app, &th, now);
-        let quiet = [th.dim.color(), th.border.color()];
         let mut words: Vec<(String, bool, bool)> = vec![];
         // (the credit row is the last)
         for y in 0..h - 1 {
@@ -1585,7 +1578,7 @@ mod tests {
             for x in 0..w {
                 let c = &buf[(x, y)];
                 let letter = c.symbol().chars().any(char::is_alphanumeric);
-                if !letter || quiet.contains(&c.fg) {
+                if !letter || c.fg == th.dim.color() {
                     prev_space = true;
                     continue;
                 }

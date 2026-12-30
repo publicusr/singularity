@@ -3244,7 +3244,7 @@ mod tests {
         app.playback.position_ms = 31_000; // line 6 plays
         app.playback.timestamp_ms = singularity_proto::now_ms();
         let s = render(&mut app, 160, 48);
-        assert!(s.contains("[00:30] line 6") && s.contains("lyrics: Musixmatch"), "{s}");
+        assert!(s.lines().any(|l| l.contains("0:30") && l.contains("line 6")) && s.contains("lyrics: Musixmatch"), "{s}");
         let l9 = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::Lyric(45_000)).then_some(*r)).unwrap();
         click(&mut app, l9.x + 10, l9.y);
         assert_eq!(sent(&mut rx), vec![Command::Seek { position_ms: 45_000 }]);
@@ -3289,22 +3289,22 @@ mod tests {
                 let mut ys: Vec<u16> = app.all_hits().iter().filter(|(_, h)| *h == Hit::Lyric(line * 5_000)).map(|(r, _)| r.y).collect();
                 ys.sort();
                 // text starts after the stamp column when there is one
-                let col = if w >= 32 { 9 } else { 1 };
+                let col = if w >= 36 { 9 } else { 3 };
                 let joined = ys.iter().map(|&y| rows[y as usize].chars().skip(col).collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ");
                 let whole = if line % 3 == 1 { format!("{line} {long}") } else { format!("line {line}") };
                 assert_eq!(joined, whole, "{w} at line {line}: {rows:#?}");
                 assert!(ys.windows(2).all(|p| p[1] == p[0] + 1) && ys.last() < Some(&11), "{w} at line {line}: {rows:#?}");
                 // no line's tail alone on the top row: every line shown starts with its timestamp
-                if w >= 32 && !ys.contains(&0) {
-                    assert!(rows[0].trim().is_empty() || rows[0].starts_with(" ["), "{w} at line {line}: {rows:#?}");
+                if w >= 36 && !ys.contains(&1) {
+                    assert!(rows[1].trim().is_empty() || rows[1].contains(':'), "{w} at line {line}: {rows:#?}");
                 }
             }
         }
-        // the timestamp only on a line's first row, continuations indented
+        // the timestamp only on a line's first row, the bar on all of them
         at(&mut app, 5_100);
         let rows = lyrics_pane(&mut app, 40, 12);
-        let i = rows.iter().position(|r| r.contains("[00:05] 1 and")).unwrap();
-        assert!(rows[i + 1].starts_with(&" ".repeat(11)) && !rows[i + 1].contains('['), "{rows:#?}");
+        let i = rows.iter().position(|r| r.contains("0:05  │ 1 and")).unwrap();
+        assert!(rows[i + 1].starts_with("       │ ") && !rows[i + 1].contains(':'), "{rows:#?}");
         // the rows are kept between frames: another song with as many lines, at the same width, is wrapped afresh
         app.playback.item.as_mut().unwrap().uri = "spotify:track:t".into();
         let lines = (0..30).map(|i| LyricLine { start_ms: i * 5_000, text: format!("another song {i}"), ..Default::default() }).collect();
@@ -3329,12 +3329,12 @@ mod tests {
         for (w, h) in [(72u16, 27u16), (40, 12), (90, 30), (120, 36), (160, 48), (256, 64)] {
             let rows = lyrics_pane(&mut app, w, h);
             let body = &rows[..h as usize - 1];
-            // the block: the stamps and the song's widest line ("line 199 of the song"), 8 + 20 columns, in the middle
-            // of the Pane's 1-column margins
-            let col = if w >= 120 { 1 + (w as usize - 2 - 28) / 2 } else { 1 };
-            assert!(body.iter().all(|r| r.find('[') == Some(col) && r[..col].trim().is_empty()), "{w}x{h}: every row a line, from column {col}: {rows:#?}");
+            // the block: the stamps and the song's widest line ("line 199 of the song"), 9 + 20 columns, in the middle
+            // of the Pane's 1-column margins; its lines go past ten minutes, so the stamps take 5 columns
+            let col = if w >= 120 { 1 + (w as usize - 2 - 29) / 2 } else { 1 };
+            assert!(body[1..].iter().all(|r| r.chars().skip(col + 9).collect::<String>().starts_with("line ") && r.chars().take(col).all(|c| c == ' ')) && body[0].is_empty(), "{w}x{h}: every row a line, from column {col}: {rows:#?}");
             let i = body.iter().position(|r| r.contains("line 60 of")).unwrap();
-            assert_eq!(i, (h as usize - 1) / 3, "{w}x{h}: the current line a third down");
+            assert_eq!(i, 1 + (h as usize - 2) / 3, "{w}x{h}: the current line a third down");
             assert!(body[i + 1].contains("line 61 of"), "{w}x{h}: the next line on the next row: {rows:#?}");
         }
     }
@@ -3369,7 +3369,7 @@ mod tests {
         // the start: from the top; halfway: about the middle of the words a third of the way down the view
         at(&mut app, 0);
         let rows = lyrics_pane(&mut app, 30, 13);
-        assert_eq!(rows[0].trim(), "line 0", "{rows:#?}");
+        assert_eq!((rows[0].trim(), rows[1].trim()), ("", "line 0"), "{rows:#?}");
         at(&mut app, 200_000);
         let rows = lyrics_pane(&mut app, 30, 13);
         assert_eq!(rows[4].trim(), "line 30", "{rows:#?}");

@@ -270,17 +270,16 @@ pub fn typical<'a>(lines: impl Iterator<Item = &'a str>, stretch: f32) -> f32 {
     (if max <= p90 * 1.15 { max } else { p90 }).min(median * stretch)
 }
 
-/// `s` wrapped into rows: the first at most `max` wide, the rest `max - indent` (the indent not included), by words; a
-/// word too wide for a row is broken. `measure` gives a string's width.
-pub fn wrap(s: &str, max: f32, indent: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+/// `s` wrapped into rows at most `max` wide, by words; a word too wide for a row is broken. `measure` gives a string's width.
+pub fn wrap(s: &str, max: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
     let mut rows = vec![String::new()];
-    let room = |n: usize| if n == 1 { max } else { (max - indent).max(1.0) };
+    let max = max.max(1.0);
     let space = measure(" ");
     let mut cur_w = 0.0;
     for word in s.split_whitespace() {
         let ww = measure(word);
         let need = if rows.last().unwrap().is_empty() { ww } else { cur_w + space + ww };
-        if need <= room(rows.len()) {
+        if need <= max {
             let cur = rows.last_mut().unwrap();
             if !cur.is_empty() {
                 cur.push(' ');
@@ -293,7 +292,7 @@ pub fn wrap(s: &str, max: f32, indent: f32, measure: impl Fn(&str) -> f32) -> Ve
             rows.push(String::new());
             cur_w = 0.0;
         }
-        if ww <= room(rows.len()) {
+        if ww <= max {
             rows.last_mut().unwrap().push_str(word);
             cur_w = ww;
             continue;
@@ -302,7 +301,7 @@ pub fn wrap(s: &str, max: f32, indent: f32, measure: impl Fn(&str) -> f32) -> Ve
         let mut tmp = [0u8; 4];
         for c in word.chars() {
             let cw = measure(c.encode_utf8(&mut tmp));
-            if !rows.last().unwrap().is_empty() && cur_w + cw > room(rows.len()) {
+            if !rows.last().unwrap().is_empty() && cur_w + cw > max {
                 rows.push(String::new());
                 cur_w = 0.0;
             }
@@ -323,19 +322,10 @@ pub struct Span<'a> {
     pub bold: bool,
 }
 
-/// A band of colour across an image from pixel row `.1` to `.2`, under its text (the lyrics' current line).
-pub type Band = Option<(Rgb, u32, u32)>;
-
 /// An image of `spans`, `w`×`h` pixels, the baseline `baseline` pixels from its top: the key it is stored under.
 pub fn key(spans: &[Span], w: u32, h: u32, baseline: f32) -> ImageKey {
-    key_on(spans, w, h, baseline, None)
-}
-
-/// `key` for an image of `spans` on `band`.
-pub fn key_on(spans: &[Span], w: u32, h: u32, baseline: f32, band: Band) -> ImageKey {
     let mut s = std::collections::hash_map::DefaultHasher::new();
     baseline.to_bits().hash(&mut s);
-    band.map(|(c, y0, y1)| (c.0, c.1, c.2, y0, y1)).hash(&mut s);
     for sp in spans {
         (sp.x.to_bits(), sp.text, sp.rgb.0, sp.rgb.1, sp.rgb.2, sp.px.to_bits(), sp.bold).hash(&mut s);
     }
@@ -383,18 +373,8 @@ fn alpha(cov: u8) -> u8 {
 
 /// Draw `spans` into a transparent `w`×`h` RGBA image, on a baseline `baseline` pixels from the top.
 pub fn render(spans: &[Span], w: u32, h: u32, baseline: f32) -> Vec<u8> {
-    render_on(spans, w, h, baseline, None)
-}
-
-/// `render` on `band`: its rows opaque in its colour, the text blended over them.
-pub fn render_on(spans: &[Span], w: u32, h: u32, baseline: f32, band: Band) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
     let mut px = vec![0u8; w * h * 4];
-    if let Some((c, y0, y1)) = band {
-        for p in px[(y0 as usize).min(h) * w * 4..(y1 as usize).min(h) * w * 4].chunks_mut(4) {
-            p.copy_from_slice(&[c.0, c.1, c.2, 255]);
-        }
-    }
     for sp in spans {
         let mut pen = sp.x;
         for c in sp.text.chars() {
@@ -417,7 +397,7 @@ pub fn render_on(spans: &[Span], w: u32, h: u32, baseline: f32, band: Band) -> V
                     let a = alpha(a);
                     let i = (y as usize * w + x as usize) * 4;
                     if px[i + 3] == 255 {
-                        // over the band (or full ink): blended
+                        // over full ink: blended
                         let mix = |o: u8, n: u8| ((o as u32 * (255 - a as u32) + n as u32 * a as u32) / 255) as u8;
                         px[i] = mix(px[i], sp.rgb.0);
                         px[i + 1] = mix(px[i + 1], sp.rgb.1);
@@ -498,14 +478,13 @@ mod tests {
         let m = |s: &str| width(s, 30.0, false);
         let text = "Every line a slow orbit, and the long ones fold over onto the next row incomprehensibilities";
         for max in [40.0, 90.0, 200.0, 400.0, 2000.0] {
-            let rows = wrap(text, max, 25.0, m);
-            for (k, r) in rows.iter().enumerate() {
-                let room = if k == 0 { max } else { max - 25.0 };
-                assert!(m(r) <= room + 0.01 || r.chars().count() == 1, "{max}: {r:?}");
+            let rows = wrap(text, max, m);
+            for r in &rows {
+                assert!(m(r) <= max + 0.01 || r.chars().count() == 1, "{max}: {r:?}");
             }
             assert_eq!(rows.join(" ").split_whitespace().collect::<String>(), text.split_whitespace().collect::<String>(), "nothing lost at {max}");
         }
-        assert_eq!(wrap("short", 1000.0, 10.0, m), ["short"]);
+        assert_eq!(wrap("short", 1000.0, m), ["short"]);
     }
 
     #[test]
@@ -526,21 +505,5 @@ mod tests {
         let before = rasterized();
         let _ = render(&spans, w, h, 32.0);
         assert_eq!(rasterized(), before);
-    }
-
-    #[test]
-    fn a_band_lies_under_the_text_across_its_rows() {
-        let spans = [Span { x: 2.0, text: "Hi", rgb: Rgb(250, 250, 250), px: 30.0, bold: false }];
-        let (w, h, band) = (60u32, 50u32, Some((Rgb(40, 30, 20), 5, 45)));
-        let px = render_on(&spans, w, h, 32.0, band);
-        let at = |x: u32, y: u32| &px[((y * w + x) * 4) as usize..][..4];
-        assert_eq!(at(59, 5), [40, 30, 20, 255], "the band, to the image's edge");
-        assert_eq!(at(0, 44), [40, 30, 20, 255]);
-        assert_eq!(at(30, 4)[3], 0, "above it, clear");
-        assert_eq!(at(30, 45)[3], 0, "below it, clear");
-        // the ink is blended over the band: opaque, between the band and the text's colour
-        let ink: Vec<&[u8]> = px.chunks(4).filter(|p| p[0] > 40).collect();
-        assert!(ink.len() > 50 && ink.iter().all(|p| p[3] == 255 && p[0] >= p[2]), "{}", ink.len());
-        assert_ne!(key_on(&spans, w, h, 32.0, band), key(&spans, w, h, 32.0), "a band, another image");
     }
 }
