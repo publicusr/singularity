@@ -1877,6 +1877,60 @@ def sizes(env, out):
             stop(t)
 
 
+def osc(env, out):
+    """D96: the oscilloscope's looks. The osc alone in a Pane of 60×20 and 24×8 (the whole Pane, frame included; PTY_SIZES
+    takes other `<w>x<h>`), the fake groove playing: a click on the picture goes to the next look, each shot 7 s in and
+    again paused (`<look>-<w>x<h>.png`, `…-paused.png`). Prints what the Pane's title says and whether the pause is still."""
+    global COLS, ROWS
+    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+    os.makedirs(f"{cfg}/layouts", exist_ok=True)
+    for size in os.environ.get("PTY_SIZES", "60x20,24x8").split(","):
+        w, h = (int(n) for n in size.split("x"))
+        COLS, ROWS = max(90, w + 14), max(30, h + 12)
+        open(f"{cfg}/layouts/sizes.toml", "w").write(sizes_layout("scope", w - 2, h - 2))
+        theme = os.environ.get("PTY_THEME")
+        open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else ""))
+        t = Term(env)
+        t.pump(1.5)
+        top = next(i for i, l in enumerate(t.screen.display) if " osc " in l)
+        def pane():
+            return [l[:w] for l in t.screen.display[top:top + h]]
+        def whole_frame():
+            # up to the end of a frame (synchronized output), as a terminal shows it: never half of the next one
+            data, end = b"", time.time() + 2
+            while time.time() < end and b"\x1b[?2026l" not in data:
+                if select.select([t.fd], [], [], 0.05)[0]:
+                    data += os.read(t.fd, 65536)
+            cut = data.rfind(b"\x1b[?2026l") + 8
+            t.feed(data[:cut] if cut > 7 else data)
+            return data[cut:] if cut > 7 else b""
+        for look in ["trace", "sweep", "ridge", "ring", "phosphor"]:
+            t.send(b" ", 7.0)
+            rest = whole_frame()
+            t.shot(f"{out}/{look}-{size}.png")
+            t.feed(rest)
+            # paused: how long until nothing in the Pane changes for a second (a big one: this harness also catches up)
+            at = time.time()
+            t.send(b" ", 0.5)
+            still = None
+            while still is None and time.time() - at < 30:
+                before = pane()
+                t.pump(1.0)
+                if before == pane():
+                    still = time.time() - at - 1.0
+            t.shot(f"{out}/{look}-{size}-paused.png")
+            print(f"{size} {look}: title {before[0].strip()!r}, paused:", "still MOVING" if still is None else f"still after {still:.1f} s")
+            mouse(t, 0, w // 2, top + h // 2); mouse(t, 0, w // 2, top + h // 2, release=True, wait=0.3)
+        print("remembered:", [l.strip() for l in open(f"{cfg}/config.toml") if l.startswith("look")])
+        t.send(b"q", 0.3)
+        try:
+            os.kill(t.pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(t.pid, 0)
+        os.close(t.fd)
+
+
 DESIGNS = ["singularity", "event-horizon", "classic", "cockpit", "terminal", "karaoke"]
 TERMS = ["80x24", "120x36", "160x48", "220x60", "264x68"]
 
@@ -3443,6 +3497,8 @@ def main():
             sys.exit(f"the Daemon exited ({open(f'{out}/daemon.log').read().strip().splitlines()[-1:]}); built with `cargo build -p singularityd --features fake`?")
         if scenario == "sizes":
             return sizes(env, out)
+        if scenario == "osc":
+            return osc(env, out)
         if scenario == "design-sizes":
             return design_sizes(env, out)
         if scenario == "contact-sheet":
