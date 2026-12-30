@@ -675,7 +675,7 @@ pub(crate) mod tests {
 
     /// Q243 (the owner: now and then a start took 10–15 s): no frame waits for the scan of the system's fonts that big
     /// text needs (`bigtext::warm`, thousands of faces; seconds when they aren't in memory). Until it's done the
-    /// library's ⌂, the lyrics and Karaoke draw as on the cell tier; the first frame after it has big text.
+    /// lyrics and Karaoke draw as on the cell tier; the first frame after it has big text.
     #[test]
     fn a_frame_never_waits_for_the_font_scan() {
         use crate::layout::{Axis, Node, Size};
@@ -716,17 +716,6 @@ pub(crate) mod tests {
             assert!(images > 0, "{widget:?}: big text once the fonts are found");
             assert!(!rows.iter().any(|r| r.contains(cells)), "{widget:?}: the line is an image now: {rows:#?}");
         }
-        // Home's ⌂ in the library: the dots meanwhile, then big (a system font has it here)
-        crate::bigtext::pretend_system_has(true);
-        let mut app = pixel_app(60, 101_000);
-        app.layout = alone(Widget::Library);
-        crate::bigtext::pretend_still_finding(true);
-        let (rows, images) = screen(&mut app);
-        crate::bigtext::pretend_still_finding(false);
-        let (_, after) = screen(&mut app);
-        crate::bigtext::pretend_system_has(false);
-        assert!(images == 0 && rows.iter().any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "the dots meanwhile: {rows:#?}");
-        assert!(after > 0, "the big ⌂ once the fonts are found");
     }
 
     /// Q243: the switch from cells to big text wraps the lines afresh (other rows): a view the wheel holds stays on the

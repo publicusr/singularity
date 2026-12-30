@@ -21,7 +21,6 @@ pub struct Face {
 /// The terminal font's regular and bold faces (bold is the regular one again when the family has no bold).
 pub struct TermFont {
     /// its family's name
-    pub family: String,
     pub regular: Face,
     pub bold: Face,
 }
@@ -220,7 +219,7 @@ fn fc_run_within(mut fc: std::process::Command, args: &[&str], deadline: std::ti
     use std::io::Read;
     use std::process::Stdio;
     let mut child = fc.env_remove(singularity_config::host::SECRET_ENV).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    // read as it comes, so a long answer (`with_char`'s sorted list) can't fill the pipe and stall it
+    // read as it comes, so a long answer can't fill the pipe and stall it
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = vec![];
@@ -349,61 +348,28 @@ fn fc_find(family: &str, fc: impl Fn() -> std::process::Command) -> Option<TermF
     let regular = read(&ask("regular")?)?;
     let bold = ask("bold").filter(FcFace::bold).and_then(|b| read(&b));
     let bold = bold.unwrap_or_else(|| Face { data: regular.data.clone(), index: regular.index });
-    Some(TermFont { family: family.to_string(), regular, bold })
+    Some(TermFont { regular, bold })
 }
 
 fn face(db: &fontdb::Database, id: fontdb::ID) -> Option<Face> {
     db.with_face_data(id, |data, index| Face { data: data.to_vec(), index })
 }
 
-/// The system's fonts, scanned at most once for [`find`] and [`with_char`] when fontconfig can't answer: every face in
-/// the system's font folders is opened and read (thousands on a Linux desktop). A few hundred ms when the files are in
-/// memory; seconds when they aren't, which is why nothing that draws waits for it (`bigtext::ready`).
-fn system_fonts() -> &'static fontdb::Database {
-    static DB: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
-    DB.get_or_init(|| {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        db
-    })
-}
-
 /// The terminal's font: the first candidate family fontconfig has (`fc_find`), else, where there is no fontconfig
-/// (macOS) or it has none of them, the first one fontdb's scan finds. `None` when no candidate family is installed.
+/// (macOS) or it has none of them, the first one fontdb's scan finds: every face in the system's font folders opened and
+/// read (thousands on a Linux desktop), a few hundred ms when the files are in memory, seconds when they aren't, which
+/// is why nothing that draws waits for it (`bigtext::ready`). `None` when no candidate family is installed.
 pub fn find() -> Option<TermFont> {
     let families = candidates();
     families.iter().find_map(|f| fc_find(f, || std::process::Command::new("fc-match"))).or_else(|| {
-        let db = system_fonts();
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
         families.iter().find_map(|family| {
-            let r = pick(db, family, 400)?;
-            let b = pick(db, family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= SEMIBOLD)).unwrap_or(r);
-            Some(TermFont { family: family.clone(), regular: face(db, r)?, bold: face(db, b)? })
+            let r = pick(&db, family, 400)?;
+            let b = pick(&db, family, 700).filter(|b| db.face(*b).is_some_and(|f| f.weight.0 >= SEMIBOLD)).unwrap_or(r);
+            Some(TermFont { regular: face(&db, r)?, bold: face(&db, b)? })
         })
     })
-}
-
-/// A system font that draws `c`, the way a terminal falls back for a character its font (`family`) lacks: fontconfig's
-/// order for that family and character where `fc-match` is installed, else any installed face (monospaced, upright
-/// and regular weight first). None when no font has it.
-pub fn with_char(c: char, family: Option<&str>) -> Option<Face> {
-    let has = |data: &[u8], index: u32| ttf_parser::Face::parse(data, index).is_ok_and(|f| f.glyph_index(c).is_some());
-    let pattern = format!("{}:charset={:x}", fc_escape(family.unwrap_or("monospace")), c as u32);
-    if let Some(out) = fc_run(std::process::Command::new("fc-match"), &["-s", "-f", "%{file}|%{index}\\n", &pattern]) {
-        for line in out.lines().take(64) {
-            let Some((file, index)) = line.rsplit_once('|') else { continue };
-            let index = index.trim().parse().unwrap_or(0);
-            if let Ok(data) = std::fs::read(file)
-                && has(&data, index)
-            {
-                return Some(Face { data, index });
-            }
-        }
-    }
-    // (the scan `find` made, if it needed one: no second one)
-    let db = system_fonts();
-    let mut faces: Vec<&fontdb::FaceInfo> = db.faces().collect();
-    faces.sort_by_key(|f| (!f.monospaced, f.style != fontdb::Style::Normal, f.weight.0.abs_diff(400)));
-    faces.into_iter().find_map(|f| db.with_face_data(f.id, |data, index| has(data, index).then(|| Face { data: data.to_vec(), index })).flatten())
 }
 
 #[cfg(test)]
@@ -584,7 +550,7 @@ mod tests {
         let file = |f: &Face| if f.data == reg_data { "regular" } else if f.data == bold_data { "bold" } else { "another" };
 
         let f = find("Fake Mono").expect("the family asked for is used");
-        assert_eq!((f.family.as_str(), file(&f.regular), file(&f.bold)), ("Fake Mono", "regular", "bold"));
+        assert_eq!((file(&f.regular), file(&f.bold)), ("regular", "bold"));
         assert!(find("fake mono").is_some(), "the family's name in any case, as fontdb's");
         assert!(find("Fake Mono Alias").is_some(), "any of the face's family names");
 

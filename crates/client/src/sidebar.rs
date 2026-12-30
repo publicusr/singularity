@@ -2,19 +2,22 @@
 
 use crate::app::{App, Hit};
 use crate::house;
-use crate::theme::{Rgb, Theme};
+use crate::theme::Theme;
 use crate::ui::{text, blank};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier};
+use ratatui::style::Modifier;
 use singularity_proto::LibraryItem;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default, Clone, Copy)]
 pub struct Sidebar {
     /// selected row: 0 = Home, then library items
     pub sel: usize,
-    /// the first row shown
+    /// the first row shown, of those under the line of places
     pub top: usize,
+    /// the rows on the line of places, over the others (0: every row is in the list)
+    pub places: usize,
     /// rows shown (all columns), and the columns and rows a column the last frame had (#56)
     pub visible: usize,
     pub cols: usize,
@@ -24,14 +27,19 @@ pub struct Sidebar {
 impl Sidebar {
     pub fn move_sel(&mut self, delta: i64, len: usize) {
         self.sel = crate::scroll::moved(self.sel, delta.clamp(i32::MIN as i64, i32::MAX as i64) as i32, len);
-        self.top = first(self.sel, self.top, self.rows, self.cols, len);
+        self.follow(len);
+    }
+
+    /// Keep the highlight in the window.
+    fn follow(&mut self, len: usize) {
+        self.top = first(self.sel.saturating_sub(self.places), self.top, self.rows, self.cols, len.saturating_sub(self.places));
     }
 }
 
 /// How the library uses its Pane (#56), from the Pane's width and height alone: one list in small and medium Panes (an
 /// entry a row; from 32 × 24 its name over its subtitle beside a two-row cover), and in Panes with room for two
 /// columns of [`COL_W`] (and the gap between them) and at least 24 rows, two or three columns of bigger covers with a
-/// short author tag ([`tag`]) and a blank row between entries.
+/// short author tag ([`tag`]) and a blank row between entries, under one line of places ([`places`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
     /// columns of entries
@@ -42,6 +50,9 @@ pub struct Shape {
 
 /// The narrowest column: a cover, the name and the author tag beside it.
 pub const COL_W: u16 = 38;
+/// The rows the line of places takes with its hairline and the blank first row (one of them pays for the last entry's
+/// missing gap).
+const PLACES_H: u16 = 2;
 /// The gap between columns.
 const GAP: u16 = 2;
 /// In columns, the cover grows until a column holds only this many entries...
@@ -63,7 +74,7 @@ impl Shape {
         // as big as the room allows: the height (MIN_ROWS entries and the blank rows between them) and the column's
         // width (a margin, the cover, a gap of three and the name)
         let col_w = (w - GAP * (cols - 1)) / cols;
-        let by_h = ((h + 1) / MIN_ROWS).saturating_sub(1);
+        let by_h = ((h - PLACES_H) / MIN_ROWS).saturating_sub(1);
         let by_w = col_w.saturating_sub(1 + 3 + TEXT_W) / 2;
         Shape { cols, cover: by_h.min(by_w).clamp(COVER.0, COVER.1) }
     }
@@ -153,6 +164,41 @@ fn glyph(kind: &str) -> &'static str {
 /// Rows above the library: Home. Search lives on Home itself (D70, D71).
 pub const FIXED: usize = 1;
 
+/// The line of places over the columns (D99): Home and Liked Songs are where you go, not covers among covers. The first
+/// `n` rows of the library, each a click away and on the keys' way down, then how much you saved. Returns what a click
+/// opens.
+fn places(buf: &mut Buffer, r: Rect, n: usize, sel: Option<usize>, app: &App, th: &Theme) -> Vec<(Rect, Hit)> {
+    let items = app.library.as_ref().map_or(&[][..], |l| &l.items);
+    let open = app.list_view().map(|v| v.uri.as_str());
+    let (mut x, w) = house::sides(r);
+    let end = x + w;
+    let mut hits = vec![];
+    for row in 0..n {
+        let (g, name, note, current, mark) = match row.checked_sub(FIXED) {
+            None => ("⌂", "Home", "", matches!(app.page, crate::app::Page::Home), th.fg),
+            Some(i) => (glyph(&items[i].kind), items[i].name.as_str(), items[i].subtitle.as_str(), open == Some(items[i].uri.as_str()), th.accent2),
+        };
+        let bg = if sel == Some(row) { th.selection } else { th.bg }.color();
+        let bold = |c| th.s(if current { th.accent } else { c }).add_modifier(Modifier::BOLD).bg(bg);
+        let at = x;
+        let width = |s: &str| UnicodeWidthStr::width(s) as u16;
+        let wide = 2 + width(name) + if note.is_empty() { 0 } else { 1 + width(note) };
+        blank(buf, at - 1, r.y, wide + 2, th.base().bg(bg));
+        text(buf, x, r.y, 1, g, bold(mark));
+        text(buf, x + 2, r.y, width(name), name, bold(th.fg));
+        text(buf, x + 3 + width(name), r.y, width(note), note, th.s(th.dim).bg(bg));
+        hits.push((Rect::new(at - 1, r.y, wide + 2, 1), Hit::Side(row)));
+        x += wide + 4;
+    }
+    let saved = items.iter().filter(|i| !matches!(i.kind.as_str(), "liked" | "folder")).count();
+    let saved = format!("{saved} saved");
+    if x + saved.len() as u16 <= end {
+        house::right(buf, end, r.y, &saved, th.s(th.dim));
+    }
+    house::rule(buf, r.x + 1, r.y + 1, w, th);
+    hits
+}
+
 /// Rows: Home first, then the library. Returns how many rows there are.
 pub fn len(app: &App) -> usize {
     FIXED + app.library.as_ref().map(|l| l.items.len()).unwrap_or(0)
@@ -164,20 +210,29 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     // one list, or columns of bigger covers in a wide, big Pane (#56)
     let shape = Shape::of(r.width, r.height);
     let r = house::below_air(r);
+    // (its popup, where no Pane shows it, has the keys as a focused Pane has them)
+    let focused = app.is_focused(crate::layout::Widget::Library) || app.is_open(crate::app::Modal::Library);
+    side.sel = side.sel.min(n.saturating_sub(1));
+    let mut hits = vec![];
+    let liked = app.library.as_ref().and_then(|l| l.items.first()).is_some_and(|i| i.kind == "liked");
+    side.places = if shape.cols > 1 { FIXED + usize::from(liked) } else { 0 };
+    let r = if side.places > 0 {
+        hits = places(buf, r, side.places, focused.then_some(side.sel), app, th);
+        Rect { y: r.y + 2, height: r.height - 2, ..r }
+    } else {
+        r
+    };
     let (cover, pitch) = (shape.cover, shape.pitch());
     side.cols = shape.cols as usize;
-    side.rows = shape.rows(r.height, n);
+    side.rows = shape.rows(r.height, n - side.places);
     side.visible = side.cols * side.rows;
     // the highlight is on a row there is (a refresh can shorten the library), and the window follows it (the size it
     // was moved with may be another Pane's, or the popup's before its first frame)
-    side.sel = side.sel.min(n.saturating_sub(1));
-    side.top = first(side.sel, side.top, side.rows, side.cols, n);
-    // (its popup, where no Pane shows it, has the keys as a focused Pane has them)
-    let focused = app.is_focused(crate::layout::Widget::Library) || app.is_open(crate::app::Modal::Library);
+    side.follow(n);
     let open = app.list_view().map(|v| v.uri.clone());
-    let mut hits = vec![];
-    for row in side.top..n.min(side.top + side.visible) {
-        let (c, k) = ((row - side.top) / side.rows, (row - side.top) % side.rows);
+    let top = side.places + side.top;
+    for row in top..n.min(top + side.visible) {
+        let (c, k) = ((row - top) / side.rows, (row - top) % side.rows);
         let col = shape.column(r, c as u16);
         // an entry is as tall as its cover; in columns, a blank row follows it
         let e = Rect::new(col.x, col.y + k as u16 * pitch, col.width, cover);
@@ -205,11 +260,6 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             let has_art = art.as_ref().is_some_and(|u| app.covers.get(u).is_some());
             match art.filter(|_| has_art) {
                 Some(url) => crate::home::cover(buf, Rect::new(x, y, cw.min(e.right().saturating_sub(x)), cover), &url, g, app, th),
-                // Home: its ⌂ as big as a cover (#76)
-                None if row == 0 => {
-                    let slot = Rect::new(x, y, cw.min(e.right().saturating_sub(x)), cover);
-                    home_icon(buf, slot, if current { th.accent } else { th.dim }, bg, app);
-                }
                 // the glyph where the cover goes (across the middle of a bigger one), level with the name
                 None => {
                     let gx = if cover == 2 { x + 1 } else { x + cover - 1 };
@@ -239,67 +289,6 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         app.hit(rect, h);
     }
     app.sidebar = side;
-}
-
-/// Home's picture where the others have covers (#76; the owner, 2026-11-28: "a larger version of the og icon"): the ⌂ it
-/// has always had, its ink four fifths of a cover's height, in `c` straight on the row's background `bg` (no square
-/// behind it). On the pixel tier it is the ⌂ the terminal shows, drawn big (as big text is): its font's own, else the
-/// one the system has (as the terminal falls back). On cells, or with no font at all that has ⌂, the same outline in
-/// braille dots.
-fn home_icon(buf: &mut Buffer, slot: Rect, c: Rgb, bg: Color, app: &mut App) {
-    use crate::bigtext::{Span, ink, key, render};
-    if slot.width == 0 || slot.height == 0 {
-        return;
-    }
-    // (until the system font with ⌂ is found, if the terminal's lacks it: the dots; drawing never waits for the look)
-    if let Some((cw, ch)) = app.pixel_text_for(slot).filter(|_| crate::bigtext::ready_for('⌂'))
-        && let (img_w, img_h) = ((slot.width as f64 * cw).round() as u32, (slot.height as f64 * ch).round() as u32)
-        && let Some((px, pen, baseline)) = centred(img_w, img_h, |px| ink('⌂', px))
-        && let Some(kitty) = app.kitty.as_mut()
-    {
-        let spans = [Span { x: pen, text: "⌂", rgb: c, px, bold: false }];
-        kitty.place_rgba(key(&spans, img_w, img_h, baseline), slot, None, || (img_w, img_h, render(&spans, img_w, img_h, baseline)));
-        return;
-    }
-    // braille: two dots across a cell and four down, about square; four fifths of the slot's height, a roof at 45° over
-    // walls a bit taller than it
-    let (dw, dh) = (slot.width as i32 * 2, slot.height as i32 * 4);
-    let h = ((dh as f32 * 0.8).round() as i32).clamp(4.min(dh), dh);
-    let a = (((h as f32 * 0.78 - 1.0) / 2.0).round() as i32).clamp(1, ((dw - 1) / 2).max(1));
-    let (left, top) = ((dw - 2 * a - 1).max(0) / 2, (dh - h) / 2);
-    let (cx, eave, bottom) = (left + a, top + a, top + h - 1);
-    let mut dots = vec![];
-    for k in 0..=a {
-        dots.extend([(cx - k, top + k), (cx + k, top + k)]);
-    }
-    for y in eave..=bottom {
-        dots.extend([(cx - a, y), (cx + a, y)]);
-    }
-    dots.extend((cx - a..=cx + a).map(|x| (x, bottom)));
-    let mut bits = vec![0u32; slot.width as usize * slot.height as usize];
-    for (x, y) in dots {
-        if x < 0 || y < 0 || x >= dw || y >= dh {
-            continue;
-        }
-        const BIT: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
-        bits[(y / 4) as usize * slot.width as usize + (x / 2) as usize] |= BIT[(x % 2) as usize][(y % 4) as usize];
-    }
-    for (i, b) in bits.into_iter().enumerate().filter(|(_, b)| *b != 0) {
-        let (x, y) = (slot.x + (i % slot.width as usize) as u16, slot.y + (i / slot.width as usize) as u16);
-        if let Some(cell) = buf.cell_mut((x, y)) {
-            cell.set_char(char::from_u32(0x2800 + b).unwrap_or(' ')).set_fg(c.color()).set_bg(bg);
-        }
-    }
-}
-
-/// The size a glyph is drawn at to fill four fifths of a `w`×`h`-pixel image's height (or of its width, whichever is
-/// less), with its pen position and baseline that centre its ink: `ink` gives the ink at a size (`bigtext::ink`).
-/// None when no font draws it.
-fn centred(w: u32, h: u32, ink: impl Fn(f32) -> Option<(f32, f32, f32, f32)>) -> Option<(f32, f32, f32)> {
-    let (_, _, w0, h0) = ink(100.0).filter(|i| i.2 > 0.0 && i.3 > 0.0)?;
-    let px = (100.0 * (0.8 * h as f32 / h0).min(0.8 * w as f32 / w0)).floor().max(1.0);
-    let (xmin, ymin, iw, ih) = ink(px)?;
-    Some((px, ((w as f32 - iw) / 2.0 - xmin).round(), ((h as f32 - ih) / 2.0 + ymin + ih).round()))
 }
 
 #[cfg(test)]
