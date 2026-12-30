@@ -35,6 +35,7 @@ mod needs;
 mod pace;
 mod panemenu;
 mod paneless;
+mod patchbay;
 mod cover;
 mod playlists;
 mod queue;

@@ -271,10 +271,18 @@ fn fake_jam() -> singularity_proto::Jam {
 fn fake_devices(active: Option<&str>) -> Vec<singularity_proto::Device> {
     let active = active.unwrap_or("engine");
     let names = if personal() { [personal::ENGINE, personal::PHONE, personal::SPEAKER] } else { ["Singularity", "Pixel", "Kitchen"] };
-    [("engine", names[0], "speaker"), ("phone", names[1], "smartphone"), ("kitchen", names[2], "speaker")]
-        .into_iter()
-        .map(|(id, name, kind)| singularity_proto::Device { id: id.into(), name: name.into(), kind: kind.into(), active: id == active, volume: Some(60), is_engine: id == "engine" })
-        .collect()
+    let device = |id: &str, name: &str, kind: &str, volume: u8| singularity_proto::Device { id: id.into(), name: name.into(), kind: kind.into(), active: id == active, volume: Some(volume), is_engine: id == "engine" };
+    let mut all = vec![device("engine", names[0], "speaker", 60), device("phone", names[1], "smartphone", 60), device("kitchen", names[2], "speaker", 60)];
+    // `SINGULARITY_FAKE_DEVICES=<n>`: that many instead of the three (D101)
+    if let Some(n) = std::env::var("SINGULARITY_FAKE_DEVICES").ok().and_then(|n| n.parse::<usize>().ok()) {
+        let more = [("Living room", "speaker"), ("Television", "tv"), ("Study", "computer"), ("Tablet", "tablet"), ("Bedroom", "speaker")];
+        all.truncate(n);
+        for i in all.len()..n {
+            let (name, kind) = more.get(i - 3).map_or_else(|| (format!("Speaker {i:02}"), "speaker"), |(name, kind)| (name.to_string(), *kind));
+            all.push(device(&format!("more{i}"), &name, kind, (i * 37 % 101) as u8));
+        }
+    }
+    all
 }
 
 /// `SINGULARITY_FAKE_PERSONAL=1`: the fake account carries made-up personal data (D90), for demo mode's pty check

@@ -59,6 +59,7 @@ widgets! {
     Queue = "queue",
     NowPlaying = "nowplaying",
     Stream = "stream",
+    PatchBay = "patchbay",
     Top = "top",
     Listening = "listening",
     Today = "today",
