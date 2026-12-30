@@ -472,21 +472,32 @@ impl App {
 
     /// `Event::RemovedFromPlaylist`: settled; or put back (ours); another Client's removal leaves here too.
     pub fn removed_from_playlist(&mut self, playlist: &str, uids: &[String], ok: bool) {
+        // pages still arriving by offset no longer line up with the rows left: the list starts over (as Liked Songs
+        // does), and comes with or without the row as Spotify has it now
+        let partial = self.open.list(playlist).is_some_and(|l| !l.complete());
+        let mut again = false;
         for uid in uids {
-            match (self.playlists.removing.remove(&(playlist.to_string(), uid.clone())), ok) {
-                (Some((at, row)), false) => {
-                    self.say(format!("Spotify didn't remove {}; it's back", row.name));
-                    if let Some(mut l) = self.open.edit(playlist) {
-                        l.put_back(at, row);
-                    }
+            let was = self.playlists.removing.remove(&(playlist.to_string(), uid.clone()));
+            again |= partial && (ok || was.is_some());
+            if let (Some((_, row)), false) = (&was, ok) {
+                self.say(format!("Spotify didn't remove {}; it's back", row.name));
+            }
+            if partial {
+                continue;
+            }
+            let Some(mut l) = self.open.edit(playlist) else { continue };
+            match (was, ok) {
+                // (ours is out already, unless the list was fetched again meanwhile)
+                (_, true) => {
+                    l.take_uid(uid);
                 }
-                (None, true) => {
-                    if let Some(mut l) = self.open.edit(playlist) {
-                        l.take_uid(uid);
-                    }
-                }
+                // (and is back already, if it was)
+                (Some((at, row)), false) if !l.rows().iter().any(|r| r.uid == row.uid) => l.put_back(at, row),
                 _ => {}
             }
+        }
+        if again {
+            self.refetch(playlist);
         }
     }
 }
@@ -971,6 +982,50 @@ mod tests {
         app.close_if_open(crate::app::Modal::Menu);
         app.key(ratatui::crossterm::event::KeyEvent::from(KeyCode::Delete));
         assert!(!sent(&mut rx).iter().any(|c| matches!(c, Command::RemoveFromPlaylist { .. })));
+    }
+
+    /// A row removed while the playlist's pages still arrive: the later pages are placed by offsets that no longer fit,
+    /// so the list is asked for again once the answer is here, and loads to its end.
+    #[test]
+    fn a_song_removed_while_the_playlist_loads_doesnt_stop_the_loading() {
+        const MINE: &str = "spotify:playlist:mine";
+        let page = |from: u32, to: u32, total: u32, gone: Option<u32>| {
+            let row = |i: u32| singularity_proto::TrackRow { uri: format!("spotify:track:{i}"), name: format!("Song {i}"), uid: Some(format!("u{i}")), playable: true, ..Default::default() };
+            singularity_proto::Event::Tracks(singularity_proto::TrackPage { uri: MINE.into(), offset: from, total, tracks: (0..250).filter(|i| Some(*i) != gone).map(row).skip(from as usize).take((to - from) as usize).collect(), header: None })
+        };
+        let gone = |ok| singularity_proto::Event::RemovedFromPlaylist { playlist: MINE.into(), uids: vec!["u0".into()], ok };
+        let asked = |rx: &mut tokio::sync::mpsc::Receiver<Command>| std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| matches!(c, Command::GetTracks { uri } if uri == MINE)).count();
+        for ok in [true, false] {
+            let (mut app, mut rx) = app();
+            app.open(MINE, "Mine", "", "playlist");
+            app.hear(page(0, 100, 250, None));
+            asked(&mut rx);
+            key(&mut app, ratatui::crossterm::event::KeyCode::Delete);
+            assert_eq!(app.open.list(MINE).unwrap().rows()[0].name, "Song 1", "gone at once");
+            app.hear(page(100, 200, 250, None));
+            app.hear(page(200, 250, 250, None));
+            app.hear(gone(ok));
+            assert_eq!(asked(&mut rx), 1, "asked for again, once");
+            let (left, out) = if ok { (249, Some(0)) } else { (250, None) };
+            for (from, to) in [(0, 100), (100, 200), (200, left)] {
+                app.hear(page(from, to, left, out));
+            }
+            let l = app.open.list(MINE).unwrap();
+            assert!(l.complete() && l.rows().len() == left as usize, "{} of {}", l.rows().len(), l.total);
+            assert_eq!(l.rows().iter().filter(|r| r.uid.as_deref() == Some("u0")).count(), usize::from(!ok), "a refused removal is back once");
+        }
+        // refused after the list was fetched again for another reason: the row is there already
+        let (mut app, mut rx) = app();
+        app.open(MINE, "Mine", "", "playlist");
+        app.hear(page(0, 3, 3, None));
+        key(&mut app, ratatui::crossterm::event::KeyCode::Delete);
+        app.hear(page(0, 3, 3, None));
+        app.hear(gone(false));
+        assert_eq!(app.open.list(MINE).unwrap().rows().iter().filter(|r| r.uid.as_deref() == Some("u0")).count(), 1);
+        asked(&mut rx);
+        // a complete list isn't asked for again
+        app.hear(gone(true));
+        assert_eq!((asked(&mut rx), app.open.list(MINE).unwrap().rows()[0].name.as_str()), (0, "Song 1"));
     }
 
     /// Candidate 3 (D81): a row's menu used to remember where the row showed, and look again only when an action was

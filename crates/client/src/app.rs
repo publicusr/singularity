@@ -1877,6 +1877,14 @@ impl App {
         self.page.list() == Some(uri)
     }
 
+    /// Let `uri`'s list go and, if it's on screen, ask for it again from the top.
+    pub(crate) fn refetch(&mut self, uri: &str) {
+        self.open.drop_list(uri);
+        if self.shows_list(uri) {
+            self.send(Command::GetTracks { uri: uri.into() });
+        }
+    }
+
     /// The page shown, by name.
     pub fn current_page(&self) -> PageName {
         self.page.name()
