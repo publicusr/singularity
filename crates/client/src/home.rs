@@ -239,6 +239,16 @@ impl HomeView {
         self.offset = (self.offset as i32 + delta).clamp(0, self.max_offset() as i32) as u16;
     }
 
+    /// A Shelf scrolled sideways never goes past its last Cards: a wider Pane shows more of them, a new feed can have
+    /// fewer.
+    fn stop_shelves(&mut self) {
+        for r in self.rows.iter().filter(|r| r.kind == RowKind::Shelf) {
+            if let Some(first) = self.scroll.get_mut(&r.cards[0].shelf) {
+                *first = (*first).min(r.cards.len().saturating_sub(r.per_view));
+            }
+        }
+    }
+
     pub fn scroll_shelf(&mut self, row: usize, delta: i32) {
         let Some(r) = self.rows.get(row) else { return };
         if r.kind != RowKind::Shelf {
@@ -382,6 +392,7 @@ pub fn draw_feed(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, feed: Hom
     let aspect = app.cell_px.map(|(w, h)| h / w).unwrap_or(2.0);
     let (rows, m) = rows(&feed, r.width, r.height, aspect);
     view.rows = rows;
+    view.stop_shelves();
     let focused = app.is_focused(crate::layout::Widget::Home);
     view.height = r.height;
     view.offset = view.offset.min(view.max_offset());

@@ -4337,6 +4337,42 @@ mod tests {
         assert_eq!(app.page.artist().unwrap().shelves.sel, Some(card));
     }
 
+    /// A Shelf scrolled to its end stays full when more of its Cards fit, or when a new feed gives it fewer.
+    #[test]
+    fn a_shelf_scrolled_to_its_end_stays_full() {
+        use singularity_proto::{Card, HomeFeed, Shelf};
+        let feed = |n: usize| {
+            let card = |n: usize| Card { uri: format!("spotify:playlist:{n}"), name: format!("Mix {n}"), subtitle: String::new(), image_url: None, kind: "playlist".into() };
+            singularity_proto::Event::Home(HomeFeed { fetched_unix_ms: 0, shelves: vec![Shelf { id: "s".into(), title: "Made For You".into(), kind: "shelf".into(), cards: (0..n).map(card).collect() }] })
+        };
+        let cards = |app: &App| app.all_hits().iter().filter_map(|(_, h)| match h { Hit::Card(c) => Some(c.card), _ => None }).collect::<Vec<_>>();
+        let scrolled = || {
+            let (mut app, _rx) = playing_app(1);
+            app.layout = crate::layout::Node::pane(Widget::Home).into();
+            app.focus_on(Widget::Home);
+            app.hear(feed(12));
+            render(&mut app, 60, 48);
+            (0..13).for_each(|_| app.key(KeyEvent::from(KeyCode::Right)));
+            render(&mut app, 60, 48);
+            assert_eq!(cards(&app).last(), Some(&11));
+            app
+        };
+        let narrow = cards(&scrolled()).len();
+        let mut app = scrolled();
+        render(&mut app, 200, 48);
+        let wide = cards(&app);
+        let (mut fresh, _rx) = playing_app(1);
+        fresh.layout = app.layout.clone();
+        fresh.hear(feed(12));
+        render(&mut fresh, 200, 48);
+        assert_eq!((wide.len(), wide.last()), (cards(&fresh).len(), Some(&11)), "{wide:?}");
+        assert!(wide.len() > narrow);
+        let mut app = scrolled();
+        app.hear(feed(narrow + 1));
+        render(&mut app, 60, 48);
+        assert_eq!(cards(&app), (1..=narrow).collect::<Vec<_>>());
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {
