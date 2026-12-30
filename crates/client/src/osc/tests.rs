@@ -208,6 +208,77 @@ fn every_look_comes_exactly_to_rest_when_paused() {
     }
 }
 
+/// The picture moves by the clock: a second of music in 15 frames or in 60 ends with the same strip written.
+#[test]
+fn the_strip_recorder_writes_as_much_at_any_frame_rate() {
+    let r = Rect::new(0, 0, 60, 18);
+    let written = |rate: u32| {
+        let mut a = app(None);
+        a.config.osc.look = OscLook::Sweep;
+        let th = a.theme.clone();
+        let mut buf = Buffer::empty(r);
+        let mut k = 0;
+        for i in 0..rate * 2 {
+            while k * rate <= i * 30 {
+                a.hear(Event::Scope(frame(k)));
+                k += 1;
+            }
+            clear(&mut buf, r);
+            draw_after(&mut buf, r, &mut a, &th, 1.0 / rate as f32);
+        }
+        // where the writing line is
+        (0..r.width).find(|x| buf[(*x, 0)].symbol() == "│").expect("the writing line")
+    };
+    let (slow, fast) = (written(15), written(60));
+    // two seconds of six are a third of the picture
+    assert!(slow.abs_diff(fast) <= 1 && (17..=21).contains(&fast), "{slow} and {fast} of {}", r.width);
+}
+
+/// The strip stands still: from frame to frame only a few cells change, so little goes to the terminal.
+#[test]
+fn the_strip_recorder_changes_few_cells_a_frame() {
+    let r = Rect::new(0, 0, 198, 48);
+    let mut a = app(None);
+    a.config.osc.look = OscLook::Sweep;
+    let mut buf = Buffer::empty(r);
+    play(&mut a, &mut buf, r, 0, 240);
+    let (mut changed, mut lit) = (0, 0);
+    for k in 240..300 {
+        let before = buf.clone();
+        play(&mut a, &mut buf, r, k, 1);
+        changed += before.diff(&buf).len();
+        lit += buf.content().iter().filter(|c| c.symbol() != " ").count();
+    }
+    assert!(changed * 5 < lit, "{changed} of {lit} lit cells changed");
+}
+
+/// Every beat gets one mark, at the same distance from the last, at 15 frames a second as at 60.
+#[test]
+fn a_beat_is_marked_once_at_any_frame_rate() {
+    let r = Rect::new(0, 0, 120, 18);
+    let marks = |rate: u32| {
+        let mut a = app(None);
+        a.config.osc.look = OscLook::Sweep;
+        let th = a.theme.clone();
+        let mut buf = Buffer::empty(r);
+        let mut k = 0;
+        for i in 0..rate * 4 {
+            while k * rate <= i * 30 {
+                a.hear(Event::Scope(frame(k)));
+                k += 1;
+            }
+            clear(&mut buf, r);
+            draw_after(&mut buf, r, &mut a, &th, 1.0 / rate as f32);
+        }
+        // (the row above the readout)
+        (0..r.width).filter(|x| buf[(*x, r.height - 2)].symbol() == "▴").collect::<Vec<_>>()
+    };
+    let (slow, fast) = (marks(15), marks(60));
+    // half a second is ten of the 120 columns (the first note may count or not)
+    assert!((7..=8).contains(&fast.len()) && slow.len().abs_diff(fast.len()) <= 1, "{slow:?} {fast:?}");
+    assert!(fast.windows(2).chain(slow.windows(2)).all(|w| (8..=12).contains(&(w[1] - w[0]))), "{slow:?} {fast:?}");
+}
+
 /// Time to draw a frame of each look: `cargo test --release -p singularity osc_cpu -- --ignored --nocapture`.
 #[test]
 #[ignore]

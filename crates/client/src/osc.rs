@@ -5,6 +5,7 @@
 
 mod dots;
 mod stream;
+mod sweep;
 mod trace;
 
 use crate::app::{App, Hit};
@@ -73,6 +74,7 @@ struct Readout {
 fn new_look(look: OscLook) -> Box<dyn Look> {
     match look {
         OscLook::Trace => Box::<trace::Trace>::default(),
+        OscLook::Sweep => Box::<sweep::Sweep>::default(),
     }
 }
 
