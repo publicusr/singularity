@@ -201,6 +201,8 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   split it, fill it from the Tray, and Done asks for a name and saves it with the current Theme (Esc before anything is
   placed, Ctrl+D on the name prompt or Ctrl+K → Discard new design goes back to the Design you had, untouched; Esc on
   the prompt keeps building).
+- **Out of sight**: minimised or on another desktop (KDE Plasma, macOS), or fully covered (macOS), Singularity draws only
+  2 frames a second, also while music plays, and is back at full speed when you return.
 - **Idle** (off unless you switch it on with Shift+I): after 3 minutes without input the black hole drifts over the
   screen for two minutes; any key wakes it (and does nothing else). `[idle]` in config.toml changes the delay.
 - **Listening log** (private, local): every track you hear for 30 s is logged in `~/.local/share/singularity/`, and
