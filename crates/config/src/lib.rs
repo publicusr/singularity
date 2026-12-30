@@ -503,6 +503,7 @@ fn appears(path: &Path) -> bool {
 /// Write `text` to `path` as `write_atomic` does, but only if there's still no file there (a save that came in the
 /// meantime is kept).
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = &link_target(path)?;
     let tmp = write_tmp(path, text)?;
     match std::fs::hard_link(&tmp, path) {
         Ok(()) => std::fs::remove_file(&tmp),
@@ -512,10 +513,24 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     }
 }
 
-/// Write via a temporary file and a rename, so readers never see half a file.
+/// Write via a temporary file and a rename, so readers never see half a file. A link (dotfiles) stays one: the file it
+/// points to is written.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = &link_target(path)?;
     let tmp = write_tmp(path, text)?;
     std::fs::rename(tmp, path)
+}
+
+/// The file to write for `path`: where it points if it's a link, else itself. Err: it points to nothing (the link is
+/// left as it is, rather than replaced by a file).
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    if !path.is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    std::fs::canonicalize(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => std::io::Error::new(e.kind(), "it's a link to a file that isn't there"),
+        _ => e,
+    })
 }
 
 /// Write `text` to the temporary file next to `path`; the rename is the caller's.
@@ -531,6 +546,7 @@ fn write_tmp(path: &Path, text: &str) -> std::io::Result<PathBuf> {
 /// Write-and-rename, unless `path`'s stamp changed from `before` while the temporary file was written: an editor
 /// saved in that window, so the caller must re-read instead of replacing the save. False means nothing was written.
 fn write_atomic_checked(path: &Path, text: &str, before: Option<(SystemTime, u64)>) -> std::io::Result<bool> {
+    let path = &link_target(path)?;
     let tmp = write_tmp(path, text)?;
     if stamp(path) != before {
         let _ = std::fs::remove_file(&tmp);
@@ -1100,6 +1116,34 @@ minutes = 3
         let r = load_keys(&k);
         assert!(r.problems.len() == 1 && r.problems[0].starts_with("keys.toml: "), "{:?}", r.problems);
         assert_eq!(std::fs::read(&k).unwrap(), mine);
+    }
+
+    /// config.toml as a link into a dotfiles folder: the file there gets the change, and the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_written_where_it_points() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, dotfiles) = (dir.path().join("config.toml"), dir.path().join("dotfiles"));
+        std::fs::create_dir(&dotfiles).unwrap();
+        let real = dotfiles.join("singularity.toml");
+        std::fs::write(&real, DEFAULT_CONFIG).unwrap();
+        std::os::unix::fs::symlink("dotfiles/singularity.toml", &p).unwrap();
+        set(&p, DEFAULT_CONFIG, "notifications.track_change", Value::from(true)).unwrap();
+        assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap().contains("track_change = true"));
+        // a migration at start, and a layout's save
+        std::fs::write(&real, "schema = 6\n[idle]\nminutes = 42.0\n").unwrap();
+        assert_eq!(load_config(&p).value.idle.minutes, 42.0);
+        assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap().contains("schema = 7"));
+        write_atomic(&p, "a = 1\n").unwrap();
+        assert!(p.is_symlink() && std::fs::read_to_string(&real).unwrap() == "a = 1\n");
+        let left = |d: &Path| std::fs::read_dir(d).unwrap().count();
+        assert_eq!((left(dir.path()), left(&dotfiles)), (2, 1), "no temporary file left");
+        // pointing to nothing: the defaults are used, and nothing is written, here or there
+        std::fs::remove_file(&real).unwrap();
+        assert_eq!(load_config(&p).value, Config::default());
+        let e = set(&p, DEFAULT_CONFIG, "notifications.track_change", Value::from(true)).unwrap_err();
+        assert_eq!(e.to_string(), "it's a link to a file that isn't there");
+        assert!(p.is_symlink() && !real.exists());
     }
 
     #[test]
