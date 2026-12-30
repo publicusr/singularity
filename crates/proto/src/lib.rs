@@ -292,6 +292,9 @@ pub enum Event {
     EpisodeShow { episode: String, show: Link },
     /// The answer to `Peek`: a playlist's first page or an artist's page; neither when it failed.
     Peeked { uri: String, tracks: Option<TrackPage>, artist: Option<ArtistPage> },
+    /// `GetTracks` or `GetArtist` for `uri` failed (an `Error` just before it says why): nothing more of it is coming.
+    /// Older Clients skip it.
+    PageFailed { uri: String },
     #[serde(other)]
     Unknown,
 }
@@ -935,6 +938,17 @@ mod tests {
         assert_eq!(m, DaemonMsg::Unknown);
         let c: Command = serde_json::from_str(r#"{"cmd":"teleport"}"#).unwrap();
         assert_eq!(c, Command::Unknown);
+    }
+
+    /// `page_failed` as it goes over the socket; a peer that doesn't know an event reads it as `Unknown`.
+    #[test]
+    fn a_failed_page_names_itself_and_an_unknown_event_is_skipped() {
+        let m = DaemonMsg::Event(Event::PageFailed { uri: "spotify:playlist:p".into() });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains(r#""ev":"page_failed""#) && json.contains(r#""uri":"spotify:playlist:p""#), "{json}");
+        assert_eq!(serde_json::from_str::<DaemonMsg>(&json).unwrap(), m);
+        let newer: DaemonMsg = serde_json::from_str(&json.replace("page_failed", "page_exploded")).unwrap();
+        assert_eq!(newer, DaemonMsg::Event(Event::Unknown));
     }
 
     #[test]

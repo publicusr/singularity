@@ -327,6 +327,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     // a page has arrived (an empty playlist's says total 0)
     let arrived = app.open.has(&view.uri);
     let list = app.open.list(&view.uri).unwrap_or(&empty);
+    let failed = app.page_has_failed(&view.uri);
     let show = view.uri.starts_with("spotify:show:");
     // an audiobook (#62): a show of chapters
     let book = list.header.as_ref().is_some_and(|h| h.book);
@@ -354,13 +355,13 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let w = r.width.saturating_sub(2);
     // header: title, count / progress, filter
     let count = if list.total == 0 && list.rows.is_empty() {
-        if !arrived { "loading…".to_string() } else if show { format!("no {unit}s") } else { "no songs yet".to_string() }
+        if !arrived && failed { "loading failed".to_string() } else if !arrived { "loading…".to_string() } else if show { format!("no {unit}s") } else { "no songs yet".to_string() }
     } else if show {
         format!("{} {unit}{}", grouped(list.total as u64), if list.total == 1 { "" } else { "s" })
     } else if list.complete() {
         format!("{} song{}", list.total, if list.total == 1 { "" } else { "s" })
     } else {
-        format!("{} songs · loading {}/{}", list.total, list.rows.len(), list.total)
+        format!("{} songs · loading {}{}/{}", list.total, if failed { "failed at " } else { "" }, list.rows.len(), list.total)
     };
     text(buf, x0, r.y, w, &view.title, th.title());
     let tw = view.title.chars().count() as u16 + 2;

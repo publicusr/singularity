@@ -68,7 +68,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let (x, w) = (r.x + 1, r.width.saturating_sub(2));
     // (the name is the Pane's title)
     let Some(page) = v.page.clone() else {
-        text(buf, x, r.y, w, "loading…", th.s(th.dim));
+        text(buf, x, r.y, w, if app.page_has_failed(&v.uri) { "loading failed" } else { "loading…" }, th.s(th.dim));
         app.page = Page::Artist(v);
         return;
     };

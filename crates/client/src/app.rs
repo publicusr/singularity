@@ -777,6 +777,8 @@ pub struct App {
     /// when each list and artist page last arrived: one older than [`KEPT_FOR`] is fetched again when opened, and only
     /// the newest [`KEPT`] are kept (B6: a Client left open for days showed last week's lists)
     fetched: HashMap<String, Instant>,
+    /// lists and artist pages asked for whose request failed: they say so instead of "loading…" until asked for again
+    failed_pages: std::collections::HashSet<String>,
     /// the account the lists, hearts and artist pages kept are of (the last `Ready`'s; None: logged out, or not known yet)
     pub(crate) account: Option<String>,
     /// history: pages to go back and forward to
@@ -906,6 +908,7 @@ impl App {
             jam: None,
             confirm_end_jam: None,
             artist_pages: HashMap::new(),
+            failed_pages: Default::default(),
             account: None,
             fetched: HashMap::new(),
             back: vec![],
@@ -1261,8 +1264,40 @@ impl App {
     pub fn on_connected(&mut self) {
         self.spectrum_on = false;
         self.lyrics.reconnected();
+        self.search.reconnected();
+        self.ask_unfinished_page();
         self.want_widget_data();
         self.send(Command::GetListening);
+    }
+
+    /// The link to the Daemon came back: what the page on screen (and the "Edit details" form) still waited for was lost
+    /// with it, so it is asked for again.
+    fn ask_unfinished_page(&mut self) {
+        if let Some(uri) = self.page.list().map(String::from) {
+            // (a show shows its newest episodes and asks for older ones as you scroll: never "complete")
+            let show = uri.starts_with("spotify:show:");
+            if self.open.list(&uri).is_none_or(|l| !show && !l.complete()) {
+                self.refetch(&uri);
+            } else if let Some(v) = self.list_view_mut() {
+                v.more_for = None;
+            }
+        } else if let Some(uri) = self.page.artist().filter(|a| a.page.is_none()).map(|a| a.uri.clone()) {
+            self.failed_pages.remove(&uri);
+            self.send(Command::GetArtist { uri });
+        }
+        if let Some(uri) = self.details().filter(|d| !d.known).map(|d| d.uri.clone()).filter(|u| !self.shows_list(u)) {
+            self.send(Command::GetTracks { uri });
+        }
+    }
+
+    /// `Event::PageFailed`: no (more) pages of `uri` are coming.
+    pub(crate) fn page_failed(&mut self, uri: String) {
+        self.failed_pages.insert(uri);
+    }
+
+    /// Whether `uri`'s list or artist page failed to load since it was last asked for.
+    pub fn page_has_failed(&self, uri: &str) -> bool {
+        self.failed_pages.contains(uri)
     }
 
     /// What the Widgets on screen need from the Daemon: spectrum frames, this week's stats. Called on connect and
@@ -1763,6 +1798,7 @@ impl App {
             self.seed_liked(&p.tracks);
         }
         self.open.add_page(&p);
+        self.failed_pages.remove(&p.uri);
         self.fetched.insert(p.uri.clone(), Instant::now());
         self.details_arrived(&p.uri);
         self.forget_old();
@@ -1792,6 +1828,7 @@ impl App {
     pub(crate) fn forget_pages(&mut self) {
         self.open = Default::default();
         self.artist_pages.clear();
+        self.failed_pages.clear();
         self.fetched.clear();
         self.back.clear();
         self.forward.clear();
@@ -1880,6 +1917,7 @@ impl App {
     /// Let `uri`'s list go and, if it's on screen, ask for it again from the top.
     pub(crate) fn refetch(&mut self, uri: &str) {
         self.open.drop_list(uri);
+        self.failed_pages.remove(uri);
         if self.shows_list(uri) {
             self.send(Command::GetTracks { uri: uri.into() });
         }
@@ -1947,6 +1985,7 @@ impl App {
                 self.recheck_saved(&uri);
                 if self.open.list(&uri).is_none_or(|l| !l.complete()) || self.stale(&uri) {
                     self.open.drop_list(&uri);
+                    self.failed_pages.remove(&uri);
                     // fetched again from the top: a show asks for its older episodes again too
                     if let Some(v) = self.open.view_mut(&uri) {
                         v.more_for = None;
@@ -1963,6 +2002,7 @@ impl App {
                     a.set_page(p.clone());
                 }
                 if !self.artist_pages.contains_key(&uri) || self.stale(&uri) {
+                    self.failed_pages.remove(&uri);
                     self.send(Command::GetArtist { uri });
                 }
                 Page::Artist(Box::new(a))

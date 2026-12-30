@@ -125,6 +125,8 @@ pub enum CatEvent {
     /// send the Clients the last playback state again (an edit they showed early failed)
     Resync,
     Artist(singularity_proto::ArtistPage),
+    /// a list or an artist page that failed (after its `Error`)
+    PageFailed(String),
     /// the answer to a `Peek`: a first page or an artist page, neither when it failed
     Peeked { uri: String, tracks: Option<TrackPage>, artist: Option<singularity_proto::ArtistPage> },
     Search(singularity_proto::SearchResults),
@@ -1466,6 +1468,8 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
         if let Some(pages) = self.fetch_pages(&uri, 0, until).await {
             trim_timed(&mut self.tracks, TRACKS_TTL, MAX_LISTS);
             self.tracks.insert(uri, (Instant::now(), pages));
+        } else {
+            self.emit(CatEvent::PageFailed(uri)).await;
         }
     }
 
@@ -2015,10 +2019,12 @@ impl<Q: Fetch + Sync + Clone> State<Q> {
                 }
                 None => {
                     self.fail("Spotify answered, but the artist page had an unexpected shape".into()).await;
+                    self.emit(CatEvent::PageFailed(uri)).await;
                 }
             },
             Err(e) => {
                 self.fail(format!("Artist page unavailable: {e}")).await;
+                self.emit(CatEvent::PageFailed(uri)).await;
             }
         }
     }

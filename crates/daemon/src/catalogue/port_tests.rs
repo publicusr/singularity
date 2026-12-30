@@ -1538,3 +1538,17 @@ async fn another_accounts_login_never_gets_the_lists_kept_for_the_last_one() {
         assert_eq!(f.asked.lock().unwrap().len() == asked, kept, "{name}");
     }
 }
+
+/// A list or an artist page that fails says which one it was, after the error that says why: a Client waiting for it
+/// can stop saying "loading…".
+#[tokio::test]
+async fn a_failed_page_is_named() {
+    let f = Fixtures::new(|_, _| Err(anyhow::anyhow!("timed out")));
+    let (_dir, tx, mut ev) = catalogue(&f);
+    for (cmd, uri) in [(CatCmd::Tracks as fn(String) -> CatCmd, "spotify:playlist:p"), (CatCmd::Artist, "spotify:artist:a")] {
+        tx.send(cmd(uri.into())).await.unwrap();
+        let why = next(&mut ev, |e| if let CatEvent::Error(m) = e { Some(m) } else { None }).await;
+        assert!(why.contains("timed out"), "{why}");
+        assert_eq!(next(&mut ev, |e| if let CatEvent::PageFailed(u) = e { Some(u) } else { None }).await, uri);
+    }
+}

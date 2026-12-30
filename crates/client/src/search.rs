@@ -151,6 +151,13 @@ impl Search {
         }
     }
 
+    /// The link to the Daemon came back: a search still out was lost with it, so it goes out again.
+    pub fn reconnected(&mut self) {
+        if !self.sent.is_empty() && !self.answered() && self.failed.is_none() {
+            self.run_now();
+        }
+    }
+
     /// Go out on the next `due`, even if these words went out before (a fresh answer replaces a kept one).
     fn run_now(&mut self) {
         self.failed = None;

@@ -957,6 +957,9 @@ async fn run_catalogue(mut events: mpsc::Receiver<CatEvent>, hub: Arc<Hub>) {
             CatEvent::Artist(p) => {
                 let _ = hub.events.send(Event::Artist(p));
             }
+            CatEvent::PageFailed(uri) => {
+                let _ = hub.events.send(Event::PageFailed { uri });
+            }
             CatEvent::Peeked { uri, tracks, artist } => {
                 let _ = hub.events.send(Event::Peeked { uri, tracks, artist });
             }

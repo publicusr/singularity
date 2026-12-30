@@ -98,6 +98,7 @@ impl App {
             ConnEvent::Msg(DaemonMsg::Event(Event::Delivery(d))) => self.delivery_event(d),
             ConnEvent::Msg(DaemonMsg::Event(Event::Health(h))) => self.health = Some(h),
             ConnEvent::Msg(DaemonMsg::Event(Event::Artist(p))) => self.artist_page(p),
+            ConnEvent::Msg(DaemonMsg::Event(Event::PageFailed { uri })) => self.page_failed(uri),
             ConnEvent::Msg(DaemonMsg::Event(Event::EpisodeShow { episode, show })) => self.episode_show(episode, show),
             ConnEvent::Msg(DaemonMsg::Event(Event::Devices { devices })) => self.devices = devices,
             ConnEvent::Msg(DaemonMsg::Event(Event::Jam { jam })) => self.jam = jam,
@@ -260,6 +261,89 @@ mod tests {
 
     fn knows_ann(app: &App) -> bool {
         app.open.has(crate::tracks::LIKED) || app.is_saved("spotify:track:1").is_some() || app.is_saved("spotify:album:1").is_some()
+    }
+
+    fn connected() -> ConnEvent {
+        ConnEvent::Connected { daemon_version: "1".into(), engine: EngineKind::Librespot, demo: false, account: String::new() }
+    }
+
+    fn screen(app: &mut App) -> String {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 48)).unwrap();
+        t.draw(|f| crate::ui::frame(f, app)).unwrap();
+        let b = t.backend().buffer();
+        (0..48).map(|y| (0..160).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Two songs of `total` in Liked Songs.
+    fn two_of(total: u32) -> Event {
+        let row = |n: u32| TrackRow { uri: format!("spotify:track:{n}"), name: format!("Song {n}"), ..Default::default() };
+        Event::Tracks(TrackPage { uri: crate::tracks::LIKED.into(), offset: 0, total, tracks: vec![row(1), row(2)], header: None })
+    }
+
+    fn sent(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| matches!(c, Command::GetTracks { .. } | Command::GetArtist { .. } | Command::Search { .. })).collect()
+    }
+
+    /// The Daemon goes before its answer (or the rest of it) is here: the page on screen is asked for again once it is
+    /// back. One that is complete isn't.
+    #[test]
+    fn a_reconnect_asks_again_for_the_page_that_was_loading() {
+        let liked = || Command::GetTracks { uri: crate::tracks::LIKED.into() };
+        for (came, again) in [(None, vec![liked()]), (Some(two_of(250)), vec![liked()]), (Some(two_of(2)), vec![])] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+            let mut app = App::new(Some(tx));
+            app.receive(connected());
+            app.open(crate::tracks::LIKED, "Liked Songs", "", "liked");
+            let partial = came.is_some() && !again.is_empty();
+            came.into_iter().for_each(|e| app.hear(e));
+            sent(&mut rx);
+            app.receive(ConnEvent::Disconnected);
+            app.receive(connected());
+            assert_eq!(sent(&mut rx), again);
+            assert!(!partial || !app.open.has(crate::tracks::LIKED), "the partial list went: pages are placed by offset");
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut app = App::new(Some(tx));
+        app.receive(connected());
+        app.open("spotify:artist:x", "X", "", "artist");
+        app.receive(ConnEvent::Disconnected);
+        sent(&mut rx);
+        app.receive(connected());
+        assert_eq!(sent(&mut rx), [Command::GetArtist { uri: "spotify:artist:x".into() }]);
+        // a search still out
+        app.run(crate::app::Action::Search);
+        app.search.type_text("moon");
+        app.search.submit();
+        app.tick();
+        assert_eq!(sent(&mut rx), [Command::Search { query: "moon".into() }]);
+        app.receive(ConnEvent::Disconnected);
+        app.receive(connected());
+        app.tick();
+        assert_eq!(sent(&mut rx), [Command::Search { query: "moon".into() }]);
+    }
+
+    #[test]
+    fn a_page_that_failed_says_so_until_its_opened_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut app = App::new(Some(tx));
+        app.receive(connected());
+        for (uri, kind) in [(crate::tracks::LIKED, "liked"), ("spotify:artist:x", "artist")] {
+            app.open(uri, "X", "", kind);
+            assert!(screen(&mut app).contains("loading…"), "{kind}");
+            app.hear(Event::PageFailed { uri: uri.into() });
+            let s = screen(&mut app);
+            assert!(!s.contains("loading…") && s.contains("loading failed"), "{kind}:\n{s}");
+            sent(&mut rx);
+            app.open(uri, "X", "", kind);
+            assert_eq!(sent(&mut rx).len(), 1, "{kind}: asked for again");
+            assert!(screen(&mut app).contains("loading…"), "{kind}");
+        }
+        // the pages after the first failed: what came stays
+        app.open(crate::tracks::LIKED, "Liked Songs", "", "liked");
+        app.hear(two_of(250));
+        app.hear(Event::PageFailed { uri: crate::tracks::LIKED.into() });
+        let s = screen(&mut app);
+        assert!(s.contains("250 songs · loading failed at 2/250") && s.contains("Song 2"), "{s}");
     }
 
     #[test]
