@@ -138,6 +138,11 @@ All of them show up in Spotify's device pickers and are driven the same way; the
 - Keys worth knowing: Space play/pause, Shift+←/→ seek, Ctrl+K palette, Ctrl+L search, `d` devices, `v` swaps the focused Pane's Widget (on the black hole: its Disk look), `w` picks any Widget for it,
   Alt+←/→ back/forward, `l` like, `?` help. Everything is clickable too. `q` (or Esc) quits the Client; the music
   keeps playing.
+- The focused Pane (the one keys act on) is highlighted when you choose or use it; the highlight goes by itself after a
+  few seconds, so nothing stays lit while you listen. Tab, a click or a key it uses shows it again.
+- **Bigger or smaller**: Singularity is as big as your terminal's text (Ctrl and + or − in most). To keep one size
+  across displays, give each its scale in your desktop's display settings, and the terminal follows when the window
+  moves: a 4K TV at 150 % holds the same columns and rows as a 1440p monitor at 100 %.
 - **Settings**: Ctrl+K → "Settings", or `~/.config/singularity/config.toml` and `keys.toml` (written with comments on
   first start; saves apply at once). `preset = "vim"` in keys.toml adds h/j/k/l movement.
 - **Designs**: Ctrl+K → "Pick a design" (Singularity, Event Horizon, Classic+, Cockpit, Terminal, Karaoke: the line being sung big, a ball bouncing word to word) and "Pick a theme", both with a live
