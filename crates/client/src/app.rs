@@ -665,6 +665,9 @@ pub(crate) const NUDGE_SETTLE: Duration = Duration::from_millis(180);
 /// How long the focused Pane stays highlighted after it was chosen or used (#236).
 const FOCUS_SHOWN: Duration = Duration::from_secs(4);
 
+/// How long the idle takeover's hole stays out before it goes back to its Pane (D95).
+const IDLE_OUT_SECS: f32 = 120.0;
+
 #[derive(Default)]
 struct Nudge {
     seek: Option<u64>,
@@ -2766,7 +2769,8 @@ impl App {
         self.poll_config();
         self.poll_themes(false);
         let idle = &self.config.idle;
-        let due = self.idle_preview || (idle.enabled && idle.minutes > 0.0 && self.last_input.elapsed().as_secs_f32() >= idle.minutes * 60.0);
+        let (still, after) = (self.last_input.elapsed().as_secs_f32(), idle.minutes * 60.0);
+        let due = self.idle_preview || (idle.enabled && idle.minutes > 0.0 && (after..after + IDLE_OUT_SECS).contains(&still));
         match (due, self.idle_since) {
             (true, None) => self.idle_since = Some(Instant::now()),
             (false, Some(_)) => self.idle_since = None,
@@ -3885,6 +3889,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let mut app = App::new(Some(tx));
         app.link = Link::Connected { version: "t".into() };
+        app.config.idle.enabled = true;
         idled(&mut app);
         assert!(app.idle_secs().is_some(), "idle after idle.minutes");
         press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
@@ -3911,8 +3916,26 @@ mod tests {
     }
 
     #[test]
-    fn shift_i_turns_the_takeover_off_in_config_toml() {
+    fn the_takeover_is_off_unless_asked_for_and_goes_home_by_itself() {
+        let mut app = App::new(None);
+        idled(&mut app);
+        assert!(app.idle_secs().is_none(), "off by default");
+        app.config.idle.enabled = true;
+        idled(&mut app);
+        assert!(app.idle_secs().is_some());
+        app.last_input -= Duration::from_secs_f32(IDLE_OUT_SECS);
+        app.tick();
+        assert!(app.idle_secs().is_none(), "back in its Pane, and it stays there until the next input");
+    }
+
+    #[test]
+    fn shift_i_turns_the_takeover_on_and_off_in_config_toml() {
         let (mut app, dir) = with_files();
+        press(&mut app, KeyCode::Char('I'), KeyModifiers::SHIFT);
+        assert!(app.config.idle.enabled);
+        idled(&mut app);
+        assert!(app.idle_secs().is_some());
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         press(&mut app, KeyCode::Char('I'), KeyModifiers::SHIFT);
         assert!(!app.config.idle.enabled);
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
