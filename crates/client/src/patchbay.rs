@@ -151,7 +151,9 @@ impl Plan {
         });
         // long enough for any socket, with some to spare
         let far = [0.0, floor].map(|y| (x - from.0).hypot(y - from.1)).into_iter().fold(0.0, f32::max);
-        let length = if self.big { (far * 1.15).max(128.0) } else { (far * 1.25).max(34.0) };
+        // (a low picture has no room for a long loop: it would lie in a heap under the jack)
+        let room = (floor - from.1) + (x - from.0) + floor / 2.0;
+        let length = if self.big { (far * 1.15).max(room.min(128.0)) } else { (far * 1.25).max(34.0) };
         Hang { from, to, length, floor }
     }
 }
