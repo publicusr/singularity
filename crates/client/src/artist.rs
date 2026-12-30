@@ -54,9 +54,13 @@ fn clip(s: &str, w: u16) -> String {
     o
 }
 
-/// How many popular tracks fit: up to ten, leaving the Shelves at least half the Pane.
+/// The lines above the popular tracks: Play and Follow, an empty one, "Popular".
+const ABOVE_TOP: u16 = 3;
+
+/// How many popular tracks fit: up to ten, leaving the Shelves at least half the Pane; a few in a short Pane, but never
+/// more than it has lines for.
 pub fn top_rows(height: u16, n: usize) -> usize {
-    n.min(10).min((height as usize / 2).saturating_sub(4)).max(n.min(3))
+    n.min(10).min((height as usize / 2).saturating_sub(4)).max(n.min(3)).min(height.saturating_sub(ABOVE_TOP) as usize)
 }
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
@@ -145,5 +149,6 @@ mod tests {
         assert_eq!(top_rows(20, 10), 6);
         assert_eq!(top_rows(10, 10), 3, "always a few");
         assert_eq!(top_rows(40, 2), 2);
+        assert_eq!([3, 4, 5, 6].map(|h| top_rows(h, 10)), [0, 1, 2, 3], "no more than there are lines for");
     }
 }

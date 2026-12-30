@@ -4373,6 +4373,35 @@ mod tests {
         assert_eq!(cards(&app), (1..=narrow).collect::<Vec<_>>());
     }
 
+    /// An artist page in a Pane dragged short: its popular songs, and where they're clicked, end above the border.
+    #[test]
+    fn popular_songs_stay_inside_a_short_pane() {
+        use crate::layout::{Axis, Node, Size};
+        for h in 6..=12 {
+            let (mut app, _rx) = playing_app(1);
+            app.layout = Node::split(Axis::Vertical, Size::Cells(h), Node::pane(Widget::Home), Node::pane(Widget::Queue)).into();
+            app.focus_on(Widget::Home);
+            app.open("spotify:artist:nova", "Nova Drift", "", "artist");
+            let row = |i: usize| singularity_proto::TrackRow { uri: format!("spotify:track:{i}"), name: format!("Tune {i}"), playable: true, ..Default::default() };
+            app.artist_page(singularity_proto::ArtistPage { top_tracks: (0..10).map(row).collect(), ..fake_artist() });
+            let s = render(&mut app, 100, 40);
+            let pane = app.plan().panes.iter().find(|p| p.pane.widget == Some(Widget::Home)).unwrap().rect;
+            assert_eq!(pane.height, h);
+            let inside = |y: u16| y > pane.y && y < pane.bottom() - 1;
+            let drawn: Vec<u16> = (0..).zip(s.lines()).filter(|(_, l)| l.contains("Tune ")).map(|(y, _)| y).collect();
+            let clicked: Vec<u16> = app.all_hits().iter().filter(|(_, x)| matches!(x, Hit::TopTrack(_))).map(|(r, _)| r.y).collect();
+            assert!(!drawn.is_empty() && drawn.iter().all(|y| inside(*y)), "{h}: {drawn:?} in {pane:?}");
+            assert_eq!(clicked, drawn, "{h}");
+            // the wheel moves the highlight through the rest, always on a row that shows
+            for sel in 1..=4 {
+                mouse(&mut app, MouseEventKind::ScrollDown, 20.5, drawn[0], false);
+                let s = render(&mut app, 100, 40);
+                assert_eq!(app.page.artist().unwrap().top_sel, sel, "{h}");
+                assert!(s.contains(&format!("Tune {sel} ")), "{h}: {sel}\n{s}");
+            }
+        }
+    }
+
     // ── Jam (D64) ──
 
     fn jam(owner: bool, guests: &[&str]) -> singularity_proto::Jam {
