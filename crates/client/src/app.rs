@@ -849,6 +849,8 @@ pub struct App {
     pub record: crate::record::State,
     /// the artists close to the one playing (D107)
     pub nearby: crate::nearby::State,
+    /// the Widget picker's live preview (D108)
+    pub preview: crate::preview::State,
     /// the crate of saved albums (D106)
     pub album_crate: crate::album_crate::State,
     /// the nine presets (D105)
@@ -987,6 +989,7 @@ impl App {
             contour: Default::default(),
             record: Default::default(),
             nearby: Default::default(),
+            preview: Default::default(),
             album_crate: Default::default(),
             presets: Default::default(),
             peeks: Default::default(),
@@ -1386,28 +1389,34 @@ impl App {
     /// whenever the layout changes.
     pub fn want_widget_data(&mut self) {
         self.want_spectrum();
-        if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
+        if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.shows(Widget::TopWeek) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::Week });
         }
         // (who you have ever played)
-        if !self.stats.contains_key(&singularity_proto::StatsPeriod::All) && self.layout.has(Widget::Nearby) {
+        if !self.stats.contains_key(&singularity_proto::StatsPeriod::All) && self.shows(Widget::Nearby) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::All });
         }
-        if self.devices.is_empty() && self.layout.has(Widget::PatchBay) {
+        if self.devices.is_empty() && self.shows(Widget::PatchBay) {
             self.send(Command::GetDevices);
         }
+    }
+
+    /// Whether `w` is on screen: in a Pane, or previewed by the Widget picker.
+    pub(crate) fn shows(&self, w: Widget) -> bool {
+        self.layout.has(w) || self.previewed() == Some(w)
     }
 
     /// Spectrum frames flow only while a Widget that moves with the music is on screen (the Daemon's tap idles
     /// otherwise); called on connect and whenever the layout changes.
     pub fn want_spectrum(&mut self) {
-        let on = self.layout.widgets().iter().any(|w| crate::widget_catalogue::facts(*w).spectrum);
+        let moves = |w: &Widget| crate::widget_catalogue::facts(*w).spectrum;
+        let on = self.layout.widgets().iter().any(moves) || self.previewed().as_ref().is_some_and(moves);
         if on != self.spectrum_on && matches!(self.link, Link::Connected { .. }) {
             self.spectrum_on = on;
             self.send(Command::Spectrum { on });
         }
         // the osc draws the sound's own samples (D96)
-        let on = self.layout.has(Widget::Scope);
+        let on = self.shows(Widget::Scope);
         if on != self.scope_on && matches!(self.link, Link::Connected { .. }) {
             self.scope_on = on;
             self.send(Command::Scope { on });
@@ -2972,6 +2981,7 @@ impl App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
         self.hole.advance(dt, self.meters.frame.as_ref());
+        self.preview_tick();
         // the focus moved, whichever way (Tab, a click, a menu, an undo): show where it went
         if self.focus_seen.is_some_and(|f| f != self.focus) {
             self.light_focus();
@@ -2987,7 +2997,7 @@ impl App {
             && matches!(self.link, Link::Connected { .. })
         {
             // (a tree walk each frame, no layout maths)
-            let (lyrics, karaoke) = (self.layout.has(Widget::Lyrics), self.layout.has(Widget::Karaoke));
+            let (lyrics, karaoke) = (self.shows(Widget::Lyrics), self.shows(Widget::Karaoke));
             if let Some(words) = self.lyrics.ask(&uri, lyrics, karaoke) {
                 self.send(Command::GetLyrics { uri, words });
             }

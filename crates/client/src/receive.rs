@@ -93,7 +93,7 @@ impl App {
                 if f.level > 20 {
                     self.setup.heard = true;
                 }
-                self.osc.bands(f.level > 0 && self.layout.has(crate::pane::Widget::Scope));
+                self.osc.bands(f.level > 0 && self.shows(crate::pane::Widget::Scope));
                 self.meters.push(f);
             }
             ConnEvent::Msg(DaemonMsg::Event(Event::Scope(f))) => self.osc.samples(&f),

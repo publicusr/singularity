@@ -6,6 +6,7 @@ mod osc;
 mod pane;
 mod receive;
 mod presets;
+mod preview;
 mod record;
 mod arrange;
 mod audio_ask;

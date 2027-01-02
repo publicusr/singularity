@@ -2043,6 +2043,33 @@ def widgets(env, out):
             a.close()
 
 
+def widget_previews(env, out):
+    """D108: the Widget picker with its live preview, at 160×48 and 100×28 (PTY_TERMS): each Widget of PTY_WIDGETS typed,
+    paused (`<name>-clip.png`, the silent test clip) and playing (`<name>-music.png`); then at 80×24, where only the list
+    fits. Prints what each says it moves to, and whether anything on the screen moved within half a second."""
+    global COLS, ROWS
+    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+    os.makedirs(cfg, exist_ok=True)
+    for term in os.environ.get("PTY_TERMS", "160x48,100x28,80x24").split(","):
+        COLS, ROWS = (int(n) for n in term.split("x"))
+        open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
+        t = Term(env)
+        t.pump(2.0)
+        t.send(b"\t", 0.3)  # off Home, which keeps its Pane
+        for name in os.environ.get("PTY_WIDGETS", "contour,osc,rain,nearby,crate").split(","):
+            for what in ("clip", "music"):
+                t.send(b"\x0b", 0.3); t.send(b"replace widget", 0.3); t.send(b"\r", 0.6)
+                t.send(name.encode(), 1.2)
+                t.shot(f"{out}/{term}-{name}-{what}.png")
+                before = t.screen.display[:]
+                t.pump(0.5)
+                says = next((w for w in ("a silent test clip", "your music", "on screen already") if t.find(w)), None)
+                print(f"{term} {name} {what}: says {says!r}, moves: {before != t.screen.display}")
+                t.send(b"\x1b", 0.5)
+                t.send(b" ", 0.8)
+        os.kill(t.pid, 9)
+
+
 def patchbay(env, out):
     """D101: the patch bay alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), PTY_DEVICES devices (5):
     playing, a click on the last socket shown (the cable on its way, then there) and paused; then the devices popup at
@@ -3644,7 +3671,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay", "widgets"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay", "widgets", "widget-previews"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
@@ -3757,6 +3784,8 @@ def main():
             return patchbay(env, out)
         if scenario == "widgets":
             return widgets(env, out)
+        if scenario == "widget-previews":
+            return widget_previews(env, out)
         if scenario == "design-sizes":
             return design_sizes(env, out)
         if scenario == "contact-sheet":

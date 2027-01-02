@@ -456,6 +456,7 @@ _Avoid_: edit mode, layout mode, builder
 The list that chooses a Pane's Widget: Replace widget… (from the Pane's menu on a right-click, a click on the Widget's
 name or a key) or a split's new empty Pane. Type to filter, scroll like any list; Widgets not on screen first, those on
 screen dimmed below a line (picking one swaps the two Panes' Widgets). Each Widget appears once on screen (D87).
+Its *preview* is the highlighted Widget at work beside the list; without music it moves to the *silent test clip*.
 _Avoid_: widget list, chooser
 
 **Drop zone**:
