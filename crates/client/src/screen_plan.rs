@@ -133,6 +133,8 @@ pub struct Facts<'a> {
     pub top_week_tracks: bool,
     /// the osc's look, which its title says where there's room (None: a Daemon without the samples, no looks)
     pub osc_look: Option<&'static str>,
+    /// Widgets whose look has a title of its own (the queue's departures)
+    pub look_titles: Vec<(Widget, &'static str)>,
     /// there are pages to go back or forward to (the main Pane's ← →)
     pub history: bool,
 }
@@ -191,7 +193,8 @@ fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
         // its title is the switch between artists and tracks
         Some(Widget::TopWeek) if f.top_week_tracks => "top tracks · week ⇄".to_string(),
         Some(Widget::TopWeek) => "top artists · week ⇄".to_string(),
-        _ => title.to_string(),
+        Some(w) => f.look_titles.iter().find(|(l, _)| *l == w).map_or(title, |(_, t)| t).to_string(),
+        None => title.to_string(),
     };
     let number = if f.numbered { superscript(i + 1) } else { String::new() };
     let focused = f.focus == Some(p.id);
@@ -338,6 +341,7 @@ impl App {
             main_title,
             top_week_tracks: self.top_week_tracks,
             osc_look: self.osc_look(),
+            look_titles: self.look_titles(),
             history: !self.back.is_empty() || !self.forward.is_empty(),
         }
     }

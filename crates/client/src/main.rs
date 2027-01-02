@@ -17,6 +17,7 @@ mod ambient;
 mod balance;
 mod covers;
 mod demo;
+mod departures;
 mod design;
 mod dots;
 mod gesture;

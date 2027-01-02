@@ -834,6 +834,8 @@ pub struct App {
     pub osc: crate::osc::State,
     /// the contour map (D100)
     pub contour: crate::contour::State,
+    /// the departure board's turning letters (D102)
+    pub departures: crate::departures::State,
     /// the patch bay's cables and highlight (D101)
     pub patchbay: crate::patchbay::State,
     /// Arrange mode (D87, its own module since D89): on or off, a Widget held by its Pane's title or picked up with
@@ -962,6 +964,7 @@ impl App {
             ambient: Default::default(),
             osc: Default::default(),
             contour: Default::default(),
+            departures: Default::default(),
             patchbay: Default::default(),
             arrange: Default::default(),
             mini: false,
@@ -1530,6 +1533,8 @@ impl App {
                 // the osc's own looks, as the hole's (its ◂ ▸ swap it)
                 if self.is_focused(Widget::Scope) && self.osc_look().is_some() {
                     self.osc_next_look();
+                } else if self.is_focused(Widget::Queue) {
+                    self.queue_next_look();
                 } else if !empty && !self.focus.is_some_and(|p| self.swap_widget(p, 1)) {
                     self.hole.next_look();
                     self.say(format!("Disk look: {}", self.hole.look().name));
@@ -2368,6 +2373,7 @@ impl App {
                     self.say("Only tracks you queued can be removed");
                 }
             }
+            KeyCode::Enter if crate::departures::on(self) => self.play_queued(self.queue_view.sel),
             KeyCode::Menu | KeyCode::F(10) | KeyCode::Enter => {
                 let i = self.queue_view.sel;
                 self.open_queue_menu(i, None);
@@ -3244,6 +3250,9 @@ impl App {
                     Some(Hit::QueueRow(i)) => {
                         self.focus_on(Widget::Queue);
                         self.queue_view.place(i);
+                        if crate::departures::on(self) && self.double_click(Clicked::QueueRow(i)) {
+                            return self.play_queued(i);
+                        }
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
                     }

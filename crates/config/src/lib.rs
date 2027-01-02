@@ -44,6 +44,7 @@ pub struct Config {
     pub engine: EngineChoice,
     pub lyrics: LyricsSync,
     pub osc: Osc,
+    pub queue: Queue,
 }
 
 /// Lyrics against the music (D67): a constant shift for the lyrics and karaoke Widgets, for an output that plays
@@ -116,6 +117,41 @@ impl OscLook {
     }
 
     pub fn next(self) -> OscLook {
+        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+/// The queue Widget (D102).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Queue {
+    pub look: QueueLook,
+}
+
+/// How the queue is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueLook {
+    /// its songs in sections
+    #[default]
+    List,
+    /// a departure board: when each song starts, and when the queue ends
+    Departures,
+}
+
+impl QueueLook {
+    pub const ALL: &[QueueLook] = &[QueueLook::List, QueueLook::Departures];
+
+    /// As `config.toml` says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            QueueLook::List => "list",
+            QueueLook::Departures => "departures",
+        }
+    }
+
+    pub fn next(self) -> QueueLook {
         let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
@@ -313,6 +349,10 @@ average = 0.1
 window = 6
 # phosphor: seconds the beam's glow lasts (0.2–3)
 persistence = 0.4
+
+[queue]
+# how the queue looks: "list", or "departures" (a board that says when each song starts); v in its pane goes to the next
+look = "list"
 "#;
 
 /// What a fresh `keys.toml` says.
@@ -792,6 +832,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("osc.average", Kind::Number { min: 0.0, max: 0.3, step: 0.05, whole: false }),
     ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),
     ("osc.persistence", Kind::Number { min: 0.2, max: 3.0, step: 0.2, whole: false }),
+    ("queue.look", Kind::Choice(&["list", "departures"])),
 ];
 
 /// One row of the Settings page: a setting as the file has it (or its default, if the file leaves it out).
@@ -979,6 +1020,17 @@ mod tests {
             l = l.next();
         }
         assert_eq!((l, names.len()), (OscLook::Trace, OscLook::ALL.len()));
+    }
+
+    #[test]
+    fn the_queues_look_is_a_setting_by_name() {
+        let Some((_, Kind::Choice(names))) = SETTINGS.iter().find(|(k, _)| *k == "queue.look") else { panic!() };
+        assert_eq!(QueueLook::ALL.iter().map(|l| l.name()).collect::<Vec<_>>(), *names);
+        for l in QueueLook::ALL {
+            let r = parse::<Config>("config.toml", &format!("schema = 8\n[queue]\nlook = \"{}\"\n", l.name()), CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+            assert_eq!((r.value.queue.look, r.problems.len(), r.migrated), (*l, 0, None));
+        }
+        assert_eq!(QueueLook::List.next().next(), QueueLook::List);
     }
 
     /// `config.toml` as schema 1 wrote it.

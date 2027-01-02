@@ -3,7 +3,7 @@
 //! else. All of it follows from a Pane's size, never from the words in it: nothing moves when the song changes.
 
 use crate::app::App;
-use crate::theme::Theme;
+use crate::theme::{Rgb, Theme};
 use crate::ui::text;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -59,9 +59,13 @@ fn rows(s: &str, lines: u16, wrap: impl Fn(&str) -> Vec<String>, cut: impl Fn(&s
 
 /// The name a Pane is about, in bold at the text's size, on the last of `r`'s rows (a longer one grows upwards).
 pub fn strong(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
+    strong_in(buf, r, s, th.fg, th);
+}
+
+fn strong_in(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, th: &Theme) {
     let rows = rows(s, r.height, |s| crate::lyrics::wrap(s, r.width as usize), |s| clip(s, r.width).into_owned());
     for (y, row) in (r.bottom().saturating_sub(rows.len() as u16)..r.bottom()).zip(&rows) {
-        text(buf, r.x, y, r.width, row, th.s(th.fg).add_modifier(Modifier::BOLD));
+        text(buf, r.x, y, r.width, row, th.s(c).add_modifier(Modifier::BOLD));
     }
 }
 
@@ -69,8 +73,18 @@ pub fn strong(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
 /// under its words, so a title that stands still costs nothing. The row under `r` stays free; without pictures, or without
 /// the letters, it is `strong` there.
 pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
+    lead_in(buf, r, s, th.fg, app, th);
+}
+
+/// Whether [`lead`] would draw `s` in `r` big.
+pub fn leads(r: Rect, s: &str, app: &App) -> bool {
+    app.pixel_text_for(r).is_some() && crate::bigtext::covers(s)
+}
+
+/// [`lead`] in the colour `c`.
+pub fn lead_in(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, app: &mut App, th: &Theme) {
     use crate::bigtext::{Span, ascent, covers, key, line, render, width};
-    let Some((cw, ch)) = app.pixel_text_for(r).filter(|_| covers(s)) else { return strong(buf, Rect { y: r.y + 1, ..r }, s, th) };
+    let Some((cw, ch)) = app.pixel_text_for(r).filter(|_| covers(s)) else { return strong_in(buf, Rect { y: r.y + 1, ..r }, s, c, th) };
     let px = (2.0 * ch) as f32 / line();
     let (w, h) = ((r.width as f64 * cw).round() as u32, (2.0 * ch).round() as u32);
     let measure = |s: &str| width(s, px, true);
@@ -88,7 +102,7 @@ pub fn lead(buf: &mut Buffer, r: Rect, s: &str, app: &mut App, th: &Theme) {
         // as wide as its words, in whole cells
         let cells = (((measure(row) + px * 0.15) as f64 / cw).ceil() as u16).clamp(1, r.width);
         let w = (cells as f64 * cw).round() as u32;
-        let spans = [Span { x: 0.0, text: row, rgb: th.fg, px, bold: true }];
+        let spans = [Span { x: 0.0, text: row, rgb: c, px, bold: true }];
         let base = (px * ascent()).round();
         kitty.place_rgba(key(&spans, w, h, base), Rect::new(r.x, top + 2 * i as u16, cells, 2), None, || (w, h, render(&spans, w, h, base)));
     }

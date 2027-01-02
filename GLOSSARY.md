@@ -368,6 +368,11 @@ One of the ways the oscilloscope Widget (`osc`) draws the music's own samples: t
 recorder of the last seconds), ridge (mountain lines), ring (the wave as a circle) or phosphor (a glowing beam).
 _Avoid_: scope mode, osc theme
 
+**Departures**:
+The queue drawn as a departure board: the time each song starts, and when the queue ends. A look of the `queue` Widget
+(`[queue] look`), so the list and the board are never on screen at once.
+_Avoid_: timetable, schedule
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

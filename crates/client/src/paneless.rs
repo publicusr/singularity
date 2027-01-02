@@ -117,7 +117,7 @@ pub fn draw_queue(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let inner = popup(buf, r, th, &crate::ui::pane_name(app.shown.design(), Widget::Queue));
     let list = Rect { height: inner.height.saturating_sub(1), ..inner };
     crate::queue::draw(buf, list, app, th);
-    text(buf, inner.x + 1, inner.bottom().saturating_sub(1), inner.width.saturating_sub(2), "drag to reorder · Delete remove · Enter menu · Esc close", th.s(th.dim));
+    text(buf, inner.x + 1, inner.bottom().saturating_sub(1), inner.width.saturating_sub(2), if crate::departures::on(app) { "Enter plays from here · Delete remove · Esc close" } else { "drag to reorder · Delete remove · Enter menu · Esc close" }, th.s(th.dim));
 }
 
 #[cfg(test)]

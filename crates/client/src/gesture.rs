@@ -141,6 +141,7 @@ pub enum Clicked {
     TopWeek(usize),
     SearchTrack(usize),
     TopTrack(usize),
+    QueueRow(usize),
 }
 
 impl App {
