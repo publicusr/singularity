@@ -180,6 +180,22 @@ pub(crate) fn glyph(c: char) -> [&'static str; 5] {
     }
 }
 
+/// A letter of the marquee's: the pixel font's, but M and W five pixels wide, so they can't be taken for an N or a
+/// block, and a square O that isn't an 0 (D102).
+fn letter(c: char) -> [&'static str; 5] {
+    match plain(c).unwrap_or(c).to_ascii_uppercase() {
+        'M' => ["#...#", "##.##", "#.#.#", "#...#", "#...#"],
+        'O' => ["###", "#.#", "#.#", "#.#", "###"],
+        'W' => ["#...#", "#...#", "#.#.#", "##.##", "#...#"],
+        c => glyph(c),
+    }
+}
+
+/// How many pixels `c` and the gap after it take in the marquee's letters.
+fn advance(c: char) -> usize {
+    letter(c)[0].len() + 1
+}
+
 /// A letter's plain form for the pixel font (Polish and other common accents).
 pub(crate) fn plain(c: char) -> Option<char> {
     Some(match c {
@@ -202,23 +218,22 @@ pub fn pixel_rows(s: u16) -> u16 {
     (5 * s).div_ceil(2)
 }
 
-/// Columns `chars` letters take in the pixel font at scale `s` (3 pixels and a gap each, no gap after the last).
-pub fn pixel_width(chars: usize, s: u16) -> u16 {
-    (chars as u16 * 4 * s).saturating_sub(s)
+/// Columns `line` takes in the marquee's letters at scale `s` (a gap after each, none after the last).
+pub fn pixel_width(line: &[char], s: u16) -> u16 {
+    (line.iter().map(|c| advance(*c)).sum::<usize>().min(4096) as u16 * s).saturating_sub(s)
 }
 
 /// `title`'s words on lines of the pixel font at scale `s` in a `w`×`h` area (a blank row between lines), at most
 /// `max_lines` (and 4) lines; None if a word is too wide or the lines too many or too tall for it.
 pub fn pixel_fit(title: &str, w: u16, h: u16, s: u16, max_lines: usize) -> Option<Vec<Vec<char>>> {
-    let max = ((w + s) / (4 * s)) as usize;
     let mut lines: Vec<Vec<char>> = vec![];
     for word in title.split_whitespace() {
         let word: Vec<char> = word.chars().collect();
-        if word.len() > max {
+        if pixel_width(&word, s) > w {
             return None;
         }
         match lines.last_mut() {
-            Some(l) if l.len() + 1 + word.len() <= max => {
+            Some(l) if pixel_width(l, s) + 5 * s + pixel_width(&word, s) <= w => {
                 l.push(' ');
                 l.extend(word);
             }
@@ -234,14 +249,15 @@ pub fn pixel_fit(title: &str, w: u16, h: u16, s: u16, max_lines: usize) -> Optio
 #[allow(clippy::too_many_arguments)]
 pub fn pixel_line(buf: &mut Buffer, x: u16, y: u16, w: u16, line: &[char], s: u16, off: usize, gap: Option<usize>, lift: f32, th: &Theme) {
     let s = s.max(1) as usize;
-    let cols = line.len() * 4 * s;
+    // the letter and its pixel column at each pixel across (None: the gap after it)
+    let across: Vec<Option<([&str; 5], usize)>> = line.iter().flat_map(|c| (0..advance(*c)).map(|i| (i + 1 < advance(*c)).then(|| (letter(*c), i)))).collect();
+    let cols = across.len() * s;
     let lit = |px: usize, py: usize| -> bool {
         let i = match gap {
             Some(g) => (px + off) % (cols + g),
             None => px,
         };
-        let (ch, c) = (i / (4 * s), i % (4 * s) / s);
-        c < 3 && ch < line.len() && py / s < 5 && glyph(line[ch])[py / s].as_bytes()[c] == b'#'
+        py / s < 5 && across.get(i / s).is_some_and(|a| a.is_some_and(|(l, c)| l[py / s].as_bytes()[c] == b'#'))
     };
     let rows = pixel_rows(s as u16) as usize;
     let span = if gap.is_some() { w as usize } else { cols.min(w as usize) };
@@ -288,10 +304,10 @@ pub fn marquee(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     // the artists' row and a blank one above it, when there's room for them under the title
     let under = if artists.is_empty() { 0 } else { 2 };
     let room = |h: u16| if h >= 3 + under { h - under } else { h };
-    // double size on one line when it fits with a margin and the Pane is tall enough for it to sit in space (the font
-    // is 3×5 pixels: scale 1 is 3 rows, scale 2 is 5)
-    let one = |sc: u16| pixel_fit(&item.name, w, room(r.height), sc, 1).filter(|l| pixel_width(l[0].len(), sc) + 4 * (sc - 1) <= w);
-    let fit = one(2).filter(|_| r.height >= 9 + under).map(|l| (2, l)).or_else(|| one(1).map(|l| (1, l)));
+    // double size on one line when it fits with a margin and there are 7 rows: its 5, a blank one and the artists' (the
+    // font is 5 pixels tall: scale 1 is 3 rows, scale 2 is 5)
+    let one = |sc: u16| pixel_fit(&item.name, w, room(r.height), sc, 1).filter(|l| pixel_width(&l[0], sc) + 4 * (sc - 1) <= w);
+    let fit = one(2).filter(|_| r.height >= 7).map(|l| (2, l)).or_else(|| one(1).map(|l| (1, l)));
     // the title (and the artists under it) as one block in the middle of the Pane's height, counted in half rows: the
     // small size's last row is only its upper half (#58)
     let place = |sc: u16| -> (u16, Option<u16>) {
@@ -315,14 +331,14 @@ pub fn marquee(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     };
     let artist_y = if let Some((sc, lines)) = fit {
         let (y, artist_y) = place(sc);
-        let lw = pixel_width(lines[0].len(), sc);
+        let lw = pixel_width(&lines[0], sc);
         pixel_line(buf, x + (w - lw) / 2, y, w, &lines[0], sc, 0, None, lift, th);
         artist_y
     } else if r.height >= 3 {
         // one line, scrolling: 8 columns a second, with a gap before it comes round again
         let title: Vec<char> = item.name.chars().collect();
         let gap = 8usize;
-        let off = (s.marquee_t * 8.0) as usize % (title.len() * 4 + gap);
+        let off = (s.marquee_t * 8.0) as usize % (title.iter().map(|c| advance(*c)).sum::<usize>() + gap);
         let (y, artist_y) = place(1);
         pixel_line(buf, x, y, w, &title, 1, off, Some(gap), lift, th);
         artist_y
@@ -530,9 +546,24 @@ mod tests {
             (0..h).filter(|&y| (0..w).any(|x| "█▀▄".contains(buf[(x, y)].symbol()))).count() as u16
         };
         assert_eq!(rows(&mut app, 200, 60), 5, "double size in a big Pane, not filling it");
-        assert_eq!(rows(&mut app, 60, 8), 3, "the small size in a short one");
+        assert_eq!(rows(&mut app, 60, 6), 3, "the small size in a short one");
+        assert_eq!(rows(&mut app, 70, 7), 5, "double size from 7 rows: the title, a blank row and the artist");
         app.playback.item.as_mut().unwrap().name = "A Title Far Too Long For This Pane".into();
         assert_eq!(rows(&mut app, 60, 20), 3, "a long title scrolls at the small size");
+    }
+
+    #[test]
+    fn the_marquees_m_and_w_are_wide_and_its_o_is_square() {
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        assert!("MWmw".chars().all(|c| letter(c).iter().all(|row| row.len() == 5)));
+        assert_ne!(letter('O'), letter('0'));
+        assert_eq!(letter('ó'), letter('O'));
+        assert_eq!((pixel_width(&chars("NO"), 1), pixel_width(&chars("MOW"), 1), pixel_width(&chars("MOW"), 2)), (7, 15, 30));
+        // what is drawn is as wide as what was measured
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 5));
+        pixel_line(&mut buf, 0, 0, 40, &chars("MOW"), 2, 0, None, 0.0, &Theme::singularity());
+        let last = (0..40).rev().find(|&x| (0..5).any(|y| buf[(x, y)].symbol() != " "));
+        assert_eq!(last, Some(29));
     }
 
     #[test]
@@ -591,7 +622,7 @@ mod tests {
                     for s in 1..=8 {
                         if let Some(lines) = pixel_fit(title, w, h, s, 4) {
                             let n = lines.len() as u16;
-                            assert!(lines.iter().all(|l| pixel_width(l.len(), s) <= w), "{title:?} {w}x{h} at {s}");
+                            assert!(lines.iter().all(|l| pixel_width(l, s) <= w), "{title:?} {w}x{h} at {s}");
                             assert!(n * pixel_rows(s) + n - 1 <= h && n <= 4, "{title:?} {w}x{h} at {s}");
                         }
                     }

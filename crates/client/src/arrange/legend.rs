@@ -39,6 +39,7 @@ fn down_to_tray(app: &mut App, w: u16) {
 /// The states the legend tells apart, each reached as the owner would, at `w` columns.
 fn state(name: &str, w: u16) -> App {
     let mut a = App::new(None);
+    a.set_layout(crate::layout::Node::eight_panes());
     legend(&mut a, w);
     match name {
         "nothing picked up" => key(&mut a, KeyCode::Char('m')),

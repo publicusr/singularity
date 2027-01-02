@@ -62,8 +62,8 @@ pub fn entries(app: &App) -> Vec<Entry> {
 fn choices(app: &App, e: &Entry) -> Vec<(String, String)> {
     let own = || (String::new(), "the design's own".to_string());
     match (e.kind, e.key) {
-        (Kind::Choice(list), _) => list.iter().map(|s| (s.to_string(), s.to_string())).collect(),
-        (Kind::Named, "ui.design") => crate::design::DESIGNS.iter().map(|d| (d.id.to_string(), d.id.to_string())).collect(),
+        (Kind::Choice(list), _) => list.iter().map(|s| if s.is_empty() { own() } else { (s.to_string(), s.to_string()) }).collect(),
+        (Kind::Named, "ui.design") => crate::design::offered().map(|d| (d.id.to_string(), d.id.to_string())).collect(),
         (Kind::Named, "ui.theme") => {
             let mut v = vec![own()];
             v.extend(crate::theme::builtin_ids().into_iter().map(|t| (t.to_string(), t.to_string())));
@@ -580,8 +580,8 @@ mod tests {
         // the design changes what's on screen
         select(&mut app, "ui.design");
         key(&mut app, KeyCode::Right);
-        assert_eq!(app.config.ui.design, "event-horizon");
-        assert_eq!(app.shown.built_in().id, "event-horizon");
+        assert_eq!(app.config.ui.design, "singularity", "after Golden Hour, the first");
+        assert_eq!(app.shown.built_in().id, "singularity");
         // numbers step, stay in range, and can be typed
         select(&mut app, "visuals.unfocused_fps");
         key(&mut app, KeyCode::Left);
@@ -673,6 +673,7 @@ mod tests {
     #[test]
     fn a_short_backup_adds_one_line_under_the_tabs_and_nothing_else_moves() {
         let (mut app, _dir) = app_with_files();
+        app.set_layout(crate::layout::Node::eight_panes());
         let draw = |app: &mut App| {
             let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
             t.draw(|f| crate::ui::frame(f, app)).unwrap();

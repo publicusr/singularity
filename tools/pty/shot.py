@@ -2050,7 +2050,7 @@ def patchbay(env, out):
         os.close(t.fd)
 
 
-DESIGNS = ["singularity", "event-horizon", "classic", "cockpit", "terminal", "karaoke"]
+DESIGNS = ["golden-hour", "singularity", "cockpit", "atlas", "karaoke", "terminal", "classic"]
 TERMS = ["80x24", "120x36", "160x48", "220x60", "264x68"]
 
 
@@ -2396,7 +2396,7 @@ def widgets_large(t, out):
     t.send(b" ", 0.5)  # play: the stream and the processes have something to show
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
     for _ in range(6):
-        t.send(b"\x1b[B", 0.3)  # past the six built-in designs to the saved layout
+        t.send(b"\x1b[B", 0.3)  # from Singularity, the second of the seven built-in designs, to the saved layout
     t.send(b"\r", 1.0)
     t.pump(20.0)  # a graph's worth of seconds
     t.shot(f"{out}/0-widgets.png")
@@ -2442,19 +2442,19 @@ def designs(t, out):
     """#18: each design through the picker (live preview), a track playing; Cockpit's palettes with t."""
     t.pump(1.0)
     t.send(b" ", 1.5)  # play: the meters and the Now playing panel have something to show
-    names = ["singularity", "event-horizon", "classic", "cockpit", "terminal", "karaoke"]
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for i, name in enumerate(names):
+    t.send(b"\x1b[A" * 2, 1.2)  # the picker opens on the current design: to the top (↑ stops there)
+    for i, name in enumerate(DESIGNS):
         if i:
             t.send(b"\x1b[B", 1.2)  # ↓ previews the next design
         t.shot(f"{out}/{i}-{name}.png")
-    t.send(b"\r", 0.5)  # keep Karaoke
+    t.send(b"\r", 0.5)  # keep the last
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.5)
-    t.send(b"\x1b[A", 0.4); t.send(b"\x1b[A", 0.8)  # back up to Cockpit
+    t.send(b"\x1b[A" * (len(DESIGNS) - 1 - DESIGNS.index("cockpit")), 1.2)  # back up to Cockpit
     t.send(b"\r", 0.6)
     for k in range(2):
         t.send(b"t", 0.8)
-        t.shot(f"{out}/6-cockpit-t{k + 1}.png")
+        t.shot(f"{out}/7-cockpit-t{k + 1}.png")
     t.send(b" ", 0.4)
     t.send(b"q", 0.5)
 
@@ -2576,20 +2576,20 @@ def readme(t, out):
     """The README's pictures (docs/media/): each design with a track playing and no popup, then the Jam picker."""
     t.pump(1.0)
     t.send(b" ", 2.5)
-    for i, name in enumerate(["singularity", "event-horizon", "classic", "cockpit", "terminal"]):
+    for i, name in enumerate(DESIGNS):
         t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-        for _ in range(4):
+        for _ in DESIGNS:
             t.send(b"\x1b[A", 0.2)  # the picker opens on the current design: back to the top first (↑ stops there)
         for _ in range(i):
             t.send(b"\x1b[B", 0.2)
         t.send(b"\r", 2.5)  # keep it; the visuals settle
         t.shot(f"{out}/{i}-{name}.png")
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for _ in range(4):
+    for _ in DESIGNS:
         t.send(b"\x1b[A", 0.2)
-    t.send(b"\r", 1.5)  # back to Singularity
+    t.send(b"\r", 1.5)  # back to the first
     t.send(b"d", 0.6); t.send(b"j", 1.5)
-    t.shot(f"{out}/5-jam.png")
+    t.shot(f"{out}/7-jam.png")
     print("jam:", t.find("Guest Friend") is not None)
     t.send(b"\x1b", 0.4); t.send(b"d", 0.6); t.send(b"j", 0.4); t.send(b"j", 0.8); t.send(b"\x1b", 0.4)
     t.send(b" ", 0.4)
@@ -3633,6 +3633,11 @@ def main():
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write("schema = 6\n[visuals]\nmotion_fps = 240\n")
         env["SINGULARITY_FRAME_LOG"] = f"{os.path.abspath(out)}/frames.log"
+    # the scenarios drive Singularity's Panes; a config.toml written anew would name Golden Hour (D102)
+    conf = f"{env['XDG_CONFIG_HOME']}/singularity/config.toml"
+    if scenario != "config" and not os.path.exists(conf):
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        open(conf, "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
     # demo mode (D90): `demo` walks every page with the switch on (PTY_DEMO=0: off); PTY_DEMO=1 turns it on for any
     # other scenario (`wheel-all`), both on the fake account with made-up personal values
     if scenario == "demo" or os.environ.get("PTY_DEMO") == "1":

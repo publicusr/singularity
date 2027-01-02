@@ -97,7 +97,7 @@ impl App {
         self.gesture_interrupted();
         self.shown.show_built_in(d);
         let d = self.shown.built_in();
-        self.set_layout((d.layout)());
+        self.set_layout(d.layout_in(self.window));
         self.hole.look = d.look;
         self.focus_on(Widget::Home);
         self.theme = theme::builtin(d.themes[0]).expect("built in").into();
@@ -113,6 +113,20 @@ impl App {
                 true
             }
             None => false,
+        }
+    }
+
+    /// A built-in Design's own Panes follow the window: the compact ones in a small one (D102). Only while they are
+    /// exactly as it made them: a Design of the user's, a swap by ◂ ▸ and a layout being arranged keep their Panes.
+    pub(crate) fn fit_design(&mut self) {
+        if self.shown.file().is_some() || self.arrange.is_on() {
+            return;
+        }
+        let d = self.shown.built_in();
+        let (fits, other) = if crate::design::small(self.window) { ((d.compact)(), (d.layout)()) } else { ((d.layout)(), (d.compact)()) };
+        if self.layout == other {
+            self.set_layout(fits);
+            self.want_widget_data();
         }
     }
 
@@ -133,7 +147,8 @@ impl App {
                 None => self.set_design(self.shown.design()),
             }
         }
-        let want = if ui.theme.is_empty() { self.shown.built_in().themes[0] } else { ui.theme.as_str() };
+        let theme = crate::design::theme_meant(&ui.design, &ui.theme);
+        let want = if theme.is_empty() { self.shown.built_in().themes[0] } else { theme };
         if want != self.theme.id && !self.set_theme(want) {
             self.say(format!("config.toml: no theme called {want:?} (built-in, or a file in themes/)"));
         }
@@ -152,7 +167,11 @@ impl App {
         if let Some(s) = self.shown.find(&r.layout).cloned() {
             self.use_layout(&s);
         }
-        let theme = if r.theme.is_empty() { self.shown.built_in().themes[0].to_string() } else { r.theme.clone() };
+        let theme = match crate::design::theme_meant(&r.design, &r.theme) {
+            "" => self.shown.built_in().themes[0],
+            t => t,
+        }
+        .to_string();
         self.set_theme(&theme);
     }
 
@@ -255,8 +274,9 @@ impl App {
             self.set_design(d);
         }
         // the colours it was saved with (a theme that has since gone keeps the design's own)
-        if let Some(t) = s.theme.as_deref() {
-            self.set_theme(t);
+        let theme = crate::design::theme_meant(&s.design, s.theme.as_deref().unwrap_or(""));
+        if !theme.is_empty() {
+            self.set_theme(theme);
         }
         self.set_layout(s.arrangement());
         self.shown.open(s);
@@ -699,6 +719,7 @@ mod tests {
 
     fn with_dirs() -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), crate::design::config_of_singularity()).unwrap();
         let mut app = App::new(None);
         app.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
         (app, dir)
@@ -713,21 +734,12 @@ mod tests {
             let s = screen(&render(&mut app));
             for (p, _) in app.layout.compute(Rect::new(0, 1, 160, 43)).panes {
                 let w = p.widget.unwrap();
-                let usual = match w {
-                    Widget::Well => "gravity well",
-                    Widget::Hole => "black hole",
-                    Widget::NowPlaying => "Now playing",
-                    Widget::Scope => "osc",
-                    Widget::Fft => "fft",
-                    _ => "",
-                };
                 // most Panes are titled after their Widget
-                let title = match crate::design::title(d, w, usual) {
-                    "" => w.name(),
-                    t => t,
-                };
+                let title = crate::design::title(d, w, crate::widget_catalogue::facts(w).title);
                 // (the main Pane is titled after what it shows: "home" here)
-                assert!(s.contains(title), "{}: no {title:?} Pane\n{s}", DESIGNS[d].id);
+                // (cut in a narrow Pane)
+                let title: String = title.chars().take(8).collect();
+                assert!(s.contains(&title), "{}: no {title:?} Pane\n{s}", DESIGNS[d].id);
             }
         }
     }
@@ -741,6 +753,7 @@ mod tests {
     fn a_palette_switch_recolours_everything() {
         let mut app = App::new(None);
         app.set_design(crate::design::by_id("cockpit").unwrap());
+        app.set_theme("cockpit-btop");
         app.meters.push(singularity_proto::SpectrumFrame { bands: vec![200; 64], level: 200, vu: [200, 200], beat: false, out_level: 200, out_vu: [200, 200], out_bands: [200; 3] });
         let btop = tokens(&app.theme);
         let before = render(&mut app);
@@ -762,13 +775,14 @@ mod tests {
         let (mut app, dir) = with_dirs();
         app.run(crate::app::Action::PickDesign);
         key(&mut app, KeyCode::Down);
-        assert_eq!(DESIGNS[app.shown.design()].id, "event-horizon", "previewed at once");
-        assert!(app.layout.has(Widget::Hole));
+        assert_eq!(DESIGNS[app.shown.design()].id, "cockpit", "previewed at once");
+        assert!(app.layout.has(Widget::PatchBay));
         key(&mut app, KeyCode::Esc);
         assert_eq!((DESIGNS[app.shown.design()].id, app.theme.id.as_str()), ("singularity", "singularity"), "Esc puts it back");
         app.run(crate::app::Action::PickDesign);
-        key(&mut app, KeyCode::Down);
-        key(&mut app, KeyCode::Down);
+        for _ in 2..DESIGNS.len() {
+            key(&mut app, KeyCode::Down);
+        }
         key(&mut app, KeyCode::Enter);
         assert_eq!(DESIGNS[app.shown.design()].id, "classic");
         let cfg = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
@@ -777,6 +791,131 @@ mod tests {
         let mut again = App::new(None);
         again.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
         assert_eq!((DESIGNS[again.shown.design()].id, again.theme.id.as_str()), ("classic", "classic"));
+    }
+
+    fn at(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::ui::frame(f, app)).unwrap();
+        screen(t.backend().buffer())
+    }
+
+    /// D102: Event Horizon was a Design; a config.toml that names it opens Singularity in its colours.
+    #[test]
+    fn a_config_that_names_event_horizon_opens_singularity_in_its_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("config.toml");
+        let open = |text: &str| {
+            std::fs::write(&conf, text).unwrap();
+            let mut app = App::new(None);
+            app.load_config_from(conf.clone(), dir.path().join("keys.toml"));
+            app
+        };
+        let mut app = open("schema = 8\n[ui]\ndesign = \"event-horizon\" # mine\n");
+        assert_eq!((app.shown.built_in().id, app.theme.id.as_str()), ("singularity", "event-horizon"));
+        assert!(app.toast.is_none(), "{:?}", app.toast);
+        // what is written from now on says it the new way, and opens the same
+        app.save_ui();
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert!(text.contains("design = \"singularity\" # mine") && text.contains("theme = \"event-horizon\""), "{text}");
+        let app = open(&text);
+        assert_eq!((app.shown.built_in().id, app.theme.id.as_str()), ("singularity", "event-horizon"));
+        // a Theme picked on top of it stays the one shown
+        let app = open("schema = 8\n[ui]\ndesign = \"event-horizon\"\ntheme = \"ember\"\n");
+        assert_eq!((app.shown.built_in().id, app.theme.id.as_str()), ("singularity", "ember"));
+        // the other names from before, and a file that names none
+        for (name, theme) in [("singularity", "singularity"), ("classic", "classic"), ("cockpit", "cockpit"), ("terminal", "terminal-green"), ("karaoke", "neon")] {
+            let app = open(&format!("schema = 6\n[ui]\ndesign = \"{name}\"\n"));
+            assert_eq!((app.shown.built_in().id, app.theme.id.as_str()), (name, theme));
+        }
+        assert_eq!(open("schema = 8\n").shown.built_in().id, "singularity");
+        let app = open("schema = 6\n[ui]\ndesign = \"cockpit\"\ntheme = \"cockpit-btop\"\n");
+        assert_eq!(app.theme.id, "cockpit-btop");
+    }
+
+    /// Designs saved before D102 (Event Horizon's own among them) open with their Panes and colours, at every size.
+    #[test]
+    fn designs_saved_before_open_with_their_panes_and_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let layouts = dir.path().join("layouts");
+        let (horizon, eight) = (crate::layout::Node::event_horizon(), crate::layout::Node::eight_panes());
+        crate::layouts::write(&layouts, "mine", "Mine", "event-horizon", "", &horizon.clone().into(), false).unwrap();
+        crate::layouts::write(&layouts, "event-horizon-edited", "Event Horizon (edited)", "event-horizon", "event-horizon", &horizon.clone().into(), true).unwrap();
+        crate::layouts::write(&layouts, "work", "Work", "cockpit", "cockpit-btop", &eight.clone().into(), false).unwrap();
+        for (id, design, theme, tree) in [("mine", "singularity", "event-horizon", &horizon), ("event-horizon-edited", "singularity", "event-horizon", &horizon), ("work", "cockpit", "cockpit-btop", &eight)] {
+            // from config.toml, as it was written then
+            let was = if design == "cockpit" { "cockpit" } else { "event-horizon" };
+            let t = if id == "work" { theme } else { "" };
+            std::fs::write(dir.path().join("config.toml"), format!("schema = 8\n[ui]\ndesign = \"{was}\"\ntheme = \"{t}\"\nlayout = \"{id}\"\n")).unwrap();
+            let mut app = App::new(None);
+            app.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
+            let shown = |app: &App| (app.shown.file().map(String::from), app.shown.built_in().id, app.theme.id.clone());
+            assert_eq!(shown(&app), (Some(id.to_string()), design, theme.to_string()));
+            for (w, h) in [(160, 48), (80, 24)] {
+                at(&mut app, w, h);
+                assert_eq!(app.layout, *tree, "{id} keeps its Panes at {w}x{h}");
+            }
+            // and from the picker
+            let mut app = App::new(None);
+            app.set_design(crate::design::by_id("classic").unwrap());
+            let s = crate::layouts::load_dir(&layouts).0.into_iter().find(|s| s.id == id).unwrap();
+            app.use_layout(&s);
+            assert_eq!(shown(&app), (Some(id.to_string()), design, theme.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_small_window_gets_a_designs_compact_layout_and_a_bigger_one_its_full_one() {
+        for (d, design) in DESIGNS.iter().enumerate() {
+            let mut app = App::new(None);
+            app.set_design(d);
+            for (w, h, small) in [(160, 48, false), (95, 48, true), (96, 28, false), (160, 27, true), (80, 24, true), (200, 50, false)] {
+                at(&mut app, w, h);
+                let want = if small { (design.compact)() } else { (design.layout)() };
+                assert_eq!(app.layout, want, "{} at {w}x{h}", design.id);
+                assert_eq!(app.shown.file(), None, "following the window is no edit");
+            }
+            // picked in a small window: compact at once
+            at(&mut app, 80, 24);
+            app.set_design(d);
+            assert_eq!(app.layout, (design.compact)());
+        }
+        // Panes of the user's own stay, whatever the size
+        let (mut app, _dir) = with_dirs();
+        at(&mut app, 160, 48);
+        app.focus_on(Widget::Fft);
+        key(&mut app, KeyCode::Char('v'));
+        let mine = app.layout.clone();
+        at(&mut app, 80, 24);
+        assert_eq!(app.layout, mine);
+    }
+
+    #[test]
+    fn a_compact_pane_keeps_the_border_colour_it_has_in_the_full_layout() {
+        let mut app = App::new(None);
+        app.set_design(crate::design::by_id("golden-hour").unwrap());
+        let hues = |app: &App| app.plan().panes.iter().map(|p| (p.pane.widget.unwrap(), app.theme.pane_border(p.hue))).collect::<Vec<_>>();
+        at(&mut app, 160, 48);
+        let full = hues(&app);
+        at(&mut app, 80, 24);
+        let small = hues(&app);
+        assert!(small.len() < full.len() && small.iter().all(|p| full.contains(p)), "{small:?} of {full:?}");
+    }
+
+    #[test]
+    fn each_design_has_its_osc_look_until_one_is_picked() {
+        let (mut app, _dir) = with_dirs();
+        for (d, design) in DESIGNS.iter().enumerate() {
+            app.set_design(d);
+            assert_eq!(app.osc_look_now(), design.osc);
+        }
+        app.set_design(crate::design::by_id("cockpit").unwrap());
+        app.osc_next_look();
+        let picked = app.osc_look_now();
+        assert_eq!(picked, DESIGNS[app.shown.design()].osc.next());
+        for d in 0..DESIGNS.len() {
+            app.set_design(d);
+            assert_eq!(app.osc_look_now(), picked, "one picked holds in every Design");
+        }
     }
 
     #[test]
@@ -802,6 +941,7 @@ mod tests {
     #[test]
     fn slots_swap_with_v_or_a_click_and_never_show_a_widget_twice() {
         let mut app = App::new(None);
+        app.set_layout(crate::layout::Node::eight_panes());
         app.focus_on(Widget::Fft);
         key(&mut app, KeyCode::Char('v'));
         let slots = app.layout.widgets();
@@ -906,7 +1046,7 @@ mod tests {
         assert_eq!(items.last().unwrap().1, "Wide library");
         assert_eq!(again.picker().unwrap().sel, items.len() - 1, "the one in use is selected");
         key(&mut again, KeyCode::Home);
-        assert_eq!(again.layout, crate::layout::Node::singularity());
+        assert_eq!(again.layout, crate::layout::Node::golden_hour());
         key(&mut again, KeyCode::Esc);
         assert_eq!(again.layout, mine, "Esc puts the saved layout back");
     }
@@ -925,7 +1065,7 @@ mod tests {
         // somewhere else, then pick it: the preview already has its colours
         let mut again = App::new(None);
         again.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
-        again.set_design(2);
+        again.set_design(crate::design::by_id("classic").unwrap());
         assert_eq!(again.theme.id, "classic");
         again.run(crate::app::Action::PickDesign);
         key(&mut again, KeyCode::End);
@@ -943,7 +1083,7 @@ mod tests {
         // an old file (no theme) keeps today's behaviour: the design's own colours
         let old: String = std::fs::read_to_string(dir.path().join("layouts/warm.toml")).unwrap().lines().filter(|l| !l.starts_with("theme")).collect::<Vec<_>>().join("\n");
         std::fs::write(dir.path().join("layouts/warm.toml"), old).unwrap();
-        again.set_design(2);
+        again.set_design(crate::design::by_id("classic").unwrap());
         again.run(crate::app::Action::PickDesign);
         key(&mut again, KeyCode::End);
         assert_eq!(again.theme.id, DESIGNS[again.shown.design()].themes[0]);

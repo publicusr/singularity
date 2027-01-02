@@ -392,10 +392,16 @@ A named arrangement of Panes and the Widgets in them; each Design has one.
 _Avoid_: profile, workspace, scene
 
 **Design**:
-A Layout preset shipped together with the Themes made for it: Singularity (default), Event Horizon, Classic+, Cockpit,
-Terminal, Karaoke. Picking a Design sets the layout, its own Theme and its Disk look; its Palette variants are a `t` away.
+A Layout preset shipped together with the Themes made for it: Golden Hour (what a new user starts with), Singularity
+(what a config.toml that names none gets), Cockpit, Atlas, Karaoke, Terminal, Classic+. Event Horizon is Singularity's second
+Theme now; files that name it as a Design still open, in its colours (D102). Picking a Design sets the layout, its own Theme and its Disk look; its Palette variants are a `t` away.
 A layout you saved ("Save design as…") is a Design of your own: it remembers the Theme it was saved with.
 _Avoid_: skin, mode, look (that's the Disk look)
+
+**Compact layout**:
+A built-in Design's simpler layout for a small window (narrower than 96 columns or under 28 rows): fewer Panes, so each has
+room. It follows the window by itself; a Design you changed or saved keeps its own Panes at every size (D102).
+_Avoid_: mobile layout, small mode
 
 **Delete design**:
 Deleting the Design on screen (Ctrl+K, or Delete in the Design picker): a Design of your own goes at once, to the

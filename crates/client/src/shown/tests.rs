@@ -112,13 +112,13 @@ fn each_built_in_design_has_one_edited_copy() {
     let _ = s.edited(&edit(Node::singularity(), Widget::Stream, Widget::Queue), THEME, false);
     s.show_built_in(crate::design::by_id("cockpit").unwrap());
     assert_eq!(s.file(), None);
-    let o = s.edited(&edit(Node::cockpit(), Widget::Fft, Widget::Loudness), "cockpit-btop", false);
+    let o = s.edited(&edit(Node::cockpit(), Widget::Scope, Widget::Marquee), "cockpit-btop", false);
     assert_eq!(said(&o), Some("Kept as Cockpit (edited)"));
     let ids: Vec<String> = files(&mem).into_iter().map(|f| f.0).collect();
     assert_eq!(ids, ["cockpit-edited", "singularity-edited"]);
     // from the built-in Singularity again, an edit replaces its copy
     s.show_built_in(0);
-    let c = edit(Node::singularity(), Widget::Fft, Widget::Loudness);
+    let c = edit(Node::singularity(), Widget::Fft, Widget::Lyrics);
     let _ = s.edited(&c, THEME, false);
     assert_eq!(files(&mem).len(), 2);
     assert_eq!(s.find("singularity-edited").unwrap().arrangement(), c);
@@ -165,7 +165,7 @@ fn delete_removes_the_design_on_screen_and_leaves_a_built_in_one() {
     // its edited copy: the copy goes, its built-in Design stays on screen
     let cockpit = crate::design::by_id("cockpit").unwrap();
     s.show_built_in(cockpit);
-    let a = edit(Node::cockpit(), Widget::Fft, Widget::Loudness);
+    let a = edit(Node::cockpit(), Widget::Scope, Widget::Marquee);
     let _ = s.edited(&a, THEME, false);
     let (o, kept) = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect("deleted");
     assert_eq!((said(&o), o.saves_ui()), (Some("Deleted \"Cockpit (edited)\" · back to Cockpit"), true));
@@ -188,7 +188,7 @@ fn a_delete_that_cant_remove_the_file_says_so_and_changes_nothing() {
     let (mut s, mem) = shown();
     let cockpit = crate::design::by_id("cockpit").unwrap();
     s.show_built_in(cockpit);
-    let a = edit(Node::cockpit(), Widget::Fft, Widget::Loudness);
+    let a = edit(Node::cockpit(), Widget::Scope, Widget::Marquee);
     let _ = s.save_as("Mine", &a, THEME);
     mem.fail_next.set(true);
     let o = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect_err("not deleted");
@@ -205,11 +205,11 @@ fn an_undone_delete_puts_the_same_design_back_in_its_place() {
     let (mut s, mem) = shown();
     let cockpit = crate::design::by_id("cockpit").unwrap();
     s.show_built_in(cockpit);
-    let a = edit(Node::cockpit(), Widget::Fft, Widget::Loudness);
+    let a = edit(Node::cockpit(), Widget::Scope, Widget::Marquee);
     for n in ["Alpha", "Mine", "Zed"] {
         let _ = s.save_as(n, &a, THEME);
     }
-    let _ = s.save_as("Mine", &edit(Node::cockpit(), Widget::Home, Widget::Fft), "ember");
+    let _ = s.save_as("Mine", &edit(Node::cockpit(), Widget::Home, Widget::Scope), "ember");
     let (was, items) = (mem.files.borrow().get("mine").cloned().unwrap(), s.picker_items());
     let (o, kept) = s.delete(Some("Ctrl+Z"), nothing_before()).unwrap().expect("deleted");
     assert_eq!(said(&o), Some("Deleted \"Mine\" · Ctrl+Z to undo"));
@@ -364,7 +364,8 @@ fn the_picker_lists_the_built_in_designs_then_yours() {
     assert_eq!(items.last().unwrap(), &("layout:singularity-edited".to_string(), "Singularity (edited)".to_string(), "your changes, unnamed · layouts/singularity-edited.toml".to_string()));
     assert_eq!(s.picker_current(), "layout:singularity-edited");
     s.show_built_in(1);
-    assert_eq!(s.picker_current(), "event-horizon");
+    assert_eq!(s.picker_current(), DESIGNS[1].id);
+    assert_eq!(items[0].0, "golden-hour", "what a new user starts with is offered first");
 }
 
 /// A name whose file a built-in Design's "(edited)" copy would take is refused; a Design that has it all the same (saved
@@ -372,7 +373,7 @@ fn the_picker_lists_the_built_in_designs_then_yours() {
 #[test]
 fn an_edited_copy_and_a_design_of_yours_never_share_a_file() {
     let (mut s, mem) = shown();
-    let a = edit(Node::cockpit(), Widget::Home, Widget::Fft);
+    let a = edit(Node::cockpit(), Widget::Home, Widget::Scope);
     s.show_built_in(2);
     let o = s.save_named("Singularity edited", &a, THEME).unwrap_err();
     assert!(said(&o).is_some_and(|t| t.starts_with("There is already a design called")), "{o:?}");

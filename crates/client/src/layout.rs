@@ -202,64 +202,132 @@ impl Node {
         PaneId(self.panes().iter().map(|p| p.id.0).max().unwrap_or(0).saturating_add(1))
     }
 
-    /// The Singularity design (default): library | home+queue | gravity well + lyrics + instruments.
+    // ── the built-in Designs' trees (D102), each with a simpler one for a small window ──
+
+    fn beside(ratio: f32, a: Node, b: Node) -> Node {
+        Node::split(Axis::Horizontal, Size::Ratio(ratio), a, b)
+    }
+    fn over(ratio: f32, a: Node, b: Node) -> Node {
+        Node::split(Axis::Vertical, Size::Ratio(ratio), a, b)
+    }
+
+    /// Singularity: the library over the stream | the gravity well over Home | lyrics, queue, spectrum.
     pub fn singularity() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        let right = Node::over(0.4, p(Lyrics), Node::over(0.6, p(Queue), p(Fft)));
+        Node::beside(0.18, Node::over(0.7, p(Library), p(Stream)), Node::beside(0.66, Node::over(0.55, p(Well), p(Home)), right))
+    }
+    pub fn singularity_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.28, p(Library), Node::beside(0.55, Node::over(0.5, p(Well), p(Home)), Node::over(0.5, p(Lyrics), p(Queue))))
+    }
+
+    /// Golden Hour: three bands on the same two columns. The title and the lyrics; now playing, the oscilloscope and
+    /// the listening calendar; the library, Home and the queue.
+    pub fn golden_hour() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        let middle = Node::beside(0.66, Node::beside(0.3, p(NowPlaying), p(Scope)), p(Listening));
+        let bottom = Node::beside(0.66, Node::beside(0.3, p(Library), p(Home)), p(Queue));
+        Node::over(0.26, Node::beside(0.66, p(Marquee), p(Lyrics)), Node::over(0.45, middle, bottom))
+    }
+    pub fn golden_hour_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::over(0.37, Node::beside(0.6, p(Marquee), p(Lyrics)), Node::beside(0.27, p(Library), Node::beside(0.5, p(Home), p(Queue))))
+    }
+
+    /// Cockpit: three gauges above (the title, the oscilloscope, the terrain), the controls below (library, Home, the
+    /// queue over lyrics, the patch bay).
+    pub fn cockpit() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        let top = Node::beside(0.745, Node::beside(0.456, p(Marquee), p(Scope)), p(Contour));
+        let controls = Node::beside(0.268, p(Library), Node::beside(0.62, p(Home), Node::over(0.5, p(Queue), p(Lyrics))));
+        Node::over(0.38, top, Node::beside(0.745, controls, p(PatchBay)))
+    }
+    pub fn cockpit_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.6, Node::over(0.3, p(Marquee), Node::beside(0.48, p(Library), p(Home))), Node::over(0.34, p(Scope), Node::over(0.5, p(Queue), p(Lyrics))))
+    }
+
+    /// Atlas: now playing over the library | the contour map over Home and the queue over lyrics.
+    pub fn atlas() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        let below = Node::beside(0.52, p(Home), Node::over(0.5, p(Queue), p(Lyrics)));
+        Node::beside(0.24, Node::over(0.5, p(NowPlaying), p(Library)), Node::over(0.52, p(Contour), below))
+    }
+    pub fn atlas_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.28, p(Library), Node::over(0.45, p(Contour), Node::beside(0.34, p(Home), Node::beside(0.5, p(Queue), p(Lyrics)))))
+    }
+
+    /// Karaoke: a stage across the whole width, and the rest in the pit.
+    pub fn karaoke() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::over(0.62, p(Karaoke), Node::beside(0.2, p(Library), Node::beside(0.5, p(Home), Node::beside(0.5, p(Queue), p(Lyrics)))))
+    }
+    pub fn karaoke_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::over(0.5, p(Karaoke), Node::beside(0.25, p(Library), Node::beside(0.34, p(Home), Node::beside(0.5, p(Queue), p(Lyrics)))))
+    }
+
+    /// Terminal: the library over `top` | Home over the lyrics log and the queue | rain at full height | the
+    /// oscilloscope over the spectrum.
+    pub fn terminal() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        let middle = Node::over(0.56, p(Home), Node::beside(0.5, p(Lyrics), p(Queue)));
+        // (at 120 columns the oscilloscope just has its smallest size)
+        let right = Node::beside(0.53, p(Rain), Node::over(0.5, p(Scope), p(Fft)));
+        Node::beside(0.2, Node::over(0.66, p(Library), p(Top)), Node::beside(0.5, middle, right))
+    }
+    pub fn terminal_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.28, p(Library), Node::beside(0.7, Node::over(0.5, p(Home), Node::beside(0.5, p(Queue), p(Lyrics))), p(Rain)))
+    }
+
+    /// Classic+: the desktop app's shape. Library | Home over lyrics | now playing over the queue.
+    pub fn classic() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.2, p(Library), Node::beside(0.7, Node::over(0.7, p(Home), p(Lyrics)), Node::over(0.62, p(NowPlaying), p(Queue))))
+    }
+    pub fn classic_compact() -> Node {
+        use Widget::*;
+        let p = Node::pane;
+        Node::beside(0.28, p(Library), Node::beside(0.55, p(Home), Node::over(0.37, p(NowPlaying), Node::over(0.5, p(Queue), p(Lyrics)))))
+    }
+
+    /// Eight Panes of all kinds, for tests of moving and sizing them: library over stream | Home over the queue | the
+    /// well, lyrics, loudness beside the spectrum (the Singularity design before D102).
+    #[cfg(test)]
+    pub fn eight_panes() -> Node {
         use Axis::*;
         use Size::*;
         let left = Node::split(Vertical, Ratio(0.68), Node::pane(Widget::Library), Node::pane(Widget::Stream));
         let mid = Node::split(Vertical, Ratio(0.52), Node::pane(Widget::Home), Node::pane(Widget::Queue));
         let instruments = Node::split(Horizontal, Ratio(0.5), Node::pane(Widget::Loudness), Node::pane(Widget::Fft));
         let right = Node::split(Vertical, Ratio(0.44), Node::pane(Widget::Well), Node::split(Vertical, Ratio(0.57), Node::pane(Widget::Lyrics), instruments));
-        // the middle's 0.65: between the widths the well's old 4:3 nudge left it at the usual sizes (#48)
         Node::split(Horizontal, Cells(30), left, Node::split(Horizontal, Ratio(0.65), mid, right))
     }
 
-    /// Event Horizon: library | home + up next | the black hole (no well: it owns its quadrant) + lyrics.
+    /// Event Horizon as it was before it became Singularity's second Theme (D102): saved Designs may still have it.
+    #[cfg(test)]
     pub fn event_horizon() -> Node {
         use Axis::*;
         use Size::*;
         let mid = Node::split(Vertical, Ratio(0.62), Node::pane(Widget::Home), Node::pane(Widget::Queue));
         let right = Node::split(Vertical, Ratio(0.64), Node::pane(Widget::Hole), Node::pane(Widget::Lyrics));
         Node::split(Horizontal, Cells(28), Node::pane(Widget::Library), Node::split(Horizontal, Ratio(0.54), mid, right))
-    }
-
-    /// Classic+: the desktop app's shape. Library | Home over the queue | Now playing over lyrics.
-    pub fn classic() -> Node {
-        use Axis::*;
-        use Size::*;
-        let mid = Node::split(Vertical, Ratio(0.66), Node::pane(Widget::Home), Node::pane(Widget::Queue));
-        let right = Node::split(Vertical, Ratio(0.55), Node::pane(Widget::NowPlaying), Node::pane(Widget::Lyrics));
-        Node::split(Horizontal, Cells(30), Node::pane(Widget::Library), Node::split(Horizontal, Last(40), mid, right))
-    }
-
-    /// Cockpit: instruments on top (spectrum, stream; loudness, levels, listening), browsing below (Home | queue over
-    /// lyrics | library).
-    pub fn cockpit() -> Node {
-        use Axis::*;
-        use Size::*;
-        let r1 = Node::split(Horizontal, Ratio(0.66), Node::pane(Widget::Fft), Node::pane(Widget::Stream));
-        let r2 = Node::split(Horizontal, Ratio(0.3), Node::pane(Widget::Loudness), Node::split(Horizontal, Ratio(0.36), Node::pane(Widget::Levels), Node::pane(Widget::Listening)));
-        let r3 = Node::split(Horizontal, Ratio(0.52), Node::pane(Widget::Home), Node::split(Horizontal, Ratio(0.55), Node::split(Vertical, Ratio(0.5), Node::pane(Widget::Queue), Node::pane(Widget::Lyrics)), Node::pane(Widget::Library)));
-        Node::split(Vertical, Ratio(0.36), r1, Node::split(Vertical, Ratio(0.3), r2, r3))
-    }
-
-    /// Terminal: tree | home over rain + lyrics log | scope, the queue, fft (`top` is a swap away).
-    pub fn terminal() -> Node {
-        use Axis::*;
-        use Size::*;
-        let mid = Node::split(Vertical, Ratio(0.58), Node::pane(Widget::Home), Node::split(Horizontal, Ratio(0.5), Node::pane(Widget::Rain), Node::pane(Widget::Lyrics)));
-        let right = Node::split(Vertical, Ratio(0.35), Node::pane(Widget::Scope), Node::split(Vertical, Ratio(0.45), Node::pane(Widget::Queue), Node::pane(Widget::Fft)));
-        Node::split(Horizontal, Cells(30), Node::pane(Widget::Library), Node::split(Horizontal, Last(36), mid, right))
-    }
-
-    /// Karaoke: the Karaoke Widget takes the stage; the library over the queue at the side, Home, the whole song's
-    /// lyrics and the cover in its glow along the bottom.
-    pub fn karaoke() -> Node {
-        use Axis::*;
-        use Size::*;
-        let left = Node::split(Vertical, Ratio(0.6), Node::pane(Widget::Library), Node::pane(Widget::Queue));
-        let bottom = Node::split(Horizontal, Ratio(0.42), Node::pane(Widget::Home), Node::split(Horizontal, Ratio(0.55), Node::pane(Widget::Lyrics), Node::pane(Widget::Glow)));
-        Node::split(Horizontal, Cells(30), left, Node::split(Vertical, Ratio(0.66), Node::pane(Widget::Karaoke), bottom))
     }
 
     /// The least room this subtree needs along `axis`: the Pane minimum, summed along a split's own axis. Whatever the
@@ -436,7 +504,7 @@ mod tests {
 
     #[test]
     fn slots_tile_the_area_exactly() {
-        let designs = [Node::singularity(), Node::event_horizon(), Node::classic(), Node::cockpit(), Node::terminal()];
+        let designs = [Node::eight_panes(), Node::event_horizon(), Node::singularity(), Node::golden_hour(), Node::cockpit(), Node::atlas(), Node::karaoke(), Node::terminal(), Node::classic()];
         for ((w, h), d) in [(80, 24), (120, 40), (300, 80), (40, 10)].into_iter().flat_map(|s| designs.iter().map(move |d| (s, d))) {
             let area = Rect::new(0, 0, w, h);
             let c = d.compute(area);
@@ -453,7 +521,7 @@ mod tests {
 
     #[test]
     fn dragging_any_divider_anywhere_never_overlaps_or_vanishes() {
-        for preset in [Node::singularity(), Node::event_horizon(), Node::classic(), Node::cockpit(), Node::terminal()] {
+        for preset in [Node::eight_panes(), Node::event_horizon(), Node::singularity(), Node::golden_hour(), Node::cockpit(), Node::atlas(), Node::karaoke(), Node::terminal(), Node::classic()] {
             for (w, h) in [(80, 24), (160, 48), (300, 90)] {
                 let area = Rect::new(0, 0, w, h);
                 for pos in [0u16, 1, 5, w / 3, w / 2, w - 3, w, u16::MAX] {
@@ -480,7 +548,7 @@ mod tests {
     #[test]
     fn every_design_has_home_the_library_the_queue_and_lyrics() {
         // owner rule (D43): the rest is each Design's own
-        for (name, d) in [("singularity", Node::singularity()), ("event-horizon", Node::event_horizon()), ("classic", Node::classic()), ("cockpit", Node::cockpit()), ("terminal", Node::terminal()), ("karaoke", Node::karaoke())] {
+        for (name, d) in crate::design::DESIGNS.iter().flat_map(|d| [(d.id, (d.layout)()), (d.id, (d.compact)())]) {
             let slots = d.widgets();
             for must in [Widget::Home, Widget::Library, Widget::Queue, Widget::Lyrics] {
                 assert!(slots.contains(&must), "{name} has no {must}: {slots:?}");
@@ -518,7 +586,7 @@ mod tests {
 
     #[test]
     fn dragging_respects_minimums_and_kind() {
-        let mut n = Node::singularity();
+        let mut n = Node::eight_panes();
         let area = Rect::new(0, 0, 160, 50);
         let c = n.compute(area);
         let root = c.dividers[0].clone();

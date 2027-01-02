@@ -158,11 +158,11 @@ mod tests {
             let d = tree.compute(area).dividers[i].clone();
             tree.drag(&d, pos);
         }
-        tree.put(tree.pane_of(Widget::Fft).unwrap(), Some(Widget::Scope));
+        tree.put(tree.pane_of(Widget::Contour).unwrap(), Some(Widget::Fft));
         let s = save(dir.path(), "Night Shift!", "cockpit", "cockpit-amber", &tree).unwrap();
         assert_eq!(s.id, "night-shift");
         let text = std::fs::read_to_string(dir.path().join("night-shift.toml")).unwrap();
-        assert!(text.lines().count() > 10 && text.contains("widget = \"scope\" }"), "readable, one split per line:\n{text}");
+        assert!(text.lines().count() > 10 && text.contains("widget = \"fft\" }"), "readable, one split per line:\n{text}");
         let (all, problems) = load_dir(dir.path());
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(all, vec![s.clone()]);

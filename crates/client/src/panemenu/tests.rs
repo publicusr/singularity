@@ -45,6 +45,7 @@ fn typed(app: &mut App, s: &str) {
 fn app() -> App {
     use singularity_proto::{Item, Library, LibraryItem, QueueEntry};
     let mut a = App::new(None);
+    a.set_layout(crate::layout::Node::eight_panes());
     a.hear(singularity_proto::Event::Library(Library { items: vec![LibraryItem { uri: "spotify:playlist:p".into(), name: "Night Drive".into(), subtitle: String::new(), kind: "playlist".into(), image_url: None, depth: 0, own: false, authors: vec![] }] }));
     a.playback.queue = (0..3).map(|i| QueueEntry { item: Item { uri: format!("spotify:track:q{i}"), name: format!("Song {i}"), duration_ms: 150_000, ..Default::default() }, source: "queue".into(), uid: format!("u{i}") }).collect();
     render(&mut a);
@@ -567,6 +568,7 @@ fn a_split_and_its_pick_are_one_undo_step() {
     // a built-in Design, kept as its "(edited)": undo goes back to the built-in one, not to the split left unsaved
     let dir = tempfile::tempdir().unwrap();
     let mut a = App::new(None);
+    std::fs::write(dir.path().join("config.toml"), crate::design::config_of_singularity()).unwrap();
     a.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
     render(&mut a);
     let built_in = a.layout.clone();
@@ -716,7 +718,8 @@ fn a_split_on_a_built_in_design_never_asks_for_a_name_and_says_where_it_went() {
     for pick in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut a = App::new(None);
-        a.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
+        std::fs::write(dir.path().join("config.toml"), crate::design::config_of_singularity()).unwrap();
+    a.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
         render(&mut a);
         a.focus_on(Widget::Lyrics);
         a.run(Action::SplitRight);

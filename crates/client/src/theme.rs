@@ -203,7 +203,7 @@ pub fn extra_ids() -> impl Iterator<Item = &'static str> {
 
 /// Every built-in theme's id, in picker order.
 pub fn builtin_ids() -> Vec<&'static str> {
-    let mut v = vec!["singularity", "event-horizon", "classic"];
+    let mut v = vec!["singularity", "event-horizon", "golden-hour", "atlas", "classic", "cockpit"];
     v.extend(COCKPIT.iter().map(|c| c.0));
     v.extend(TERMINAL.iter().map(|t| t.0));
     v.extend(extra_ids());
@@ -222,7 +222,7 @@ pub fn builtin(id: &str) -> Option<Theme> {
         accent2: h(0x8fb8ff),
         border: h(0x2a2a2a),
         border_focus: h(0x6b6250),
-        selection: h(0x161616),
+        selection: h(0x1a1a1a),
         error: h(0xdc4c4c),
         ramp: vec![h(0x26324d), h(0x5f86c9), h(0xb9c9e6), h(0xf2d3a0)],
         borders: border::PLAIN,
@@ -244,6 +244,50 @@ pub fn builtin(id: &str) -> Option<Theme> {
             ramp: vec![h(0x3a2c1c), h(0xa8783e), h(0xf2d3a0), h(0xf8ead0)],
             borders: border::ROUNDED,
             ..plain(id, "Event Horizon")
+        }),
+        // the last hour of sun: the frames go from gold at the top through coral to plum at the bottom
+        "golden-hour" => Some(Theme {
+            fg: h(0xf6dccf),
+            dim: h(0xa8837c),
+            accent: h(0xff8a63),
+            accent2: h(0xffc67a),
+            border: h(0x4a2430),
+            border_focus: h(0x99533b),
+            selection: h(0x24130e),
+            ramp: vec![h(0x3b1230), h(0xb03a5e), h(0xff7a4d), h(0xffd08a)],
+            borders: border::ROUNDED,
+            boxes: [0x8f6a33, 0x8f6a33, 0x8a3f38, 0x8a3f38, 0x8a3f38, 0x55285a, 0x55285a, 0x55285a].map(h).to_vec(),
+            tint: true,
+            ..plain(id, "Golden Hour")
+        }),
+        // a paper map: moss, straw and bone
+        "atlas" => Some(Theme {
+            fg: h(0xece6d2),
+            dim: h(0x8f9078),
+            accent: h(0xe8b45c),
+            accent2: h(0x9dc08b),
+            border: h(0x2e3a2a),
+            border_focus: h(0x7a6a3a),
+            selection: h(0x20190d),
+            ramp: vec![h(0x1f3a2c), h(0x5d7f4a), h(0xb9a45e), h(0xf0dda6)],
+            tint: true,
+            ..plain(id, "Atlas")
+        }),
+        // teal glass, and amber lamps on the first and the last instrument
+        "cockpit" => Some(Theme {
+            fg: h(0xe3ece6),
+            dim: h(0x7f9691),
+            accent: h(0xffb547),
+            accent2: h(0x7fd1b9),
+            border: h(0x1c3a39),
+            border_focus: h(0x8a6a34),
+            selection: h(0x24190a),
+            ramp: vec![h(0x123c3a), h(0x2f8f83), h(0x9fd6a8), h(0xffb547)],
+            borders: border::ROUNDED,
+            boxes: [0x6a5227, 0x23504e, 0x23504e, 0x23504e, 0x23504e, 0x23504e, 0x23504e, 0x6a5227].map(h).to_vec(),
+            numbered: true,
+            tint: true,
+            ..plain(id, "Cockpit")
         }),
         // the desktop app on OLED black
         "classic" => Some(Theme {
@@ -288,6 +332,8 @@ pub fn builtin(id: &str) -> Option<Theme> {
                     selection: a.scale(0.14),
                     ramp: ramp.iter().map(|c| h(*c)).collect(),
                     borders: border::ROUNDED,
+                    // the Karaoke design's own: cyan round the stage, purple below
+                    boxes: if *id == "neon" { [0x2a7d92, 0x5a2070, 0x5a2070, 0x5a2070, 0x5a2070].map(h).to_vec() } else { vec![] },
                     tint: true,
                     ..plain(id, name)
                 });
@@ -300,8 +346,8 @@ pub fn builtin(id: &str) -> Option<Theme> {
                 accent: a,
                 accent2: h(*fg).lerp(h(0xffffff), 0.4),
                 border: h(*bord),
-                border_focus: a.scale(0.7),
-                selection: h(*bord).scale(0.6),
+                border_focus: a.scale(0.6),
+                selection: a.scale(0.165),
                 ramp: vec![a.scale(0.3), a.scale(0.65), a, h(*fg).lerp(h(0xffffff), 0.3)],
                 scanlines: true,
                 tint: true,
@@ -413,7 +459,7 @@ pub fn load_dir(dir: &std::path::Path) -> (Vec<Theme>, Vec<String>) {
 pub const EXAMPLE_THEME: &str = r##"# A theme for Singularity. Copy this file to a name without the "_" (files starting with "_" are skipped), change
 # it, and pick it with Ctrl+K → "Pick a theme" or t. Saved changes show at once.
 # Anything you leave out comes from `base`, a built-in theme:
-# singularity, event-horizon, classic, cockpit-btop, cockpit-ice, cockpit-amber, cockpit-violet, cockpit-mono,
+# singularity, event-horizon, golden-hour, atlas, classic, cockpit, cockpit-btop, cockpit-ice, cockpit-amber, cockpit-violet, cockpit-mono,
 # terminal-green, terminal-amber, terminal-ice, ember, sunset, terracotta, honey, rose, peach, sandstone, paper,
 # lagoon, moss.
 name = "Example (rose)"
@@ -497,9 +543,9 @@ mod tests {
 
     #[test]
     fn tints_map_brightness_onto_the_ramp() {
-        // Cockpit, Terminal and the shared palettes tint; Singularity, Event Horizon and Classic+ keep real colours
+        // Golden Hour, Atlas, Cockpit, Terminal and the shared palettes tint; Singularity, Event Horizon and Classic+ keep real colours
         for id in builtin_ids() {
-            let tints = id.starts_with("cockpit") || id.starts_with("terminal") || extra_ids().any(|e| e == id);
+            let tints = ["golden-hour", "atlas"].contains(&id) || id.starts_with("cockpit") || id.starts_with("terminal") || extra_ids().any(|e| e == id);
             assert_eq!(builtin(id).unwrap().art_tint(true).is_some(), tints, "{id}");
         }
         let th = builtin("terminal-green").unwrap();

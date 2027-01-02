@@ -31,7 +31,7 @@ audio, and looks spectacular.
 - **Built-in, audio-reactive Visuals that never get in the way:** a GPU-rendered black hole in its own gravity-well
   Pane, spectrum, loudness history and lyrics. If you switch it on, the hole breaks out when the app
   is idle and swallows the UI for a while, or until you touch a key.
-- **btop-style theming:** six designs (Singularity, Event Horizon, Classic+, Cockpit, Terminal, Karaoke), all OLED black,
+- **btop-style theming:** seven designs (Golden Hour, Singularity, Cockpit, Atlas, Karaoke, Terminal, Classic+), all OLED black,
   palette variants, theme files you can share.
 
 ## User Stories
@@ -109,7 +109,7 @@ audio, and looks spectacular.
 51. As a user, I want to remap any key in `keys.toml` with conflicts reported, so that customisation is safe.
 
 ### Designs, themes & layouts
-52. As a user, I want six built-in designs (Singularity by default, Event Horizon, Classic+, Cockpit, Terminal, Karaoke), each a Layout preset plus a Theme, so that I can switch identity in one action.
+52. As a user, I want seven built-in designs (Golden Hour for a new user, Singularity, Cockpit, Atlas, Karaoke, Terminal, Classic+), each a Layout preset (and a simpler one for a small window) plus its Themes, so that I can switch identity in one action.
 53. As a user, I want palette variants within a design (e.g. Cockpit: btop, ice, amber, violet, mono) that recolour everything together, so that recolouring is one switch.
 54. As a user, I want a live theme picker and themes as simple TOML files I can share, so that the community can make more.
 55. As a user, I want to swap the Widget in a Slot, drag Pane borders, and save the result as my own layout, so that I can design my screen.

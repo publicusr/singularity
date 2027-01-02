@@ -75,8 +75,11 @@ impl Title {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanePlan {
     pub pane: Pane,
-    /// its place among the Panes (its number in a numbered Theme, its border's colour)
+    /// its place among the Panes (its number in a numbered Theme)
     pub index: usize,
+    /// which of the Theme's border colours it has: its place too, or, in a built-in Design's compact layout, its
+    /// Widget's place in the full one, so the colours stay with their Widgets
+    pub hue: usize,
     pub rect: Rect,
     /// drawn highlighted (`App::highlighted`; the focus itself can be on a Pane that isn't)
     pub focused: bool,
@@ -172,6 +175,13 @@ pub fn plan(f: &Facts) -> ScreenPlan {
     let n = computed.panes.len();
     plan.panes = computed.panes.iter().enumerate().map(|(i, (p, r))| pane(f, i, n, *p, *r)).collect();
     plan.dividers = computed.dividers;
+    let d = &crate::design::DESIGNS[f.design];
+    if !f.numbered && *f.layout == (d.compact)() {
+        let full = (d.layout)().widgets();
+        for p in &mut plan.panes {
+            p.hue = full.iter().position(|w| p.pane.holds(*w)).unwrap_or(p.index);
+        }
+    }
     plan
 }
 
@@ -184,14 +194,14 @@ fn superscript(n: usize) -> String {
 fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
     let w = p.widget;
     // (an empty Pane has no title yet)
-    let title = w.map_or("", |w| crate::design::title(f.design, w, crate::widget_catalogue::facts(w).title));
+    let design = &crate::design::DESIGNS[f.design];
+    let title = w.map_or(String::new(), |w| crate::design::title(f.design, w, crate::widget_catalogue::facts(w).title));
     let title = match w {
         // the main Pane is titled after what it shows
-        Some(Widget::Home) => f.main_title.clone().unwrap_or_else(|| title.to_string()),
+        Some(Widget::Home) => f.main_title.clone().unwrap_or(title),
         // its title is the switch between artists and tracks
-        Some(Widget::TopWeek) if f.top_week_tracks => "top tracks · week ⇄".to_string(),
-        Some(Widget::TopWeek) => "top artists · week ⇄".to_string(),
-        _ => title.to_string(),
+        Some(Widget::TopWeek) => crate::design::say(design, if f.top_week_tracks { "top tracks · week ⇄" } else { "top artists · week ⇄" }),
+        _ => title,
     };
     let number = if f.numbered { superscript(i + 1) } else { String::new() };
     let focused = f.focus == Some(p.id);
@@ -216,7 +226,7 @@ fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
     // the cells before the ◂ ▸ (their leading space ends the title): in a Pane too narrow for `room`, the title used
     // to run on under the arrows and its last letter showed between them and the corner ("lis ◂ ▸ g┐")
     let before_arrows = rect.width as i32 - 2 - used as i32 - 6 - tail as i32;
-    let look = f.osc_look.filter(|_| w == Some(Widget::Scope)).map(|l| format!("{title} · {l}"));
+    let look = f.osc_look.filter(|_| w == Some(Widget::Scope)).map(|l| crate::design::say(design, &format!("{title} · {l}")));
     let title = if let Some(t) = look.filter(|t| t.chars().count() < room) {
         t
     } else if title.chars().count() < room {
@@ -268,7 +278,7 @@ fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
         t.close = closable.then(|| Rect::new(rect.right().saturating_sub(5), rect.y, 3, 1));
         t.split = split_btn.then(|| Rect::new(rect.right().saturating_sub(if closable { 8 } else { 5 }), rect.y, 3, 1));
     }
-    PanePlan { pane: p, index: i, rect, focused, held, short, bare, own_frame, title: t }
+    PanePlan { pane: p, index: i, hue: i, rect, focused, held, short, bare, own_frame, title: t }
 }
 
 fn inside(r: &Rect, x: u16, y: u16) -> bool {
@@ -320,9 +330,9 @@ impl App {
     /// What the Panes' plan is worked out from, as the App is now.
     fn plan_facts(&self) -> Facts<'_> {
         let main_title = match &self.page {
-            Page::Search => Some("search".to_string()),
-            Page::Stats(_) => Some("stats".to_string()),
-            Page::Settings(_) => Some("settings".to_string()),
+            Page::Search => Some(crate::design::say(self.shown.built_in(), "search")),
+            Page::Stats(_) => Some(crate::design::say(self.shown.built_in(), "stats")),
+            Page::Settings(_) => Some(crate::design::say(self.shown.built_in(), "settings")),
             Page::Artist(a) => Some(a.name.clone()),
             Page::List { .. } => self.list_view().map(|v| v.title.clone()),
             Page::Home => None,
@@ -415,6 +425,7 @@ impl App {
         }
         // a Widget picked up with Enter, and the layout edited by something else since: it is put back
         self.pick_up_check();
+        self.fit_design();
         let body = rows(area, self.arrange.is_on()).body;
         if self.body != body {
             self.body = body;

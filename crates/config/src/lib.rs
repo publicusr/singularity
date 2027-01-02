@@ -66,7 +66,9 @@ impl LyricsSync {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Osc {
-    pub look: OscLook,
+    /// None: the Design's own
+    #[serde(with = "osc_look")]
+    pub look: Option<OscLook>,
     /// trace: ms of sound across it
     pub timebase: f32,
     /// trace and ring: seconds the line is averaged over
@@ -79,7 +81,21 @@ pub struct Osc {
 
 impl Default for Osc {
     fn default() -> Self {
-        Osc { look: OscLook::Trace, timebase: 40.0, average: 0.1, window: 6.0, persistence: 0.4 }
+        Osc { look: None, timebase: 40.0, average: 0.1, window: 6.0, persistence: 0.4 }
+    }
+}
+
+/// `osc.look` in the file: "" is the Design's own.
+mod osc_look {
+    use super::OscLook;
+    use serde::{Deserialize, Deserializer, Serializer, de::IntoDeserializer};
+
+    pub fn serialize<S: Serializer>(l: &Option<OscLook>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(l.map_or("", OscLook::name))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<OscLook>, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.is_empty() { Ok(None) } else { OscLook::deserialize(s.into_deserializer()).map(Some) }
     }
 }
 
@@ -194,7 +210,7 @@ impl Default for Idle {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ui {
-    /// singularity, event-horizon, classic, cockpit or terminal
+    /// golden-hour, singularity, cockpit, atlas, karaoke, terminal or classic (a file that names none: singularity)
     pub design: String,
     /// a built-in theme or one from `themes/`; empty: the design's own
     pub theme: String,
@@ -252,8 +268,9 @@ pub const DEFAULT_CONFIG: &str = r#"# Singularity settings. Changes apply as soo
 schema = 8
 
 [ui]
-# the design: "singularity", "event-horizon", "classic", "cockpit" or "terminal" (Ctrl+K → Pick a design)
-design = "singularity"
+# the design: "golden-hour", "singularity", "cockpit", "atlas", "karaoke", "terminal" or "classic" (Ctrl+K → Pick a
+# design)
+design = "golden-hour"
 # colours: empty for the design's own, else a built-in theme or a file in themes/ (Ctrl+K → Pick a theme, or t)
 theme = ""
 # let the terminal's own background (and its transparency) show instead of black
@@ -301,10 +318,10 @@ cache_gb = 5
 delay_ms = 0
 
 [osc]
-# how the osc Widget draws the sound: "trace" (one steady line), "sweep" (the last seconds, written by a moving line),
+# how the osc Widget draws the sound; empty: the design's own, else "trace" (one steady line), "sweep" (the last seconds, written by a moving line),
 # "ridge" (mountain lines), "ring" (a circle, stereo inside it) or "phosphor" (a glowing cloud); a click on its picture
 # goes to the next
-look = "trace"
+look = ""
 # trace: how many ms of sound it shows (10–80)
 timebase = 40
 # trace and ring: seconds the line is averaged over (0–0.3); more is calmer, but trails the music
@@ -499,6 +516,7 @@ fn tolerant<T: Default + Serialize + for<'de> Deserialize<'de>>(name: &str, mut 
         let what = if e.message().starts_with("unknown variant") { "isn't known".to_string() } else { format!("isn't valid ({})", one_line(e.message())) };
         let instead = match defaults.as_ref().and_then(|d| default_at(d.as_item(), &path)) {
             Some(Item::Value(Value::String(s))) if !s.value().is_empty() => format!("using {}", s.value()),
+            Some(Item::Value(Value::String(_))) => "leaving it empty".into(),
             Some(Item::Value(v)) if !v.is_inline_table() => format!("using {}", shown(v)),
             Some(_) => "using its defaults".into(),
             // a key the defaults don't have (a binding) is gone; without the defaults to look in, it's the default
@@ -787,7 +805,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine.kind", Kind::Choice(&["auto", "soloist", "spotify-app", "librespot"])),
     ("engine.cache_gb", Kind::Number { min: 0.0, max: 500.0, step: 1.0, whole: false }),
     ("lyrics.delay_ms", Kind::Number { min: -2_000.0, max: 2_000.0, step: 25.0, whole: true }),
-    ("osc.look", Kind::Choice(&["trace", "sweep", "ridge", "ring", "phosphor"])),
+    ("osc.look", Kind::Choice(&["", "trace", "sweep", "ridge", "ring", "phosphor"])),
     ("osc.timebase", Kind::Number { min: 10.0, max: 80.0, step: 10.0, whole: false }),
     ("osc.average", Kind::Number { min: 0.0, max: 0.3, step: 0.05, whole: false }),
     ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),
@@ -888,6 +906,11 @@ fn stamp(p: &Path) -> Option<(SystemTime, u64)> {
 mod tests {
     use super::*;
 
+    /// What the file a new user gets says: the defaults, and Golden Hour (D102).
+    fn fresh() -> Config {
+        Config { ui: Ui { design: "golden-hour".into(), ..Ui::default() }, ..Config::default() }
+    }
+
     #[test]
     fn settings_come_with_their_values_and_the_comments_above_them() {
         let e = entries(DEFAULT_CONFIG);
@@ -927,7 +950,7 @@ mod tests {
     #[test]
     fn the_default_files_parse_to_the_defaults() {
         let r = parse::<Config>("config.toml", DEFAULT_CONFIG, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
-        assert_eq!((r.value, r.problems.len(), r.migrated), (Config::default(), 0, None));
+        assert_eq!((r.value, r.problems.len(), r.migrated), (fresh(), 0, None));
         let k = parse::<Keys>("keys.toml", DEFAULT_KEYS, &[], KEYS_SCHEMA);
         assert_eq!((k.value, k.problems.len()), (Keys::default(), 0));
     }
@@ -962,23 +985,25 @@ mod tests {
     fn a_file_without_an_osc_section_uses_the_defaults_and_takes_a_look() {
         let old = DEFAULT_CONFIG.split("\n[osc]").next().unwrap();
         let r = parse::<Config>("config.toml", old, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
-        assert_eq!((r.value, r.problems.len(), r.migrated), (Config::default(), 0, None));
+        assert_eq!((r.value, r.problems.len(), r.migrated), (fresh(), 0, None));
         assert_eq!(entries(old).iter().find(|e| e.key == "osc.window").unwrap().value.as_integer(), Some(6), "the Settings page has it all the same");
         let mut doc: DocumentMut = old.parse().unwrap();
         set_value(&mut doc, "osc.look", Value::from("ring"));
         assert_eq!(doc.to_string(), format!("{old}\n[osc]\nlook = \"ring\"\n"));
         let odd = parse::<Config>("config.toml", "schema = 7\n[osc]\nlook = \"bands\"\nwindow = 9\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
-        assert_eq!((odd.value.osc.look, odd.value.osc.window), (OscLook::Trace, 9.0));
-        assert!(odd.problems[0].contains("osc.look = \"bands\" isn't known; using trace"), "{:?}", odd.problems);
+        assert_eq!((odd.value.osc.look, odd.value.osc.window), (None, 9.0));
+        assert!(odd.problems[0].contains("osc.look = \"bands\" isn't known; leaving it empty"), "{:?}", odd.problems);
         // every look has its name in the file, on the Settings page and in the order of the clicks
+        assert_eq!(parse::<Config>("config.toml", "schema = 7\n[osc]\nlook = \"\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA).value.osc.look, None, "the Design's own");
         let mut l = OscLook::Trace;
         let Some((_, Kind::Choice(names))) = SETTINGS.iter().find(|(k, _)| *k == "osc.look") else { panic!() };
-        for name in *names {
+        assert_eq!(names[0], "");
+        for name in &names[1..] {
             assert_eq!(l.name(), *name);
-            assert_eq!(parse::<Config>("config.toml", &format!("schema = 7\n[osc]\nlook = \"{name}\"\n"), CONFIG_MIGRATIONS, CONFIG_SCHEMA).value.osc.look, l);
+            assert_eq!(parse::<Config>("config.toml", &format!("schema = 7\n[osc]\nlook = \"{name}\"\n"), CONFIG_MIGRATIONS, CONFIG_SCHEMA).value.osc.look, Some(l));
             l = l.next();
         }
-        assert_eq!((l, names.len()), (OscLook::Trace, OscLook::ALL.len()));
+        assert_eq!((l, names.len() - 1), (OscLook::Trace, OscLook::ALL.len()));
     }
 
     /// `config.toml` as schema 1 wrote it.
@@ -1018,7 +1043,12 @@ minutes = 3
         let r = parse::<Config>("config.toml", DEFAULT_CONFIG_V1, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         // (but for `[osc]`, which came without a migration)
-        assert_eq!(r.migrated.as_deref(), DEFAULT_CONFIG.split("\n[osc]").next(), "an untouched old file becomes today's default");
+        // (and for its Design, which stays the one it had: Golden Hour is for new users, D102)
+        let today = DEFAULT_CONFIG.split("\n[osc]").next().unwrap();
+        let design = |t: &str| t[t.find("# the design:").unwrap()..t.find("# colours:").unwrap()].to_string();
+        let today = today.replacen(&design(today), &design(DEFAULT_CONFIG_V1), 1);
+        assert_eq!(r.migrated, Some(today), "an untouched old file becomes today's default");
+        assert_eq!(r.value.ui.design, "singularity");
         // a user's own choices and comments stay; a [ui] without the key gets it, switched on
         let mine = "schema = 1\n[ui]\ndesign = \"cockpit\" # mine\n";
         let r = parse::<Config>("config.toml", mine, CONFIG_MIGRATIONS, CONFIG_SCHEMA);
@@ -1279,7 +1309,7 @@ minutes = 3
         assert_eq!((left(dir.path()), left(&dotfiles)), (2, 1), "no temporary file left");
         // pointing to nothing: the defaults are used, and nothing is written, here or there
         std::fs::remove_file(&real).unwrap();
-        assert_eq!(load_config(&p).value, Config::default());
+        assert_eq!(load_config(&p).value, fresh());
         let e = set(&p, DEFAULT_CONFIG, "notifications.track_change", Value::from(true)).unwrap_err();
         assert_eq!(e.to_string(), "it's a link to a file that isn't there");
         assert!(p.is_symlink() && !real.exists());
@@ -1291,7 +1321,7 @@ minutes = 3
         let p = dir.path().join("sub/config.toml");
         let r = load_config(&p);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), DEFAULT_CONFIG);
-        assert_eq!(r.value, Config::default());
+        assert_eq!(r.value, fresh());
         let mut w = Watched::new(p.clone());
         assert!(!w.changed());
         write_atomic(&p, &DEFAULT_CONFIG.replace("unfocused_fps = 30", "unfocused_fps = 20")).unwrap();
