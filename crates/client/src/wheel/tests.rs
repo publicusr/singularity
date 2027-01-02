@@ -167,6 +167,7 @@ fn cases(w: Widget) -> Vec<Case> {
         Widget::Rain => still("rain"),
         Widget::Starfield => still("starfield"),
         Widget::Contour => still("contour"),
+        Widget::Sand => still("sand"),
         Widget::Well => still("well"),
         Widget::Hole => still("hole"),
         Widget::Unknown(_) => vec![],
@@ -320,7 +321,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
         },
         // text, a view that follows the song, or nothing to scroll
         Widget::Lyrics | Widget::Karaoke | Widget::TopWeek | Widget::Stream | Widget::NowPlaying | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => (Rows::Nowhere, None),
-        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
+        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Sand | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
     }
 }
 

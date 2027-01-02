@@ -64,6 +64,7 @@ widgets! {
     Crate = "crate",
     Nearby = "nearby",
     StarChart = "starchart",
+    Sand = "sand",
     Top = "top",
     Listening = "listening",
     Today = "today",

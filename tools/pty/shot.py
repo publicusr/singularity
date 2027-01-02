@@ -2026,6 +2026,7 @@ WIDGETS = [
     ("crate", "crate", "crate", ""),
     ("nearby", "nearby", "nearby", ""),
     ("starchart", "starchart", "star chart", ""),
+    ("sand", "sand", "sand", ""),
 ]
 
 
@@ -2060,6 +2061,30 @@ def widgets(env, out):
             a.t.send(b" ", 0.5)
             print(f"{name} {size}: paused:", a.still())
             a.t.shot(f"{out}/{name}-{size}-paused.png")
+            a.t.send(b" ", 0.3)
+            a.close()
+
+
+def widget_cost(env, out):
+    """What each of PTY_WIDGETS costs the Client: CPU seconds a second (100 % = one core) over 10 s, alone in a Pane of
+    PTY_SIZES, playing and paused. Use a release build (PTY_BIN). The terminal's own work (showing the pictures) isn't in it."""
+    def spent(pid):
+        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+    def over(t, secs=10.0):
+        a, at = spent(t.pid), time.time()
+        t.pump(secs)
+        return 100 * (spent(t.pid) - a) / (time.time() - at)
+    titles = {"contour": "contour", "scope": "osc", "glow": "glow", "fft": "fft", "stream": "stream", "sand": "sand", "starchart": "star chart"}
+    for name in os.environ.get("PTY_WIDGETS", "sand,contour,glow,stream").split(","):
+        for size in os.environ.get("PTY_SIZES", "48x18,92x36").split(","):
+            a = Alone(env, name, titles.get(name, name), size)
+            a.t.send(b" ", 4.0)
+            one = over(a.t)
+            a.t.send(b" ", 5.0)
+            two = over(a.t)
+            # (whichever was playing: it starts where the last one stopped)
+            print(f"{name} {size}: playing {max(one, two):.1f} %, paused {min(one, two):.1f} %")
             a.t.send(b" ", 0.3)
             a.close()
 
@@ -3692,7 +3717,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay", "widgets", "widget-previews"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay", "widgets", "widget-previews", "widget-cost"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
@@ -3700,7 +3725,7 @@ def main():
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         if scenario in ("sizes", "mini", "patchbay"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
-        if scenario == "widgets":
+        if scenario in ("widgets", "widget-cost"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         # kitty's layer under cell backgrounds (#41); the harness composites it as kitty does
         env["SINGULARITY_BELOW_BG"] = "1" if scenario in ("popup", "ambient") else "0"
@@ -3807,6 +3832,8 @@ def main():
             return patchbay(env, out)
         if scenario == "widgets":
             return widgets(env, out)
+        if scenario == "widget-cost":
+            return widget_cost(env, out)
         if scenario == "widget-previews":
             return widget_previews(env, out)
         if scenario == "design-sizes":

@@ -397,6 +397,10 @@ The `starchart` Widget: the artists you heard most in a period as stars, each wi
 *figure*).
 _Avoid_: constellation map, galaxy
 
+**Sand**:
+The `sand` Widget, on trial: grains lying in one of four even figures, loosened by the music's loudness.
+_Avoid_: particles, cymatics
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

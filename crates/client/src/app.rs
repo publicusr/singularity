@@ -438,6 +438,8 @@ pub enum Hit {
     /// a star or a song of the star chart, and its period's arrows (-1, 1)
     Star(usize),
     StarPeriod(i32),
+    /// the sand: a click is the next figure
+    Sand,
     /// an album of the crate
     Crate(usize),
     /// a preset's number
@@ -854,6 +856,8 @@ pub struct App {
     pub nearby: crate::nearby::State,
     /// the artists you heard most, as stars (D109)
     pub starchart: crate::starchart::State,
+    /// the sand's grains (D110)
+    pub sand: crate::sand::State,
     /// the Widget picker's live preview (D108)
     pub preview: crate::preview::State,
     /// the crate of saved albums (D106)
@@ -995,6 +999,7 @@ impl App {
             record: Default::default(),
             nearby: Default::default(),
             starchart: Default::default(),
+            sand: Default::default(),
             preview: Default::default(),
             album_crate: Default::default(),
             presets: Default::default(),
@@ -1738,6 +1743,9 @@ impl App {
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
             self.light_focus();
             return;
+        }
+        if shown && self.is_focused(Widget::Sand) && k.code == KeyCode::Char('a') && k.modifiers.is_empty() {
+            return self.sand_next();
         }
         if shown && self.is_focused(Widget::StarChart) && !shift && self.star_key(k) {
             return;
@@ -3390,6 +3398,10 @@ impl App {
                     Some(Hit::Well) => {
                         self.focus_on(if self.layout.has(Widget::Hole) { Widget::Hole } else { Widget::Well });
                         self.run(Action::NextLook);
+                    }
+                    Some(Hit::Sand) => {
+                        self.focus_on(Widget::Sand);
+                        self.sand_next();
                     }
                     Some(Hit::Osc) => {
                         self.focus_on(Widget::Scope);
