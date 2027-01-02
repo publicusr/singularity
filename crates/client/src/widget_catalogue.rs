@@ -99,6 +99,8 @@ pub fn facts(w: Widget) -> Facts {
         Presets => plain("presets", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::presets::draw(b, i, a, t)),
         Crate => plain("crate", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::album_crate::draw(b, i, a, t)),
         Nearby => plain("nearby", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::nearby::draw(b, i, a, t)),
+        // (it knows its own light's pace: the Daemon's spectrum isn't needed)
+        StarChart => plain("star chart", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::starchart::draw(b, i, a, t)),
         Top => plain("top · system", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::widgets::top(b, i, a, t)),
         Listening => plain("listening · 26 weeks", TEXT, Some(Side), STILL, |b, _, i, a, t| {
             crate::widgets::listening(b, i, a, t);

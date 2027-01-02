@@ -38,6 +38,7 @@ mod lyrics;
 mod meters;
 mod mini;
 mod nearby;
+mod starchart;
 mod needs;
 mod pace;
 mod peeks;

@@ -72,7 +72,7 @@ pub fn fmt_minutes(m: u32) -> String {
 }
 
 /// The short form for narrow columns: "3h12", "42m".
-fn short_minutes(m: u32) -> String {
+pub fn short_minutes(m: u32) -> String {
     if m >= 60 { format!("{}h{:02}", m / 60, m % 60) } else { format!("{m}m") }
 }
 

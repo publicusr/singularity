@@ -46,6 +46,10 @@ impl App {
                 self.focus_on(Widget::Nearby);
                 self.nearby_move(rows * if coarse { 5 } else { 1 });
             }
+            Widget::StarChart => {
+                self.focus_on(Widget::StarChart);
+                self.star_move(rows * if coarse { 5 } else { 1 });
+            }
             Widget::Crate => {
                 self.focus_on(Widget::Crate);
                 self.crate_flip(rows * if coarse { 5 } else { 1 });

@@ -148,6 +148,7 @@ pub enum Clicked {
     QueueRow(usize),
     Record(usize),
     Near(usize),
+    Star(usize),
 }
 
 impl App {

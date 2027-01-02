@@ -435,6 +435,9 @@ pub enum Hit {
     RecordRow(usize),
     /// an artist close to the one playing
     NearRow(usize),
+    /// a star or a song of the star chart, and its period's arrows (-1, 1)
+    Star(usize),
+    StarPeriod(i32),
     /// an album of the crate
     Crate(usize),
     /// a preset's number
@@ -849,6 +852,8 @@ pub struct App {
     pub record: crate::record::State,
     /// the artists close to the one playing (D107)
     pub nearby: crate::nearby::State,
+    /// the artists you heard most, as stars (D109)
+    pub starchart: crate::starchart::State,
     /// the Widget picker's live preview (D108)
     pub preview: crate::preview::State,
     /// the crate of saved albums (D106)
@@ -989,6 +994,7 @@ impl App {
             contour: Default::default(),
             record: Default::default(),
             nearby: Default::default(),
+            starchart: Default::default(),
             preview: Default::default(),
             album_crate: Default::default(),
             presets: Default::default(),
@@ -1396,6 +1402,9 @@ impl App {
         if !self.stats.contains_key(&singularity_proto::StatsPeriod::All) && self.shows(Widget::Nearby) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::All });
         }
+        if !self.stats.contains_key(&self.starchart.period) && self.shows(Widget::StarChart) {
+            self.send(Command::GetStats { period: self.starchart.period });
+        }
         if self.devices.is_empty() && self.shows(Widget::PatchBay) {
             self.send(Command::GetDevices);
         }
@@ -1730,6 +1739,9 @@ impl App {
             self.light_focus();
             return;
         }
+        if shown && self.is_focused(Widget::StarChart) && !shift && self.star_key(k) {
+            return;
+        }
         if shown && self.is_focused(Widget::Nearby) && !shift && self.nearby_key(k) {
             self.light_focus();
             return;
@@ -1793,6 +1805,10 @@ impl App {
         }
         if page != Some(StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
             self.send(Command::GetStats { period: StatsPeriod::Week });
+        }
+        let stars = self.starchart.period;
+        if page != Some(stars) && self.layout.has(Widget::StarChart) && !(stars == StatsPeriod::Week && self.layout.has(Widget::TopWeek)) {
+            self.send(Command::GetStats { period: stars });
         }
     }
 
@@ -3338,6 +3354,17 @@ impl App {
                             self.nearby_open(i);
                         }
                     }
+                    Some(Hit::Star(i)) => {
+                        self.focus_on(Widget::StarChart);
+                        self.starchart.sel = Some(i);
+                        if self.double_click(Clicked::Star(i)) {
+                            self.star_open(i);
+                        }
+                    }
+                    Some(Hit::StarPeriod(by)) => {
+                        self.focus_on(Widget::StarChart);
+                        self.star_period(by);
+                    }
                     // the one in front plays, one behind it comes to the front
                     Some(Hit::Crate(i)) => {
                         self.focus_on(Widget::Crate);
@@ -3528,6 +3555,7 @@ impl App {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
             Hit::NearRow(i) if self.is_focused(Widget::Nearby) => self.nearby_pick(i),
+            Hit::Star(i) if self.is_focused(Widget::StarChart) => self.starchart.sel = Some(i),
             Hit::Preset(i) if self.is_focused(Widget::Presets) => self.presets.sel = i,
             Hit::RecordRow(i) if self.is_focused(Widget::NowPlaying) => self.record.sel = Some(i),
             Hit::DeviceRow(i) | Hit::DeviceVolume(i, _) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,

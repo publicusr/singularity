@@ -63,6 +63,7 @@ widgets! {
     Presets = "presets",
     Crate = "crate",
     Nearby = "nearby",
+    StarChart = "starchart",
     Top = "top",
     Listening = "listening",
     Today = "today",

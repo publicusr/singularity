@@ -1171,6 +1171,26 @@ def seed_listening(data):
     db.close()
 
 
+def seed_stars(data):
+    """A made-up fortnight on top of `seed_listening`: the fake Engine's artist the most, and others with a few songs each."""
+    import sqlite3
+    sky = [("Fake Artist", {"Track 2": 31, "Track 3": 22, "Track 1": 17, "Track 5": 9, "Track 4": 6}), ("Ada Quill", {"Night Bus to Nowhere": 24, "Tin Roof": 13, "Postcards": 5}),
+           ("Moth & Meridian", {"Slow Satellites": 19, "Snowblind Hotel": 8, "Orbit Song": 5, "Vesper": 4}), ("The Lowlands", {"Copper Wire": 12, "Pilot Light": 7}),
+           ("Oslo Parade", {"Long Division": 9, "Trams": 4}), ("Fern Static", {"Mosswork": 8}), ("June Halloway", {"Cinder Lane": 7})]
+    db = sqlite3.connect(f"{data}/listening.db")
+    now = time.time()
+    off = time.localtime(now).tm_gmtoff
+    for artist, songs in sky:
+        for song, plays in songs.items():
+            for k in range(plays):
+                # (today: a month that has just begun has them all too)
+                t = now - 60 * (k + 1)
+                db.execute("INSERT INTO plays (started_ms, day, track_uri, name, artists, album, duration_ms, played_ms, device) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (int(t * 1000), int((t + off) // 86400), f"spotify:track:{artist}{song}".replace(" ", ""), song, json.dumps([artist]), f"{artist} · Album", 220000, 217000, "here"))
+    db.commit()
+    db.close()
+
+
 def stats(t, out):
     """#36: the Stats page from a seeded log: tabs, sizes, and a top artist opening once its link was filled in."""
     t.send(b"\x0b", 0.3); t.send(b"stats", 0.3); t.send(b"\r", 1.5)
@@ -2005,6 +2025,7 @@ WIDGETS = [
     ("presets", "presets", "presets", ""),
     ("crate", "crate", "crate", ""),
     ("nearby", "nearby", "nearby", ""),
+    ("starchart", "starchart", "star chart", ""),
 ]
 
 
@@ -3703,6 +3724,8 @@ def main():
     if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet", "widgets"):
         env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
         seed_listening(env["SINGULARITY_DATA"])
+        if scenario == "widgets":
+            seed_stars(env["SINGULARITY_DATA"])
     if scenario in ("widgets-large", "sizes", "contact-sheet"):
         env["SINGULARITY_FAKE_STALLS"] = "fine"
         seed_today(env["SINGULARITY_DATA"])

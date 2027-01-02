@@ -392,6 +392,11 @@ The `nearby` Widget: the artists close to the one playing, the ones new to you b
 listening log nor your library.
 _Avoid_: similar, related, recommendations
 
+**Star chart**:
+The `starchart` Widget: the artists you heard most in a period as stars, each with its songs on a line (its
+*figure*).
+_Avoid_: constellation map, galaxy
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo
