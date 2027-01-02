@@ -431,6 +431,8 @@ pub enum Hit {
     QueueRow(usize),
     /// a song listed beside the record (or flat without pictures), and the record itself: a click on a ring is its song
     RecordRow(usize),
+    /// an artist close to the one playing
+    NearRow(usize),
     /// an album of the crate
     Crate(usize),
     /// a preset's number
@@ -843,6 +845,8 @@ pub struct App {
     pub contour: crate::contour::State,
     /// the record: its songs, highlight and turning label (D103)
     pub record: crate::record::State,
+    /// the artists close to the one playing (D106)
+    pub nearby: crate::nearby::State,
     /// the crate of saved albums (D105)
     pub album_crate: crate::album_crate::State,
     /// the nine presets (D104)
@@ -980,6 +984,7 @@ impl App {
             osc: Default::default(),
             contour: Default::default(),
             record: Default::default(),
+            nearby: Default::default(),
             album_crate: Default::default(),
             presets: Default::default(),
             peeks: Default::default(),
@@ -1382,6 +1387,10 @@ impl App {
         if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::Week });
         }
+        // (who you have ever played)
+        if !self.stats.contains_key(&singularity_proto::StatsPeriod::All) && self.layout.has(Widget::Nearby) {
+            self.send(Command::GetStats { period: singularity_proto::StatsPeriod::All });
+        }
         if self.devices.is_empty() && self.layout.has(Widget::PatchBay) {
             self.send(Command::GetDevices);
         }
@@ -1706,6 +1715,10 @@ impl App {
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::Nearby) && !shift && self.nearby_key(k) {
             self.light_focus();
             return;
         }
@@ -3289,6 +3302,13 @@ impl App {
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
                     }
+                    Some(Hit::NearRow(i)) => {
+                        self.focus_on(Widget::Nearby);
+                        self.nearby_pick(i);
+                        if self.double_click(Clicked::Near(i)) {
+                            self.nearby_open(i);
+                        }
+                    }
                     // the one in front plays, one behind it comes to the front
                     Some(Hit::Crate(i)) => {
                         self.focus_on(Widget::Crate);
@@ -3474,6 +3494,7 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
+            Hit::NearRow(i) if self.is_focused(Widget::Nearby) => self.nearby_pick(i),
             Hit::Preset(i) if self.is_focused(Widget::Presets) => self.presets.sel = i,
             Hit::RecordRow(i) if self.is_focused(Widget::NowPlaying) => self.record.sel = Some(i),
             Hit::DeviceRow(i) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,

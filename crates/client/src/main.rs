@@ -36,6 +36,7 @@ mod karaoke;
 mod lyrics;
 mod meters;
 mod mini;
+mod nearby;
 mod needs;
 mod pace;
 mod peeks;

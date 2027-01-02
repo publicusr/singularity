@@ -62,6 +62,11 @@ pub fn strong(buf: &mut Buffer, r: Rect, s: &str, th: &Theme) {
     strong_in(buf, r, s, th.fg, th);
 }
 
+/// [`strong`] in the colour `c`.
+pub fn strong_as(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, th: &Theme) {
+    strong_in(buf, r, s, c, th);
+}
+
 fn strong_in(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, th: &Theme) {
     let rows = rows(s, r.height, |s| crate::lyrics::wrap(s, r.width as usize), |s| clip(s, r.width).into_owned());
     for (y, row) in (r.bottom().saturating_sub(rows.len() as u16)..r.bottom()).zip(&rows) {

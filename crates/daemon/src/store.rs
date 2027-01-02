@@ -154,6 +154,8 @@ impl Store {
     /// its minutes; rankings go by minutes, then plays, then name.
     pub fn stats(&self, period: StatsPeriod, now_ms: u64) -> anyhow::Result<Stats> {
         const TOP: i64 = 50;
+        // the whole log: every artist ever played (at most this many), so a Client can tell who is new to you (D106)
+        let artists = if period == StatsPeriod::All { 5_000 } else { TOP };
         let today = local_day(now_ms);
         let first_logged: Option<i64> = self.db.query_row("SELECT MIN(day) FROM plays", [], |r| r.get(0))?;
         let from = period_start(period, today, first_logged.unwrap_or(today));
@@ -180,22 +182,25 @@ impl Store {
                 all_time_plays: r.get::<_, i64>(6)? as u32,
             })
         };
-        let top = |sql: &str| -> anyhow::Result<Vec<StatsRow>> {
+        let top = |sql: &str, most: i64| -> anyhow::Result<Vec<StatsRow>> {
             let mut q = self.db.prepare(sql)?;
-            Ok(q.query_map(params![from, today, TOP], row)?.collect::<Result<_, _>>()?)
+            Ok(q.query_map(params![from, today, most], row)?.collect::<Result<_, _>>()?)
         };
         let top_artists = top(
             "SELECT a.value, MAX(json_extract(p.artist_uris, '$[' || a.key || ']')), MAX(p.track_uri), NULL, SUM(p.played_ms) AS ms, COUNT(*) AS n, 0
              FROM plays p, json_each(p.artists) a WHERE p.day BETWEEN ?1 AND ?2 GROUP BY a.value ORDER BY ms DESC, n DESC, 1 LIMIT ?3",
+            artists,
         )?;
         let top_tracks = top(
             "SELECT MAX(p.name), p.track_uri, p.track_uri, json_extract(MAX(p.artists), '$[0]'), SUM(p.played_ms) AS ms, COUNT(*) AS n,
                     (SELECT COUNT(*) FROM plays q WHERE q.track_uri = p.track_uri)
              FROM plays p WHERE p.day BETWEEN ?1 AND ?2 GROUP BY p.track_uri ORDER BY ms DESC, n DESC, 1 LIMIT ?3",
+            TOP,
         )?;
         let top_albums = top(
             "SELECT p.album, MAX(p.album_uri), MAX(p.track_uri), json_extract(p.artists, '$[0]') AS artist, SUM(p.played_ms) AS ms, COUNT(*) AS n, 0
              FROM plays p WHERE p.day BETWEEN ?1 AND ?2 AND COALESCE(p.album, '') != '' GROUP BY p.album, artist ORDER BY ms DESC, n DESC, 1 LIMIT ?3",
+            TOP,
         )?;
         Ok(Stats {
             period,

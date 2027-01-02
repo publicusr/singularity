@@ -13,7 +13,6 @@ const KEPT: usize = 64;
 #[derive(Clone, Debug)]
 pub enum Look {
     Tracks(Arc<TrackPage>),
-    #[allow(dead_code)]
     Artist(Arc<ArtistPage>),
     Failed,
 }

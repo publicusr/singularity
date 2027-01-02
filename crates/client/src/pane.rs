@@ -62,6 +62,7 @@ widgets! {
     PatchBay = "patchbay",
     Presets = "presets",
     Crate = "crate",
+    Nearby = "nearby",
     Top = "top",
     Listening = "listening",
     Today = "today",

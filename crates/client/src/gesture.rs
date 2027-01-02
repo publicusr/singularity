@@ -143,6 +143,7 @@ pub enum Clicked {
     TopTrack(usize),
     QueueRow(usize),
     Record(usize),
+    Near(usize),
 }
 
 impl App {

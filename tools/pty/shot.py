@@ -2003,6 +2003,7 @@ WIDGETS = [
     ("record", "nowplaying", "record", '[nowplaying]\nlook = "record"\n'),
     ("presets", "presets", "presets", ""),
     ("crate", "crate", "crate", ""),
+    ("nearby", "nearby", "nearby", ""),
 ]
 
 

@@ -387,6 +387,11 @@ _Avoid_: favourite, station, slot
 The `crate` Widget: your saved albums to flip through, one cover at a time.
 _Avoid_: stack, carousel
 
+**Nearby**:
+The `nearby` Widget: the artists close to the one playing, the ones new to you bright. *New* means in neither your
+listening log nor your library.
+_Avoid_: similar, related, recommendations
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

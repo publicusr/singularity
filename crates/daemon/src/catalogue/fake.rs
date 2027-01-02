@@ -378,6 +378,11 @@ fn fake_artist(uri: &str, home: &HomeFeed) -> singularity_proto::ArtistPage {
     for (s, t) in shelves.iter_mut().zip(["Popular releases", "Albums", "Fans also like"]) {
         s.title = t.into();
     }
+    // made-up artists close to it: some are in the harness's listening log, the rest are new
+    let near = ["Mira Vale", "Tall Ships", "Lumen Fields", "Hollis & Wren", "Glass Harbour", "The Low Hours", "Moth & Meridian", "Paper Coast", "Oslo Parade", "June Halloway", "Second Harvest", "Saffron Echo", "Polar Static", "Ada Quill"];
+    if let Some(s) = shelves.iter_mut().find(|s| s.title == "Fans also like") {
+        s.cards = near.iter().enumerate().map(|(i, n)| Card { uri: format!("spotify:artist:near{i}"), name: (*n).into(), subtitle: "Artist".into(), image_url: Some(format!("https://i.scdn.co/image/fixture{:03}", i + 1)), kind: "artist".into() }).collect();
+    }
     let top_tracks = (0..10)
         .map(|i| singularity_proto::TrackRow {
             uri: format!("spotify:track:top{i}"),

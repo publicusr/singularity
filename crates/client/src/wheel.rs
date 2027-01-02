@@ -42,6 +42,10 @@ impl App {
                 self.focus_on(Widget::PatchBay);
                 self.patchbay.sel = moved(self.patchbay.sel, rows * if coarse { 5 } else { 1 }, self.devices.len());
             }
+            Widget::Nearby => {
+                self.focus_on(Widget::Nearby);
+                self.nearby_move(rows * if coarse { 5 } else { 1 });
+            }
             Widget::Crate => {
                 self.focus_on(Widget::Crate);
                 self.crate_flip(rows * if coarse { 5 } else { 1 });
