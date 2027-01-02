@@ -42,17 +42,68 @@ fn fonts() -> &'static Fonts {
     #[cfg(test)]
     assert!(!STILL_FINDING.with(|s| s.get()), "asked for the fonts while they are still being found: this waits for the scan");
     FONTS.get_or_init(|| {
-        let load = |b: &[u8], index: u32| Font::from_bytes(b, FontSettings { collection_index: index, ..FontSettings::default() });
+        // (the glyphs only ligatures use are never asked for)
+        let load = |b: &[u8], index: u32| Font::from_bytes(b, FontSettings { collection_index: index, load_substitutions: false, ..FontSettings::default() });
         let bundled = |b: &'static [u8]| load(b, 0).expect("bundled font");
         // tests measure with the bundled font only, so they don't depend on the PC's fonts
         let found = if cfg!(test) { None } else { crate::termfont::find() };
-        let term = found.and_then(|t| Some((load(&t.regular.data, t.regular.index).ok()?, load(&t.bold.data, t.bold.index).ok()?)));
+        let term = found.and_then(|t| Some((load(&without_icons(&t.regular.data, t.regular.index), t.regular.index).ok()?, load(&without_icons(&t.bold.data, t.bold.index), t.bold.index).ok()?)));
         let regular = bundled(REGULAR);
         let main = term.as_ref().map_or(&regular, |t| &t.0);
         // Noto Sans's ascent and descent when a font doesn't say
         let (ascent, line) = main.horizontal_line_metrics(1.0).map_or((1.069, 1.069 + 0.293), |m| (m.ascent, m.ascent - m.descent));
         Fonts { term, regular, bold: bundled(BOLD), notes: bundled(NOTES), ascent, line }
     })
+}
+
+/// The font file `data` with its private-use characters left out of face `index`'s character map: a Nerd Font's ten
+/// thousand icons. `fontdue` unpacks the outline of every character a font maps, which for those took 100 MB and is
+/// for nothing in lyrics (one that has an icon is drawn in the cells). The same file when it has none, or can't be read.
+fn without_icons(data: &[u8], index: u32) -> std::borrow::Cow<'_, [u8]> {
+    lettered(data, index).map_or(data.into(), Into::into)
+}
+
+fn lettered(data: &[u8], index: u32) -> Option<Vec<u8>> {
+    use ttf_parser::Face;
+    let icon = |c: u32| matches!(c, 0xE000..=0xF8FF | 0xF0000..);
+    let cmap = Face::parse(data, index).ok()?.tables().cmap?;
+    let mut map = std::collections::BTreeMap::new();
+    for t in cmap.subtables {
+        t.codepoints(|c| {
+            if let Some(g) = t.glyph_index(c).filter(|g| g.0 != 0) {
+                map.insert(c, g.0);
+            }
+        });
+    }
+    let all = map.len();
+    map.retain(|c, _| !icon(*c));
+    if map.len() == all { None } else { mapped(data, index, &map) }
+}
+
+/// The font file `data` with `map` (character to glyph) as face `index`'s character map.
+fn mapped(data: &[u8], index: u32, map: &std::collections::BTreeMap<u32, u16>) -> Option<Vec<u8>> {
+    // a character map of one table (format 12: from, to, the first one's glyph) goes at the end of the file, and the
+    // face's table list points there instead
+    let mut new = [0u16, 1, 3, 10].iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
+    let (head, each) = (16, 12);
+    for n in [12, 12 << 16, head + each * map.len() as u32, 0, map.len() as u32] {
+        new.extend(n.to_be_bytes());
+    }
+    for (c, g) in map {
+        [*c, *c, *g as u32].iter().for_each(|n| new.extend(n.to_be_bytes()));
+    }
+    let long = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let face = if data.starts_with(b"ttcf") { long(12 + 4 * index as usize)? as usize } else { 0 };
+    let tables = (long(face + 4)? >> 16) as usize;
+    let entry = (0..tables).map(|i| face + 12 + 16 * i).find(|at| data.get(*at..at + 4) == Some(b"cmap"))?;
+    let at = data.len().next_multiple_of(4);
+    let mut out = Vec::with_capacity(at + new.len());
+    out.extend_from_slice(data);
+    out.resize(at, 0);
+    out.get_mut(entry + 8..entry + 12)?.copy_from_slice(&(at as u32).to_be_bytes());
+    out.get_mut(entry + 12..entry + 16)?.copy_from_slice(&(new.len() as u32).to_be_bytes());
+    out.extend(new);
+    Some(out)
 }
 
 /// Why finding the fonts failed, when it did (`warm`'s thread panicked): what it hadn't found stays in the cells for the
@@ -357,6 +408,47 @@ mod tests {
         assert!(covers("Ünïcödé — “quotes” … żółw, ñandú, Ελλάδα, Москва ♪"));
         assert!(!covers("光が曲がる"), "no CJK: drawn as terminal text");
         assert!(!covers("emoji 🎤"));
+    }
+
+    /// A font with icons keeps every letter as it was and loses the icons; one without is left alone.
+    #[test]
+    fn a_fonts_icons_are_left_out() {
+        let load = |b: &[u8]| Font::from_bytes(b, FontSettings::default()).unwrap();
+        assert!(matches!(without_icons(REGULAR, 0), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(without_icons(b"not a font", 0), std::borrow::Cow::Borrowed(_)));
+        // the notes font, with an icon that looks like its ♪
+        let notes = load(NOTES);
+        let mut map: std::collections::BTreeMap<u32, u16> = notes.chars().iter().map(|(c, g)| (*c as u32, g.get())).collect();
+        map.insert(0xE66A, notes.lookup_glyph_index('♪'));
+        let icons = mapped(NOTES, 0, &map).unwrap();
+        let before = load(&icons);
+        assert!(before.chars().keys().any(|c| ('\u{e000}'..='\u{f8ff}').contains(c)), "the test's font has icons");
+        let after = without_icons(&icons, 0);
+        assert!(matches!(after, std::borrow::Cow::Owned(_)));
+        let after = load(&after);
+        assert!(!after.chars().keys().any(|c| ('\u{e000}'..='\u{f8ff}').contains(c)));
+        for c in before.chars().keys().filter(|c| !('\u{e000}'..='\u{f8ff}').contains(*c)) {
+            assert_eq!(before.rasterize(*c, 30.0), after.rasterize(*c, 30.0), "{c:?}");
+        }
+        assert_eq!(before.horizontal_line_metrics(1.0).map(|m| m.ascent), after.horizontal_line_metrics(1.0).map(|m| m.ascent));
+    }
+
+    /// The same on this PC's own terminal font: `cargo test -p singularity the_terminals_font_without -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_terminals_font_without_its_icons() {
+        let t = crate::termfont::find().expect("a terminal font");
+        for f in [&t.regular, &t.bold] {
+            let load = |b: &[u8], load_substitutions| Font::from_bytes(b, FontSettings { collection_index: f.index, load_substitutions, ..FontSettings::default() }).unwrap();
+            let at = std::time::Instant::now();
+            let before = load(&f.data, true);
+            let (slow, at) = (at.elapsed(), std::time::Instant::now());
+            let after = load(&without_icons(&f.data, f.index), false);
+            println!("{} characters in {slow:?}, {} in {:?}", before.chars().len(), after.chars().len(), at.elapsed());
+            for c in after.chars().keys() {
+                assert_eq!(before.rasterize(*c, 30.0), after.rasterize(*c, 30.0), "{c:?}");
+            }
+        }
     }
 
     #[test]

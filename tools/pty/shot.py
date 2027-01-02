@@ -2111,6 +2111,58 @@ def design_sizes(env, out):
             os.close(t.fd)
 
 
+def design_cost(env, out):
+    """What each built-in Design costs while a track plays, and paused: the Client's and the Daemon's CPU (percent of one
+    core) and what the Client writes to the terminal (KB/s). Nothing is drawn here, so the reader never holds the Client
+    up. PTY_DESIGNS / PTY_TERMS pick a subset, PTY_SECS the time measured; PTY_BIN a release build (debug is far slower)."""
+    global COLS, ROWS
+    secs = float(os.environ.get("PTY_SECS", "8"))
+    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+    os.makedirs(cfg, exist_ok=True)
+
+    def ticks(pid):
+        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+    def memory(pid):
+        """The Client's own memory in MB, without the library files it shares with other programs."""
+        return next(int(l.split()[1]) // 1024 for l in open(f"/proc/{pid}/status") if l.startswith("RssAnon"))
+
+    def drain(t, time_s):
+        n, end = 0, time.time() + time_s
+        while time.time() < end:
+            if select.select([t.fd], [], [], 0.05)[0]:
+                n += len(os.read(t.fd, 1 << 20))
+        return n
+
+    daemon = env["PTY_DAEMON_PID"]
+    print("| Design | Terminal | Client CPU | Daemon CPU | Output | Client memory | Paused CPU | Paused output |\n|---|---|---|---|---|---|---|---|")
+    for term in os.environ.get("PTY_TERMS", "120x35").split(","):
+        COLS, ROWS = (int(n) for n in term.split("x"))
+        for design in os.environ.get("PTY_DESIGNS", ",".join(DESIGNS)).split(","):
+            open(f"{cfg}/config.toml", "w").write(f'schema = 6\n[ui]\ndesign = "{design}"\n')
+            t = Term(env)
+            drain(t, 1.5)
+            row = []
+            for _ in ("playing", "paused"):
+                os.write(t.fd, b" ")
+                drain(t, 4.0)  # past the start, the fade to still and any one-off loading
+                c, d, at = ticks(t.pid), ticks(daemon), time.time()
+                n = drain(t, secs)
+                took = time.time() - at
+                row.append(((ticks(t.pid) - c) / took * 100, (ticks(daemon) - d) / took * 100, n / took / 1000, memory(t.pid)))
+            (c, d, n, m), (pc, _, pn, _) = row
+            print(f"| {design} | {term} | {c:.1f} % | {d:.1f} % | {n:.0f} KB/s | {m} MB | {pc:.1f} % | {pn:.1f} KB/s |", flush=True)
+            os.write(t.fd, b"q")
+            time.sleep(0.3)
+            try:
+                os.kill(t.pid, 9)
+            except ProcessLookupError:
+                pass
+            os.waitpid(t.pid, 0)
+            os.close(t.fd)
+
+
 # the contact sheet (#36, D87): every Widget, lyrics and Karaoke first; Pane sizes are the whole Pane, frame included
 SHEET_WIDGETS = ["lyrics", "karaoke", "home", "library", "queue", "nowplaying", "well", "hole", "stream", "top",
                  "listening", "today", "topweek", "marquee", "glow", "fft", "loudness", "levels", "scope", "rain",
@@ -3595,11 +3647,11 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "design-cost", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
-        if scenario == "design-sizes":
+        if scenario in ("design-sizes", "design-cost"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         if scenario in ("sizes", "mini", "patchbay"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
@@ -3706,6 +3758,9 @@ def main():
             return patchbay(env, out)
         if scenario == "design-sizes":
             return design_sizes(env, out)
+        if scenario == "design-cost":
+            env["PTY_DAEMON_PID"] = str(d.pid)
+            return design_cost(env, out)
         if scenario == "contact-sheet":
             return contact_sheet(env, out)
         t = Term(env)
