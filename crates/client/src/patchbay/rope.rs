@@ -26,6 +26,15 @@ pub(super) struct Hang {
     pub floor: f32,
 }
 
+impl Hang {
+    /// `at`, or as far towards it as the cable goes.
+    pub fn reach(&self, at: Spot) -> Spot {
+        let d = (at.0 - self.from.0, at.1 - self.from.1);
+        let most = self.length * 0.97 / d.0.hypot(d.1).max(1.0);
+        if most >= 1.0 { at } else { (self.from.0 + d.0 * most, self.from.1 + d.1 * most) }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Rope {
     points: Vec<Spot>,
@@ -102,6 +111,13 @@ impl Rope {
         if let Some(to) = to {
             self.points[n - 1] = to;
             self.points[n - 2] = (to.0 - link, to.1);
+        }
+    }
+
+    /// The plug at `to` now, the cable following with the next step.
+    pub fn hold(&mut self, to: Spot) {
+        if let Some(p) = self.points.last_mut() {
+            *p = to;
         }
     }
 

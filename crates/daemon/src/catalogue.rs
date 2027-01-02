@@ -69,6 +69,7 @@ pub enum CatCmd {
     Search(String),
     Devices,
     Transfer(String),
+    DeviceVolume { device: String, percent: u8 },
     /// Jam (D64): start one hosted on the Engine's device, end the one this account runs
     StartJam,
     EndJam,
@@ -706,6 +707,7 @@ fn is_connect(cmd: &CatCmd) -> bool {
     match cmd {
         CatCmd::Devices
         | CatCmd::Transfer(_)
+        | CatCmd::DeviceVolume { .. }
         | CatCmd::StartJam
         | CatCmd::EndJam
         | CatCmd::Remote(_)

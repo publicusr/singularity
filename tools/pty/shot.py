@@ -3,6 +3,7 @@
 usage: venv/bin/python shot.py <scenario> <outdir>
 Starts its own singularityd (--fake-engine --no-catalogue) on a short test socket and kills only that.
 """
+import math
 import json, base64, fcntl, os, pty, re, select, shutil, socket, struct, subprocess, sys, termios, threading, time, zlib
 import pyte
 from PIL import Image, ImageDraw, ImageFont
@@ -1997,7 +1998,7 @@ def patchbay(env, out):
     """D101: the patch bay alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), PTY_DEVICES devices (5):
     playing, a click on the last socket shown (the cable on its way, then there) and paused; then the devices popup at
     160×48, 80×24 and 56×24 (PTY_TERMS; empty: none): opened with `d`, two rows down, Enter; opened with a click on the player bar's device, the last
-    row clicked. Prints how soon it is still and what the bar says after each move."""
+    row clicked; opened again, the plug dragged to another socket and a volume bar dragged. Prints how soon it is still and what the bar says after each move."""
     global COLS, ROWS
     def sockets(rows, free=r"\( \)"):
         return [(m.start(), y) for y, l in enumerate(rows) for m in [re.search(free, l)] if m]
@@ -2041,6 +2042,31 @@ def patchbay(env, out):
                 mouse(t, 0, rows[-1][0] + 5, rows[-1][1]); mouse(t, 0, rows[-1][0] + 5, rows[-1][1], release=True, wait=1.5)
             print(f"{term}: opened by click: {bool(title)}, a click on the last free one: {bool(rows)}, the bar: {bar()!r}")
         t.shot(f"{out}/popup-{term}-after.png")
+        # Q314: the plug carried to the first free socket, and that device's volume bar dragged
+        t.send(b"d", 1.5)
+        plug, free = sockets(t.screen.display, r"\(●\) \w"), sockets(t.screen.display)
+        if plug and free:
+            (x, y), (tx, ty) = plug[0], free[0]
+            mouse(t, 0, x + 1, y)
+            for k in range(1, 13):
+                u = k / 12
+                mouse(t, 32, round(x + 1 + (tx - x) * u - 14 * math.sin(math.pi * u)), round(y + (ty - y) * u), wait=0.04)
+                if k == 6:
+                    t.shot(f"{out}/popup-{term}-held.png")
+            mouse(t, 0, tx + 1, ty, release=True, wait=0.3)
+            t.shot(f"{out}/popup-{term}-dropped.png")
+            t.pump(1.5)
+            print(f"{term}: dropped: open: {bool(t.find('Play on'))}, the bar: {bar()!r}")
+            t.send(b"d", 1.5)
+            fx, fy = sockets(t.screen.display)[0]
+            vy = next(r for r in (fy, fy + 1) if "━" in t.screen.display[r][fx:])
+            vx = t.screen.display[vy].index("━", fx)
+            mouse(t, 0, vx, vy)
+            for k in range(1, 26):
+                mouse(t, 32, vx + k, vy, wait=0.03)
+            mouse(t, 0, vx + 25, vy, release=True, wait=0.4)
+            t.shot(f"{out}/popup-{term}-volume.png")
+            print(f"{term}: a volume bar dragged 25 %: {t.screen.display[vy][fx:].strip(' │')!r}")
         t.send(b"q", 0.3)
         try:
             os.kill(t.pid, 9)

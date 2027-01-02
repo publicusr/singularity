@@ -1,5 +1,6 @@
 //! When a macOS process tap is made, made again or closed, and when the missing-permission popup comes (#187, Q243,
-//! Q197). Pure decisions, so they are tested on every OS (D49); `process_tap::manage` acts on them each second.
+//! Q197); when Linux's capture is ([`check`], #198). Pure decisions, so they are tested on every OS (D49);
+//! `process_tap::manage` acts on them each second, `tap::capture` at each look at its stream.
 
 use std::time::{Duration, Instant};
 
@@ -73,9 +74,9 @@ pub enum Step {
     Reopen(Why),
 }
 
-/// What to do with the tap now. `quiet_since`: when the Engine last stopped playing out (None: it plays); `retap`:
-/// how long only silence is kept ([`Retaps::after`]).
-pub fn step(now: Instant, seen: &Seen, tap: Option<&Tapped>, quiet_since: Option<Instant>, retap: Duration) -> Step {
+/// What to do with the tap now. `quiet_since`: when the Engine last stopped playing out (None: it plays); `retaps`:
+/// how long a dead or silent tap is kept.
+pub fn step(now: Instant, seen: &Seen, tap: Option<&Tapped>, quiet_since: Option<Instant>, retaps: &Retaps) -> Step {
     let Some(t) = tap else {
         let open = seen.wanted && seen.sounding && !seen.objects.is_empty();
         return if open { Step::Open } else { Step::Keep };
@@ -100,21 +101,45 @@ pub fn step(now: Instant, seen: &Seen, tap: Option<&Tapped>, quiet_since: Option
         return Step::Reopen(Why::Format);
     }
     let since = |at: Option<Instant>| now.saturating_duration_since(at.unwrap_or(t.opened));
-    if since(t.last_call) >= STALLED {
+    if since(t.last_call) >= retaps.stalled_after() {
         return Step::Reopen(Why::Stalled);
     }
-    if !seen.muted && since(t.last_sound) >= retap {
+    if !seen.muted && since(t.last_sound) >= retaps.after() {
         return Step::Reopen(Why::Silence);
     }
     Step::Keep
 }
 
+/// Linux's capture of the Engine's stream, as far as deciding goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Captured {
+    pub opened: Instant,
+    /// since when the stream has been playing out, as far as the capture has looked (None: paused)
+    pub sounding_since: Option<Instant>,
+    /// the stream's volume is 0 or it's muted: only silence can come
+    pub muted: bool,
+    pub last_data: Option<Instant>,
+    pub last_sound: Option<Instant>,
+}
+
+/// Why to start Linux's capture again, if it went dead or deaf while the Engine's stream plays out (#198).
+pub fn check(now: Instant, c: &Captured, retaps: &Retaps) -> Option<Why> {
+    // (what came before a pause says nothing about the time since)
+    let from = c.opened.max(c.sounding_since?);
+    let since = |at: Option<Instant>| now.saturating_duration_since(at.map_or(from, |t| t.max(from)));
+    if since(c.last_data) >= retaps.stalled_after() {
+        return Some(Why::Stalled);
+    }
+    (!c.muted && since(c.last_sound) >= retaps.after()).then_some(Why::Silence)
+}
+
 /// How long a silent tap is kept: [`RETAP`]'s first while nothing was ever heard (the permission, once given, takes
-/// within 10 s), longer after each silence re-tap in a row once something was.
+/// within 10 s), longer after each re-tap in a row once something was. A tap that delivers nothing at all is made again
+/// after [`STALLED`] the first time, then as seldom as a silent one (#210: its output device may be gone for a while).
 #[derive(Default)]
 pub struct Retaps {
     heard: bool,
-    /// silence re-taps since a tap last heard sound
+    /// re-taps since a tap last heard sound
     silent: usize,
 }
 
@@ -123,14 +148,19 @@ impl Retaps {
         if self.heard { RETAP[self.silent.min(RETAP.len() - 1)] } else { RETAP[0] }
     }
 
+    /// How long a tap that delivers nothing is kept.
+    pub fn stalled_after(&self) -> Duration {
+        if self.silent == 0 { STALLED } else { RETAP[(self.silent - 1).min(RETAP.len() - 1)] }
+    }
+
     /// The open tap has heard sound.
     pub fn heard(&mut self) {
         self.heard = true;
         self.silent = 0;
     }
 
-    /// A tap was made again for silence: is it one in a row (log it quietly)?
-    pub fn silence(&mut self) -> bool {
+    /// A tap was made again because it was silent or dead: is it one in a row (log it quietly)?
+    pub fn again(&mut self) -> bool {
         self.silent += 1;
         self.silent > 1
     }
@@ -173,6 +203,7 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
     const R: Duration = RETAP[0];
+    const FRESH: Retaps = Retaps { heard: false, silent: 0 };
 
     /// The Engine with one process (pid 7, audio object 70), listened to and playing.
     fn seen() -> Seen {
@@ -188,19 +219,19 @@ mod tests {
     #[test]
     fn the_tap_follows_the_engine_playing() {
         let t0 = Instant::now();
-        assert_eq!(step(t0, &seen(), None, None, R), Step::Open);
+        assert_eq!(step(t0, &seen(), None, None, &FRESH), Step::Open);
         let tap = tapped(t0, t0 + 20 * S);
         let quiet = Seen { sounding: false, ..seen() };
         // paused: kept a little (a pause, the gap between songs)...
-        assert_eq!(step(t0 + 21 * S, &quiet, Some(&tap), Some(t0 + 20 * S), R), Step::Keep);
+        assert_eq!(step(t0 + 21 * S, &quiet, Some(&tap), Some(t0 + 20 * S), &FRESH), Step::Keep);
         // ...then closed
-        assert!(matches!(step(t0 + 20 * S + QUIET_CLOSE, &quiet, Some(&tap), Some(t0 + 20 * S), R), Step::Close(_)));
+        assert!(matches!(step(t0 + 20 * S + QUIET_CLOSE, &quiet, Some(&tap), Some(t0 + 20 * S), &FRESH), Step::Close(_)));
         // nothing is made while nothing plays, or before the Engine has opened audio
-        assert_eq!(step(t0, &quiet, None, Some(t0), R), Step::Keep);
-        assert_eq!(step(t0, &Seen { objects: vec![], ..seen() }, None, None, R), Step::Keep);
+        assert_eq!(step(t0, &quiet, None, Some(t0), &FRESH), Step::Keep);
+        assert_eq!(step(t0, &Seen { objects: vec![], ..seen() }, None, None, &FRESH), Step::Keep);
         // nobody listening, or the Engine gone: closed at once
-        assert!(matches!(step(t0 + 21 * S, &Seen { wanted: false, ..seen() }, Some(&tap), None, R), Step::Close(_)));
-        assert!(matches!(step(t0 + 21 * S, &Seen { pids: vec![], objects: vec![], ..seen() }, Some(&tap), None, R), Step::Close(_)));
+        assert!(matches!(step(t0 + 21 * S, &Seen { wanted: false, ..seen() }, Some(&tap), None, &FRESH), Step::Close(_)));
+        assert!(matches!(step(t0 + 21 * S, &Seen { pids: vec![], objects: vec![], ..seen() }, Some(&tap), None, &FRESH), Step::Close(_)));
     }
 
     /// Q243: a tap that stops delivering, or delivers only silence while the Engine plays out (after sleep and wake),
@@ -209,21 +240,21 @@ mod tests {
     fn a_tap_that_goes_dead_while_the_engine_plays_is_made_again() {
         let t0 = Instant::now();
         let healthy = tapped(t0, t0 + 30 * S);
-        assert_eq!(step(t0 + 30 * S + S / 2, &seen(), Some(&healthy), None, R), Step::Keep);
+        assert_eq!(step(t0 + 30 * S + S / 2, &seen(), Some(&healthy), None, &FRESH), Step::Keep);
         // the IO callback stopped
-        assert_eq!(step(t0 + 30 * S + STALLED, &seen(), Some(&healthy), None, R), Step::Reopen(Why::Stalled));
+        assert_eq!(step(t0 + 30 * S + STALLED, &seen(), Some(&healthy), None, &FRESH), Step::Reopen(Why::Stalled));
         // it runs, but only silence comes through
         let silent = Tapped { last_call: Some(t0 + 60 * S), last_sound: Some(t0 + 30 * S), ..healthy.clone() };
-        assert_eq!(step(t0 + 30 * S + R - S, &seen(), Some(&silent), None, R), Step::Keep, "a quiet passage is no reason");
-        assert_eq!(step(t0 + 30 * S + R, &seen(), Some(&silent), None, R), Step::Reopen(Why::Silence));
+        assert_eq!(step(t0 + 30 * S + R - S, &seen(), Some(&silent), None, &FRESH), Step::Keep, "a quiet passage is no reason");
+        assert_eq!(step(t0 + 30 * S + R, &seen(), Some(&silent), None, &FRESH), Step::Reopen(Why::Silence));
         // a tap that never heard anything counts from when it was made
         let never = Tapped { last_call: Some(t0 + 60 * S), last_sound: None, ..healthy.clone() };
-        assert_eq!(step(t0 + R, &seen(), Some(&never), None, R), Step::Reopen(Why::Silence));
+        assert_eq!(step(t0 + R, &seen(), Some(&never), None, &FRESH), Step::Reopen(Why::Silence));
         // the output's format changed (another device), or the tap is gone
         let moved = Tapped { rate_now: Some(44100.0), ..healthy.clone() };
-        assert_eq!(step(t0 + 30 * S, &seen(), Some(&moved), None, R), Step::Reopen(Why::Format));
+        assert_eq!(step(t0 + 30 * S, &seen(), Some(&moved), None, &FRESH), Step::Reopen(Why::Format));
         let gone = Tapped { rate_now: None, ..healthy.clone() };
-        assert_eq!(step(t0 + 30 * S, &seen(), Some(&gone), None, R), Step::Reopen(Why::Format));
+        assert_eq!(step(t0 + 30 * S, &seen(), Some(&gone), None, &FRESH), Step::Reopen(Why::Format));
     }
 
     /// #197 review: a muted Engine (the tap hears after the volume) is never made again for its silence; a dead tap
@@ -233,9 +264,9 @@ mod tests {
         let t0 = Instant::now();
         let muted = Seen { muted: true, ..seen() };
         let silent = Tapped { last_call: Some(t0 + 600 * S), last_sound: None, ..tapped(t0, t0) };
-        assert_eq!(step(t0 + 600 * S, &muted, Some(&silent), None, R), Step::Keep);
+        assert_eq!(step(t0 + 600 * S, &muted, Some(&silent), None, &FRESH), Step::Keep);
         let stalled = tapped(t0, t0);
-        assert_eq!(step(t0 + STALLED, &muted, Some(&stalled), None, R), Step::Reopen(Why::Stalled));
+        assert_eq!(step(t0 + STALLED, &muted, Some(&stalled), None, &FRESH), Step::Reopen(Why::Stalled));
     }
 
     /// #197 review: once something was heard, silence re-taps in a row wait longer each time (a quiet Engine), and
@@ -244,15 +275,15 @@ mod tests {
     fn silence_re_taps_back_off_once_something_was_heard() {
         let mut r = Retaps::default();
         assert_eq!(r.after(), RETAP[0]);
-        assert!(!r.silence());
-        assert!(r.silence(), "the second in a row is logged quietly");
+        assert!(!r.again());
+        assert!(r.again(), "the second in a row is logged quietly");
         assert_eq!(r.after(), RETAP[0], "never heard: the permission may come any moment");
         r.heard();
         assert_eq!(r.after(), RETAP[0]);
-        r.silence();
+        r.again();
         assert_eq!(r.after(), RETAP[1]);
-        r.silence();
-        r.silence();
+        r.again();
+        r.again();
         assert_eq!(r.after(), RETAP[2]);
         r.heard();
         assert_eq!(r.after(), RETAP[0]);
@@ -264,9 +295,9 @@ mod tests {
     fn new_engine_audio_is_tapped_again_but_helper_churn_is_not() {
         let t0 = Instant::now();
         let tap = tapped(t0, t0 + 5 * S);
-        assert_eq!(step(t0 + 5 * S, &Seen { pids: vec![8], objects: vec![80], ..seen() }, Some(&tap), None, R), Step::Reopen(Why::Processes));
-        assert_eq!(step(t0 + 5 * S, &Seen { objects: vec![70, 71], ..seen() }, Some(&tap), None, R), Step::Reopen(Why::Processes));
-        assert_eq!(step(t0 + 5 * S, &Seen { pids: vec![7, 9, 12], ..seen() }, Some(&tap), None, R), Step::Keep);
+        assert_eq!(step(t0 + 5 * S, &Seen { pids: vec![8], objects: vec![80], ..seen() }, Some(&tap), None, &FRESH), Step::Reopen(Why::Processes));
+        assert_eq!(step(t0 + 5 * S, &Seen { objects: vec![70, 71], ..seen() }, Some(&tap), None, &FRESH), Step::Reopen(Why::Processes));
+        assert_eq!(step(t0 + 5 * S, &Seen { pids: vec![7, 9, 12], ..seen() }, Some(&tap), None, &FRESH), Step::Keep);
     }
 
     /// Q197: the permission popup comes only after the Engine has played out a while in a row with nothing heard,
@@ -295,5 +326,38 @@ mod tests {
         let muted = Seen { muted: true, ..seen() };
         assert!(!(0..60).any(|_| w.second(hearable(&muted, true), false)));
         assert!(!hearable(&Seen { sounding: false, ..seen() }, true) && !hearable(&seen(), false) && hearable(&seen(), true));
+    }
+
+    /// #210: an output device that stays away: the first re-tap comes quickly, the next ones back off, sound resets.
+    #[test]
+    fn re_taps_of_a_dead_tap_back_off() {
+        let mut r = Retaps::default();
+        r.heard();
+        let mut waits = vec![];
+        for _ in 0..5 {
+            waits.push(r.stalled_after());
+            r.again();
+        }
+        assert_eq!(waits, [STALLED, RETAP[0], RETAP[1], RETAP[2], RETAP[2]]);
+        r.heard();
+        assert_eq!(r.stalled_after(), STALLED);
+    }
+
+    /// #198: Linux's capture starts again when it goes dead or deaf while the Engine's stream plays, never for a pause.
+    #[test]
+    fn a_capture_that_goes_dead_or_deaf_is_started_again() {
+        let t0 = Instant::now();
+        let c = Captured { opened: t0, sounding_since: Some(t0), muted: false, last_data: Some(t0 + 60 * S), last_sound: Some(t0 + 60 * S) };
+        assert_eq!(check(t0 + 61 * S, &c, &FRESH), None);
+        assert_eq!(check(t0 + 60 * S + STALLED, &c, &FRESH), Some(Why::Stalled));
+        let deaf = Captured { last_data: Some(t0 + 70 * S), ..c };
+        assert_eq!(check(t0 + 69 * S, &deaf, &FRESH), None, "a quiet passage");
+        assert_eq!(check(t0 + 70 * S, &deaf, &FRESH), Some(Why::Silence));
+        assert_eq!(check(t0 + 70 * S, &Captured { muted: true, ..deaf }, &FRESH), None);
+        // paused for an hour: kept, and just after it plays again the old times don't count
+        assert_eq!(check(t0 + 3600 * S, &Captured { sounding_since: None, ..c }, &FRESH), None);
+        let resumed = Captured { sounding_since: Some(t0 + 3600 * S), ..c };
+        assert_eq!(check(t0 + 3601 * S, &resumed, &FRESH), None);
+        assert_eq!(check(t0 + 3602 * S, &resumed, &FRESH), Some(Why::Stalled));
     }
 }

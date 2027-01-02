@@ -297,7 +297,7 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
             last_call: t.last_call(),
             last_sound: t.last_sound(),
         });
-        let what = step(now, &seen, tapped.as_ref(), quiet_since, retaps.after());
+        let what = step(now, &seen, tapped.as_ref(), quiet_since, &retaps);
         match what {
             Step::Keep => {}
             Step::Close(why) => {
@@ -305,8 +305,8 @@ pub async fn manage(hub: Arc<crate::Hub>, of: StreamOf, feed: Arc<crate::tap::Fe
                 open = None;
             }
             Step::Open | Step::Reopen(_) => {
-                // (a quiet Engine's silence re-taps in a row are only worth debug lines)
-                let repeat = matches!(what, Step::Reopen(Why::Silence)) && retaps.silence();
+                // (re-taps in a row, of a quiet Engine or while its output device is gone, are only worth debug lines)
+                let repeat = matches!(what, Step::Reopen(Why::Silence | Why::Stalled)) && retaps.again();
                 if let Step::Reopen(why) = what {
                     if repeat {
                         tracing::debug!("audio tap on {}: made again, {}", engine_name(of), why.text());

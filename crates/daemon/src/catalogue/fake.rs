@@ -199,7 +199,7 @@ pub fn spawn_fake(home: HomeFeed) -> (mpsc::Sender<CatCmd>, mpsc::Receiver<CatEv
                     }
                     v
                 }
-                CatCmd::Remote(_) | CatCmd::Engine(_) => vec![],
+                CatCmd::Remote(_) | CatCmd::Engine(_) | CatCmd::DeviceVolume { .. } => vec![],
                 CatCmd::Query { op, vars, reply } => {
                     let _ = reply.send(fake_query(&op, &vars, &home));
                     vec![]

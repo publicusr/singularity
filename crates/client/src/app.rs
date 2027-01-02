@@ -423,6 +423,8 @@ pub enum Hit {
     Chip(usize),
     /// a row in the device picker; the one after the last device is the Jam's
     DeviceRow(usize),
+    /// a device's volume bar in the patch bay, and where it is
+    DeviceVolume(usize, Rect),
     /// a recent search
     Recent(usize),
     /// a song in the search results
@@ -1491,6 +1493,7 @@ impl App {
             Action::SortAdded => self.sort(Col::Added),
             Action::SortDuration => self.sort(Col::Duration),
             Action::Devices | Action::Jam => {
+                self.patchbay.stay();
                 let sel = if a == Action::Jam { self.devices.len() } else { self.devices.iter().position(|d| d.active).unwrap_or(0) };
                 self.open_popup(Popup::Devices { sel, jam: a == Action::Jam });
                 if matches!(self.link, Link::Connected { .. }) {
@@ -2204,18 +2207,22 @@ impl App {
     }
 
     /// `Event::Devices`: the picker's highlight stays on its device, or on the Jam's row; if the device is gone, on the
-    /// one that took its place, never on the Jam's row.
+    /// one that took its place, never on the Jam's row. On the playing device (where it is when the picker opens) it goes
+    /// to the one that plays now: the list it opened with may be old.
     pub(crate) fn devices_event(&mut self, mut devices: Vec<singularity_proto::Device>) {
         crate::patchbay::in_order(&mut devices);
+        self.patchbay.keep_volume(&mut devices);
         let was = std::mem::replace(&mut self.devices, devices);
         self.patchbay.devices(&was, &self.devices);
         let Some(Popup::Devices { sel, jam }) = self.popup.as_mut() else { return };
         *jam = if was.is_empty() { *jam } else { *sel >= was.len() };
-        *sel = if *jam { self.devices.len() } else { crate::patchbay::follow(&was, &self.devices, *sel) };
+        let playing = self.devices.iter().position(|d| d.active).filter(|_| was.get(*sel).is_some_and(|d| d.active));
+        *sel = if *jam { self.devices.len() } else { playing.unwrap_or_else(|| crate::patchbay::follow(&was, &self.devices, *sel)) };
     }
 
     fn devices_key(&mut self, k: KeyEvent) {
         let n = self.devices.len();
+        self.patchbay.stay();
         let Some(Popup::Devices { sel, jam }) = self.popup.as_mut() else { return };
         match k.code {
             KeyCode::Up => *sel = sel.saturating_sub(1),
@@ -2233,17 +2240,28 @@ impl App {
         }
     }
 
-    /// Move playback to device `i` of the list (and close the picker); the row after the devices is the Jam's.
+    /// Move playback to device `i` of the list (and close the picker, a moment later where it shows the plug move,
+    /// Q313; at once if it's chosen again); the row after the devices is the Jam's.
     pub(crate) fn transfer_to(&mut self, i: usize) {
         if i == self.devices.len() {
             return self.jam_row();
         }
-        self.close_if_open(Modal::Devices);
-        let Some(d) = self.devices.get(i).cloned() else { return };
-        if d.active {
-            return self.say(format!("Already playing on {}", d.name));
+        let linger = self.is_open(Modal::Devices) && self.patchbay.pictured();
+        let Some(d) = self.devices.get(i).cloned() else { return self.close_if_open(Modal::Devices) };
+        if d.active || self.patchbay.is_asked(&d.id) {
+            self.close_if_open(Modal::Devices);
+            if d.active {
+                self.say(format!("Already playing on {}", d.name));
+            }
+            return;
         }
-        if self.send_ok(Command::Transfer { device_id: d.id.clone() }) {
+        let asked = self.send_ok(Command::Transfer { device_id: d.id.clone() });
+        if linger && asked {
+            self.patchbay.linger();
+        } else {
+            self.close_if_open(Modal::Devices);
+        }
+        if asked {
             self.patchbay.asked(&d.id);
             self.say(format!("Moving playback to {}", d.name));
         }
@@ -2882,7 +2900,7 @@ impl App {
     /// Whether something on screen is moving with the pointer or on its way somewhere (a Widget picked up with Enter
     /// moves with the keys only).
     pub fn moving_now(&self) -> bool {
-        crate::arrange::Arrange::moving_now(&self.gesture)
+        crate::arrange::Arrange::moving_now(&self.gesture) || matches!(self.gesture, Some(Gesture::Device(_)))
     }
 
     /// Called every frame: sends nudges once they've settled.
@@ -2946,6 +2964,7 @@ impl App {
         if self.nudge.due.is_some_and(|d| Instant::now() >= d) {
             self.flush_nudge();
         }
+        self.patchbay_tick();
         self.demo_tick();
     }
 
@@ -3087,7 +3106,7 @@ impl App {
         let bar = self.player_rect();
         let on_bar = self.gesture.scrub().is_some() || m.column >= bar.x && m.column < bar.right() && m.row >= bar.y && m.row < bar.bottom();
         if let Some(modal) = self.modal().filter(|&md| !(md == Modal::Arrange && on_bar && !crate::arrange::Arrange::holding(&self.gesture))) {
-            return self.modal_pointer(modal, m, coarse);
+            return self.modal_pointer(modal, m, fx, precise);
         }
         // a song held in the queue popup, which has closed (another popup took its place, a key closed it): the drag
         // aimed at a list that's gone, so it ends without moving anything
@@ -3272,10 +3291,9 @@ impl App {
                         self.open_link(&l);
                     }
                     // the patch bay's (the popup's are `modal_pointer`'s)
-                    Some(Hit::DeviceRow(i)) => {
+                    Some(h @ (Hit::DeviceRow(_) | Hit::DeviceVolume(..))) => {
                         self.focus_on(Widget::PatchBay);
-                        self.patchbay.sel = i;
-                        self.transfer_to(i);
+                        self.device_press(h, m, fx, precise);
                     }
                     Some(Hit::Chip(i)) => {
                         if let Some(s) = self.searching_mut() {
@@ -3362,10 +3380,15 @@ impl App {
                     self.gesture = Some(Gesture::Queue(crate::queue::target(self, d, m.row)));
                 }
                 Some(Gesture::Row(_)) => self.drag_row_to(m.row),
+                Some(Gesture::Device(_)) => self.device_drag(m, fx, coarse),
                 Some(Gesture::Divider(_)) => self.arrange_route(m, coarse),
                 Some(Gesture::Carry(_)) | None => {}
             },
             MouseEventKind::Up(_) => match self.gesture.take() {
+                g @ Some(Gesture::Device(_)) => {
+                    self.gesture = g;
+                    self.device_release(m);
+                }
                 g @ Some(Gesture::Divider(_)) => {
                     self.gesture = g;
                     self.arrange_route(m, coarse);
@@ -3412,7 +3435,7 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
-            Hit::DeviceRow(i) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
+            Hit::DeviceRow(i) | Hit::DeviceVolume(i, _) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
             Hit::Track(vi) if home => {
                 if let Some(v) = self.list_view_mut() {
                     v.sel = vi;
@@ -3752,7 +3775,8 @@ impl App {
     /// (outside, they close the popups that can be closed by a click), and drags, right clicks and sideways wheels
     /// do nothing, but in the library and queue popups, which are their Panes' lists: a right click on a row opens its
     /// menu, and the queue's songs are dragged into a new order.
-    fn modal_pointer(&mut self, modal: Modal, m: MouseEvent, coarse: bool) {
+    fn modal_pointer(&mut self, modal: Modal, m: MouseEvent, fx: f64, precise: bool) {
+        let coarse = m.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
         // Arrange mode is the Panes' own layer: its gestures are the arranging ones (`arrange.rs`)
         if modal == Modal::Arrange {
             return self.arrange_route(m, coarse);
@@ -3765,6 +3789,8 @@ impl App {
                 (Modal::Queue, Some(Hit::QueueRow(i))) => self.open_queue_menu(i, Some((m.column, m.row))),
                 _ => {}
             },
+            MouseEventKind::Drag(MouseButton::Left) if modal == Modal::Devices => self.device_drag(m, fx, coarse),
+            MouseEventKind::Up(_) if modal == Modal::Devices && matches!(self.gesture, Some(Gesture::Device(_))) => self.device_release(m),
             MouseEventKind::Drag(MouseButton::Left) if modal == Modal::Queue => {
                 if let Some(d) = self.gesture.queue().cloned() {
                     self.gesture = Some(Gesture::Queue(crate::queue::target(self, d, m.row)));
@@ -3811,7 +3837,7 @@ impl App {
                         _ => self.close_if_open(Modal::Menu),
                     },
                     Modal::Devices => match hit {
-                        Some(Hit::DeviceRow(i)) => self.transfer_to(i),
+                        Some(h @ (Hit::DeviceRow(_) | Hit::DeviceVolume(..))) => self.device_press(h, m, fx, precise),
                         _ => self.close_if_open(Modal::Devices),
                     },
                     Modal::Palette => match hit {
