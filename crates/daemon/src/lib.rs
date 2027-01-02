@@ -1518,6 +1518,35 @@ mod tests {
         }
     }
 
+    /// Run by `tools/tap-relink.sh`: 3 kHz is the Engine, 200 Hz the microphone. The Engine plays 7 s, its stream is
+    /// gone for 7 s, then it plays on a new one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn the_tap_follows_the_engines_stream() {
+        let hub = test_hub();
+        hub.now().engine(PlaybackState { status: proto::PlayStatus::Playing, volume: 66, ..Default::default() });
+        hub.spectrum_listeners.store(1, std::sync::atomic::Ordering::SeqCst);
+        let mut frames = hub.spectrum.subscribe();
+        tokio::spawn(tap::run(hub.clone(), tap::TapSource::PipeWire(tap::StreamOf::Soloist)));
+        // per second: frames of the Engine, frames of the microphone
+        let mut heard = [[0u32; 2]; 21];
+        let began = std::time::Instant::now();
+        while let Some(left) = std::time::Duration::from_secs(21).checked_sub(began.elapsed()) {
+            match tokio::time::timeout(left, frames.recv()).await {
+                Ok(Ok(f)) if f.level > 0 => {
+                    let top = (0..f.bands.len()).max_by_key(|b| f.bands[*b]).unwrap();
+                    heard[(began.elapsed().as_secs() as usize).min(20)][usize::from(top < 32)] += 1;
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                _ => {}
+            }
+        }
+        println!("second: Engine, microphone frames\n{}", heard.iter().enumerate().map(|(s, h)| format!("{s:>4}: {:>3} {:>3}\n", h[0], h[1])).collect::<String>());
+        assert!(heard[..6].iter().map(|h| h[0]).sum::<u32>() > 60, "the first stream is heard");
+        assert_eq!(heard.iter().map(|h| h[1]).sum::<u32>(), 0, "the microphone never is");
+        assert!(heard[18..].iter().map(|h| h[0]).sum::<u32>() > 60, "the new stream is heard within 4 s");
+    }
+
     fn test_hub() -> Arc<Hub> {
         let (events, _) = broadcast::channel(8);
         let (commands, _) = mpsc::channel(4);

@@ -362,11 +362,16 @@ struct Ear {
     an: Analyzer,
     scope: scope::Sampler,
     volume: Option<u8>,
+    /// when samples last came
+    last: Option<std::time::Instant>,
 }
+
+/// Samples come in packets, some of them late: only a gap this long is silence (or the music gets holes in it).
+const GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl Ear {
     fn new() -> Ear {
-        Ear { an: Analyzer::new(), scope: Default::default(), volume: None }
+        Ear { an: Analyzer::new(), scope: Default::default(), volume: None, last: None }
     }
 
     /// Does any Client want frames (of either kind)?
@@ -385,6 +390,7 @@ impl Ear {
 
     /// Interleaved stereo at 44.1 kHz: the frames it completes go out.
     fn hear(&mut self, hub: &crate::Hub, stereo: &[f32]) {
+        self.last = Some(std::time::Instant::now());
         for f in self.an.push(stereo) {
             let _ = hub.spectrum.send(f);
         }
@@ -403,6 +409,9 @@ impl Ear {
 
     /// One frame period without sound (see [`Analyzer::silence`]): nothing once the clearing frames are out.
     fn silence(&mut self, hub: &crate::Hub) {
+        if self.last.is_some_and(|t| t.elapsed() < GAP) {
+            return;
+        }
         for f in self.an.silence() {
             let _ = hub.spectrum.send(f);
             self.sample(hub, &[0.0; HOP * 2]);
@@ -428,6 +437,7 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
     };
     use std::sync::atomic::Ordering;
     let mut ear = Ear::new();
+    let mut retaps = life::Retaps::default();
     loop {
         while !Ear::wanted(&hub) {
             hub.spectrum_wake.notified().await;
@@ -482,7 +492,7 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
                 tokio::time::sleep(wait).await;
             }
             TapSource::PipeWire(of) => {
-                if let Err(e) = capture(&hub, &mut ear, *of).await {
+                if let Err(e) = capture(&hub, &mut ear, *of, &mut retaps).await {
                     tracing::debug!("audio tap: {e}");
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 }
@@ -491,8 +501,25 @@ pub async fn run(hub: Arc<crate::Hub>, source: TapSource) {
     }
 }
 
-/// How often a quiet tap checks that its stream is still the Engine's current one.
+/// How often the tap checks that its stream is still the Engine's current one: while it's quiet, and while it hears
+/// sound (which may not be the Engine's: a capture can be moved to another source).
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+const RECHECK_SOUNDING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `parec`'s arguments for the stream `idx`. Without `node.dont-fallback`, WirePlumber moves the capture to the default
+/// source, usually the microphone, once the Engine closes its stream: the Widgets then moved to the room and never came
+/// back to the music. With it, `parec` ends and the tap looks for the new stream.
+fn parec_args(idx: u64) -> Vec<String> {
+    let mut args = vec![format!("--monitor-stream={idx}")];
+    args.extend(["--format=float32le", "--rate=44100", "--channels=2", "--raw", "--latency-msec=30", "--client-name=singularity-tap", "--property=node.dont-fallback=true"].map(String::from));
+    args
+}
+
+/// Is the stream `idx` playing out, and can it only be silent (muted)?
+fn stream_state(sink_inputs: &serde_json::Value, idx: u64) -> (bool, bool) {
+    let si = sink_inputs.as_array().and_then(|a| a.iter().find(|si| si["index"].as_u64() == Some(idx)));
+    si.map_or((false, false), |si| (si["corked"].as_bool() == Some(false), si["mute"].as_bool() == Some(true)))
+}
 
 /// `pactl -f json list sink-inputs`, or None when pactl can't be run or answers something else.
 async fn list_sink_inputs() -> Option<serde_json::Value> {
@@ -506,13 +533,15 @@ pub fn is_current_stream(sink_inputs: &serde_json::Value, of: StreamOf, idx: u64
     find_engine_stream(sink_inputs, of) == Some(idx)
 }
 
-/// Capture the Engine's stream until it ends or nobody listens any more.
-async fn capture(hub: &crate::Hub, ear: &mut Ear, of: StreamOf) -> anyhow::Result<()> {
+/// Capture the Engine's stream until it ends, a newer one replaces it, the capture goes dead or deaf (#198), or nobody
+/// listens any more.
+async fn capture(hub: &crate::Hub, ear: &mut Ear, of: StreamOf, retaps: &mut life::Retaps) -> anyhow::Result<()> {
+    use std::time::Instant;
     use tokio::io::AsyncReadExt;
     let idx = find_engine_stream(&list_sink_inputs().await.ok_or_else(|| anyhow::anyhow!("pactl gave no sink-inputs"))?, of).ok_or_else(|| anyhow::anyhow!("no Engine stream in PipeWire yet"))?;
     tracing::info!("audio tap on PipeWire stream #{idx}");
     let mut child = crate::programs::tokio_command(crate::programs::Tool::Parec.path()?)
-        .args([&format!("--monitor-stream={idx}"), "--format=float32le", "--rate=44100", "--channels=2", "--raw", "--latency-msec=30", "--client-name=singularity-tap"])
+        .args(parec_args(idx))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -520,38 +549,55 @@ async fn capture(hub: &crate::Hub, ear: &mut Ear, of: StreamOf) -> anyhow::Resul
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("parec has no stdout"))?;
     let mut bytes = vec![0u8; HOP * 8];
     let mut have = 0;
-    let mut last_check = std::time::Instant::now();
+    let mut seen = life::Captured { opened: Instant::now(), sounding_since: None, muted: false, last_data: None, last_sound: None };
+    let mut last_check = Instant::now();
     while Ear::wanted(hub) {
-        let n = match tokio::time::timeout(ear.patience(), stdout.read(&mut bytes[have..])).await {
-            Ok(r) => r?,
+        match tokio::time::timeout(ear.patience(), stdout.read(&mut bytes[have..])).await {
             // paused: no data, but keep the stream open (and let the bars fall)
-            Err(_) => {
-                ear.silence(hub);
-                // The Engine drops its PipeWire stream when a play fails (Soloist's "Destroyed audio driver") and
-                // opens a new one for the next track, but parec on the old, dead one never ends: it just goes
-                // quiet. So while it's quiet, look for a newer stream now and then and re-attach to it.
-                if last_check.elapsed() >= RECHECK {
-                    last_check = std::time::Instant::now();
-                    if let Some(list) = list_sink_inputs().await
-                        && !is_current_stream(&list, of, idx)
-                    {
-                        tracing::info!("audio tap: stream #{idx} is gone, looking again");
-                        return Ok(());
-                    }
+            Err(_) => ear.silence(hub),
+            Ok(n) => {
+                let n = n?;
+                if n == 0 {
+                    anyhow::bail!("the Engine stream ended");
                 }
-                continue;
+                have += n;
+                let whole = have - have % 8;
+                let samples: Vec<f32> = bytes[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+                bytes.copy_within(whole..have, 0);
+                have -= whole;
+                seen.last_data = Some(Instant::now());
+                if samples.iter().any(|s| s.abs() > 1e-4) {
+                    seen.last_sound = seen.last_data;
+                    retaps.heard();
+                }
+                ear.at_volume(hub.playback().volume);
+                ear.hear(hub, &samples);
             }
-        };
-        if n == 0 {
-            anyhow::bail!("the Engine stream ended");
         }
-        have += n;
-        let whole = have - have % 8;
-        let samples: Vec<f32> = bytes[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        bytes.copy_within(whole..have, 0);
-        have -= whole;
-        ear.at_volume(hub.playback().volume);
-        ear.hear(hub, &samples);
+        // The Engine drops its PipeWire stream when a play fails (Soloist's "Destroyed audio driver") or it restarts,
+        // and opens a new one for the next track. The capture of the old one may go quiet, or carry something else, so
+        // look at the streams now and then whatever comes in.
+        let sounding = seen.last_sound.is_some_and(|t| t.elapsed() < RECHECK);
+        if last_check.elapsed() < if sounding { RECHECK_SOUNDING } else { RECHECK } {
+            continue;
+        }
+        last_check = Instant::now();
+        let Some(list) = list_sink_inputs().await else { continue };
+        if !is_current_stream(&list, of, idx) {
+            tracing::info!("audio tap: stream #{idx} is gone, looking again");
+            return Ok(());
+        }
+        let (plays, muted) = stream_state(&list, idx);
+        seen.sounding_since = if plays { seen.sounding_since.or(Some(last_check)) } else { None };
+        seen.muted = muted || hub.playback().volume == 0;
+        if let Some(why) = life::check(Instant::now(), &seen, retaps) {
+            if retaps.again() {
+                tracing::debug!("audio tap: started again, {}", why.text());
+            } else {
+                tracing::info!("audio tap: started again, {}", why.text());
+            }
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -687,6 +733,15 @@ mod tests {
         assert!(!is_current_stream(&serde_json::json!([]), StreamOf::Soloist, 9), "gone");
         let newer = serde_json::json!([{"index": 12, "properties": {"application.name": "Spotify", "application.process.binary": "soloist"}}]);
         assert!(!is_current_stream(&newer, StreamOf::Soloist, 9), "replaced by #12");
+    }
+
+    /// The capture never moves to the microphone when the Engine closes its stream (see `parec_args`).
+    #[test]
+    fn the_capture_stays_on_its_stream() {
+        let args = parec_args(9);
+        assert!(args.contains(&"--monitor-stream=9".to_string()) && args.contains(&"--property=node.dont-fallback=true".to_string()));
+        let v = serde_json::json!([{"index": 9, "corked": false, "mute": false}, {"index": 10, "corked": true, "mute": true}]);
+        assert_eq!((stream_state(&v, 9), stream_state(&v, 10), stream_state(&v, 11)), ((true, false), (false, true), (false, false)));
     }
 
     #[tokio::test]
