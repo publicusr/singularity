@@ -2078,7 +2078,8 @@ def widget_cost(env, out):
     titles = {"contour": "contour", "scope": "osc", "glow": "glow", "fft": "fft", "stream": "stream", "sand": "sand", "starchart": "star chart"}
     for name in os.environ.get("PTY_WIDGETS", "sand,contour,glow,stream").split(","):
         for size in os.environ.get("PTY_SIZES", "48x18,92x36").split(","):
-            a = Alone(env, name, titles.get(name, name), size)
+            _, slot, title, extra = next((w for w in WIDGETS if w[0] == name), (name, name, titles.get(name, name), ""))
+            a = Alone(env, slot, title, size, extra)
             a.t.send(b" ", 4.0)
             one = over(a.t)
             a.t.send(b" ", 5.0)

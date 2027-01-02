@@ -375,7 +375,8 @@ fn panes(f: &mut Frame, plan: &ScreenPlan, app: &mut App, th: &Theme) {
     }
     // space bends around the hole: neighbouring border lines curve toward it
     if let Some(hole) = app.hole_at {
-        crate::visual::well::bend_borders(f.buffer_mut(), plan.rows.body, hole, app.hole.bass());
+        let lyrics: Vec<Rect> = plan.panes.iter().filter(|p| p.pane.widget == Some(Widget::Lyrics)).map(|p| p.rect.inner(ratatui::layout::Margin::new(1, 1))).collect();
+        crate::visual::well::bend_borders(f.buffer_mut(), plan.rows.body, hole, app.hole.bass(), &lyrics);
     }
     // the border under the pointer (or being dragged) lights up: it can be grabbed to resize
     if let Some(d) = app.grip_lit().and_then(|i| plan.dividers.get(i)) {

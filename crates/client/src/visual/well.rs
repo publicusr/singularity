@@ -180,8 +180,9 @@ fn segments(ch: char) -> Option<[bool; 4]> {
 }
 
 /// Bend the border lines near the hole toward it. `body` bounds the effect; the well itself is left alone, with a
-/// one-cell moat so neighbours bow toward it without touching it.
-pub fn bend_borders(buf: &mut Buffer, body: Rect, hole: Hole, bass: f32) {
+/// one-cell moat so neighbours bow toward it without touching it. Lines inside `straight` stay as they are: the lyrics'
+/// bar is there to be read by.
+pub fn bend_borders(buf: &mut Buffer, body: Rect, hole: Hole, bass: f32, straight: &[Rect]) {
     let well = hole.well;
     // gravity reaches about one well-size out; the pull breathes gently with the bass
     let falloff = (well.width as f32).hypot(well.height as f32 * 2.0) * 0.55;
@@ -202,7 +203,7 @@ pub fn bend_borders(buf: &mut Buffer, body: Rect, hole: Hole, bass: f32) {
     let mut pts: Vec<(f32, f32, Color, bool)> = vec![];
     for y in y0..y1 {
         for x in x0..x1 {
-            if inside(x, y, well) {
+            if inside(x, y, well) || straight.iter().any(|r| inside(x, y, *r)) {
                 continue;
             }
             let Some(cell) = buf.cell_mut((x, y)) else { continue };
@@ -287,8 +288,10 @@ mod tests {
             buf.set_string(20, y, "│", Style::default());
         }
         buf.set_string(10, 9, "Daily Mix", Style::default());
+        (8..12).for_each(|y| buf.set_string(45, y, "│", Style::default()));
         let well = Rect::new(22, 5, 20, 10);
-        bend_borders(&mut buf, area, Hole { well, cx: 32.0, cy: 10.0 }, 0.5);
+        bend_borders(&mut buf, area, Hole { well, cx: 32.0, cy: 10.0 }, 0.5, &[Rect::new(44, 8, 10, 4)]);
+        assert!((8..12).all(|y| buf[(45, y)].symbol() == "│"), "a line in a part kept straight");
         assert_eq!((10..19).map(|x| buf[(x, 9)].symbol().to_string()).collect::<String>(), "Daily Mix", "text is untouched");
         // near the hole the straight line became braille, bowed toward it; far away it stays a line
         let row = |y: u16| (0..60).map(|x| buf[(x, y)].symbol().chars().next().unwrap()).collect::<Vec<char>>();

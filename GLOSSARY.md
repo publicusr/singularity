@@ -374,8 +374,8 @@ The queue drawn as a departure board: the time each song starts, and when the qu
 _Avoid_: timetable, schedule
 
 **Record**:
-The album playing drawn as a record, a ring a song, its cover the label. A look of the `nowplaying` Widget
-(`[nowplaying] look`).
+The album playing drawn as the matter round a black hole: the cover ground into grains, a ring a song, each falling in
+as it plays. A look of the `nowplaying` Widget (`[nowplaying] look`).
 _Avoid_: vinyl, turntable, disc (the drawn picture only)
 
 **Preset**:

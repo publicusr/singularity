@@ -3382,7 +3382,7 @@ impl App {
                         self.focus_on(Widget::Presets);
                         if std::mem::take(&mut self.presets.storing) { self.preset_store(i) } else { self.preset_press(i) }
                     }
-                    // a song of the record: a click highlights it, a second one puts the needle there
+                    // a song of the record: a click highlights it, a second one plays it
                     Some(h @ (Hit::RecordRow(_) | Hit::Disc)) => {
                         self.focus_on(Widget::NowPlaying);
                         let i = if let Hit::RecordRow(i) = h { Some(i) } else { self.record_ring(m.column, m.row) };

@@ -33,13 +33,13 @@ fn plays(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<(u32, String)> {
 }
 
 #[test]
-fn flat_it_has_a_line_a_song_and_says_where_the_music_is() {
+fn every_size_says_the_song_and_how_long_it_has_left() {
     for (w, h) in [(14, 2), (22, 6), (22, 28), (46, 16), (90, 34)] {
         let (mut a, _rx) = playing(9);
         let s = drawn(&mut a, w, h);
         assert!(s.contains("Song 3") && (h < 4 || s.contains("−3:30")), "{w}x{h}\n{s}");
-        assert_eq!(h >= 10, s.contains("Song 9"), "{w}x{h}\n{s}");
-        assert!(h < 6 || s.contains("Salt"), "{w}x{h}\n{s}");
+        assert_eq!(w >= 72 || h == 28, s.contains("Song 9"), "{w}x{h}\n{s}");
+        assert_eq!(h >= 4, s.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)), "{w}x{h}: the disc in braille\n{s}");
     }
     let (mut a, _rx) = playing(9);
     a.playback = Default::default();
@@ -78,36 +78,32 @@ fn keys_and_clicks_put_the_needle_on_a_song() {
 }
 
 #[test]
-fn the_disc_is_sent_once_and_only_the_label_turns_while_music_plays() {
+fn it_turns_while_music_plays_and_paused_nothing_is_sent() {
     let (mut a, _rx) = playing(9);
     with_pictures(&mut a);
     let mut sink = vec![];
     let mut sent = |a: &mut App| {
+        std::thread::sleep(std::time::Duration::from_millis(40));
         a.hits.clear();
         let s = drawn(a, 46, 16);
         sink.clear();
         a.kitty.as_mut().unwrap().flush(&mut sink).unwrap();
-        (s, sink.windows(4).filter(|w| *w == b"a=t,").count())
+        (s, sink.windows(4).filter(|w| *w == b"a=T,").count())
     };
     let (s, first) = sent(&mut a);
-    assert_eq!(first, 3, "disc, label, arm");
+    assert_eq!((first, sent(&mut a).1), (1, 1));
     assert!(s.contains("Salt") && s.contains("3 −3:30"), "{s}");
     // where the rings are, a click finds their songs: the outermost is the first
-    let (cx, cy, rx, _) = a.record.disc.unwrap();
-    let songs: Vec<usize> = ((cx - rx).ceil() as u16..cx as u16).filter_map(|x| a.record_ring(x, cy as u16)).collect();
-    assert!(songs[0] == 0 && *songs.last().unwrap() >= 7 && songs.is_sorted(), "{songs:?}");
-    assert_eq!(a.record_ring(cx as u16, cy as u16), None, "the label is no song");
-    a.record.turned = 0.5;
-    assert_eq!(sent(&mut a).1, 1, "the label alone");
-    // paused: the arm goes up, then nothing is sent, however long
+    let (r, place, (cw, ch)) = a.record.disc.unwrap();
+    let (cx, cy) = (r.x + (place.x / cw) as u16, r.y + (place.y / ch) as u16);
+    let songs: Vec<usize> = (r.x..cx).filter_map(|x| a.record_ring(x, cy)).collect();
+    assert!(songs[0] <= 1 && *songs.last().unwrap() >= 7 && songs.is_sorted(), "{songs:?}");
+    assert_eq!(a.record_ring(cx, cy), None, "the hole is no song");
     a.playback.status = PlayStatus::Paused;
     a.playback.speed = 0.0;
-    assert_eq!(sent(&mut a).1, 1);
+    sent(&mut a);
     let at = a.record.turned;
-    for _ in 0..5 {
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        assert_eq!(sent(&mut a).1, 0);
-    }
+    (0..5).for_each(|_| assert_eq!(sent(&mut a).1, 0));
     assert_eq!(a.record.turned, at);
 }
 

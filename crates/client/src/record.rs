@@ -1,19 +1,18 @@
-//! The album playing as a record (D104): a look of the now playing Widget (`[nowplaying] look`). Every song is a ring as
-//! wide as the song is long, the one playing lit up to where the needle is; the cover is the label, and turns while
-//! music plays. Paused, the arm is up and nothing moves. Without pictures there is no disc: the album lies flat, a line
-//! a song, as long as the song.
+//! The album playing as a record (D104): a look of the now playing Widget (`[nowplaying] look`). It is the matter round a
+//! black hole: the cover ground into grains, a ring a song, as wide as the song is long. The song playing comes loose
+//! from its ring's outer edge and falls in, and trembles with the sound; at the album's end only the hole is left.
+//! Paused, nothing moves. In a Pane too small for it, the song and its line.
 
-mod disc;
+mod matter;
 
 use crate::app::{App, Hit};
-use crate::gfx::ImageKey;
 use crate::house::{self, clip};
 use crate::pace::Steps;
 use crate::pane::Widget;
 use crate::peeks::Look;
 use crate::theme::Theme;
 use crate::ui::{blank, text};
-use disc::{Groove, LABEL};
+use matter::{Matter, Now, Place};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -22,10 +21,10 @@ use singularity_config::NowPlayingLook;
 use singularity_proto::{Command, Item, PlayStatus};
 use std::time::Instant;
 
-/// The pictures of one turn of the label.
-const STEPS: u32 = 36;
-/// Seconds a turn takes: 33⅓ a minute.
-const TURN: f32 = 1.8;
+/// Its Visual's id on the pixel tier (the hole is 1, the idle takeover 2, glow 3, karaoke's ball 4, sand 5).
+const RECORD_ID: u32 = 6;
+/// The parts the sound is split into.
+const PARTS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Song {
@@ -37,8 +36,15 @@ struct Song {
 #[derive(Default)]
 pub struct State {
     steps: Steps,
-    /// how far the label has turned, in turns
+    /// how long it has turned, in seconds of music
     turned: f32,
+    /// the sound's parts, eased (0..=1), and a beat fading
+    sound: [f32; PARTS],
+    beat: f32,
+    matter: Matter,
+    /// what the grains were ground for, and what the picture on screen shows
+    ground: String,
+    shown_as: String,
     /// the album's songs, and which album
     album: String,
     songs: Vec<Song>,
@@ -49,8 +55,8 @@ pub struct State {
     /// the first song listed, and how many are
     top: usize,
     shown: usize,
-    /// where the disc was drawn, in cells: its centre, and its radius across and down
-    disc: Option<(f64, f64, f64, f64)>,
+    /// where the disc was drawn: its picture's corner in cells, its place in it, and a cell in its texels
+    disc: Option<(Rect, Place, (f32, f32))>,
 }
 
 /// Whether now playing is a record.
@@ -109,9 +115,9 @@ impl App {
 
     /// The song whose ring is under the cell at `x`, `y`.
     pub(crate) fn record_ring(&self, x: u16, y: u16) -> Option<usize> {
-        let (cx, cy, rx, ry) = self.record.disc?;
-        let r = ((x as f64 + 0.5 - cx) / rx).hypot((y as f64 + 0.5 - cy) / ry) as f32;
-        disc::grooves(self.record.songs.iter().map(|s| s.ms)).iter().enumerate().position(|(i, g)| (r <= g.outer || i == 0 && r <= 1.0) && r > g.inner)
+        let (r, place, (cw, ch)) = self.record.disc?;
+        let out = place.out((x.saturating_sub(r.x) as f32 + 0.5) * cw, (y.saturating_sub(r.y) as f32 + 0.5) * ch);
+        matter::rings(self.record.songs.iter().map(|s| s.ms)).iter().enumerate().position(|(i, g)| (out <= g.outer || i == 0 && out <= 1.06) && out > g.inner)
     }
 
     /// The songs of the album playing; true while they are on their way.
@@ -143,9 +149,6 @@ impl App {
 struct Plan {
     /// the cells the disc's picture covers
     disc: Rect,
-    /// the disc's centre in its picture, and its radius, in pixels
-    at: (f64, f64),
-    radius: f64,
     words: Rect,
     /// the album's songs are listed beside it
     lists: bool,
@@ -154,28 +157,23 @@ struct Plan {
 impl Plan {
     fn of(r: Rect, (cw, ch): (f64, f64)) -> Option<Plan> {
         let (w, h) = (r.width as f64 * cw, r.height as f64 * ch);
-        // short: the right half of the disc at the left edge
+        // the rows a disc `dw` cells wide takes, in the middle of `rows`
+        let rows = |dw: u16, rows: u16| ((dw as f64 * cw * matter::TALL as f64 / ch).ceil() as u16).clamp(1, rows);
+        let beside = |dw: u16, gap: u16, lists| Plan { disc: Rect { y: r.y + (r.height - rows(dw, r.height)) / 2, width: dw, height: rows(dw, r.height), ..r }, words: Rect { x: r.x + dw + gap, width: r.width - dw - gap, ..r }, lists };
+        // short: a small disc at the left
         if r.height < 9 {
-            let radius = h / 2.0 * 0.98;
-            let dw = (radius * 1.12 / cw).ceil() as u16 + 1;
-            (r.height >= 3 && dw + 9 <= r.width).then_some(())?;
-            return Some(Plan { disc: Rect { width: dw, ..r }, at: (radius * 0.02, h / 2.0), radius, words: Rect { x: r.x + dw + 1, width: r.width - dw - 1, ..r }, lists: false });
+            let dw = ((h * 1.7 / cw) as u16).min(r.width.saturating_sub(10));
+            return (r.height >= 3 && dw as f64 * cw >= h * 0.8).then(|| beside(dw, 1, false));
         }
-        // wide: the whole disc, the words (the songs, where there is room) beside it
-        let words = if r.width >= 72 && r.height >= 14 { 26 } else { 14 };
-        if r.width as f64 * cw >= h * 0.75 + words as f64 * cw {
-            let side = h.min((r.width - words - 1) as f64 * cw);
-            let dw = (side / cw).ceil() as u16;
-            let x = r.x + dw + if words > 14 { 3 } else { 1 };
-            let radius = side / 2.0 * 0.985;
-            return Some(Plan { disc: Rect { width: dw, ..r }, at: (side / 2.0, h / 2.0), radius, words: Rect { x, width: r.right() - x, ..r }, lists: words > 14 });
+        // wide: the words (the songs, where there is room) beside it
+        let (words, gap) = if r.width >= 72 && r.height >= 14 { (26, 3) } else { (14, 1) };
+        if w >= h * 0.8 + (words + gap) as f64 * cw {
+            let dw = ((h * 1.95 / cw) as u16).min(r.width - words - gap);
+            return Some(beside(dw, gap, words > 14));
         }
         // tall: the disc on top, the words under it
-        let side = w.min(h - 7.0 * ch);
-        (side >= 4.0 * ch).then_some(())?;
-        let dh = (side / ch).ceil() as u16;
-        let words = Rect { y: r.y + dh + 1, height: r.height - dh - 1, ..r };
-        Some(Plan { disc: Rect { height: dh, ..r }, at: (w / 2.0, dh as f64 * ch / 2.0), radius: side / 2.0 * 0.985, words, lists: false })
+        let dh = rows(r.width, r.height.saturating_sub(7));
+        (dh >= 3 && r.height >= dh + 7).then(|| Plan { disc: Rect { height: dh, ..r }, words: Rect { y: r.y + dh + 1, height: r.height - dh - 1, ..r }, lists: r.width >= 20 && r.height >= dh + 12 })
     }
 }
 
@@ -193,19 +191,12 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         return house::empty(buf, pane, "loading…", th);
     }
     let live = app.playback.status == PlayStatus::Playing;
-    let now = Instant::now();
-    if let Some(dt) = app.record.steps.next(now)
-        && live
-    {
-        // (one drawn again after a while away turns on from where it was)
-        app.record.turned = (app.record.turned + dt.min(0.2) / TURN).fract();
-    }
+    let dt = app.record.steps.next(Instant::now());
     let playing = app.record_playing().unwrap_or(0);
     let at = app.playback.position_at(singularity_proto::now_ms());
     let left = format!("−{}", house::time(item.duration_ms.saturating_sub(at)));
-    let plan = app.pixel_over_for(r).and_then(|px| Some((px, Plan::of(r, px)?)));
-    let Some((px, plan)) = plan else { return flat(buf, pane, r, app, &item, playing, at, &left, th) };
-    picture(&plan, px, app, &item, playing, at, live, th);
+    let Some(plan) = Plan::of(r, app.cell_px.unwrap_or((8.0, 16.0))) else { return small(buf, r, app, &item, playing, at, &left, th) };
+    disc(buf, plan.disc, app, &item, playing, at, live, dt, th);
     app.hit(plan.disc, Hit::Disc);
 
     let (x, w) = (plan.words.x, plan.words.width);
@@ -232,6 +223,7 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     let room = if tall { 3 } else { words.height.saturating_sub(2).clamp(1, 3) };
     let n = (lines.len() as u16).min(room);
     let top = if tall { foot.saturating_sub(1 + n) } else { words.y };
+    app.hit(Rect { y: top, height: n, ..words }, Hit::RecordRow(if picked { sel } else { playing }));
     for (k, line) in lines.iter().take(n as usize).enumerate() {
         let line = if k as u16 + 1 == n && lines.len() as u16 > n { clip(&lines[k..].join(" "), w).into_owned() } else { clip(line, w).into_owned() };
         text(buf, x, top + k as u16, w, &line, th.s(colour).add_modifier(bold));
@@ -261,45 +253,95 @@ fn adds_up(songs: &[Song]) -> String {
     if songs.iter().any(|s| s.ms == 0) { count } else { format!("{count} · {}", crate::stats::fmt_minutes((songs.iter().map(|s| s.ms).sum::<u64>() / 60_000).max(1) as u32)) }
 }
 
-/// The disc, the label on it and the arm over it, each a picture of its own: the disc is sent once a song, the label
-/// `STEPS` times, the arm (with the part of the ring already played) when it has moved a pixel.
+/// The disc in `r`, `dt` seconds after the last step (None: as it was): one small picture, a texel a grain (the terminal
+/// scales it up), or braille dots in cells.
 #[allow(clippy::too_many_arguments)]
-fn picture(plan: &Plan, (cw, ch): (f64, f64), app: &mut App, item: &Item, playing: usize, at: u64, live: bool, th: &Theme) {
-    let (w, h) = ((plan.disc.width as f64 * cw).round() as u32, (plan.disc.height as f64 * ch).round() as u32);
-    let (cx, cy, radius) = (plan.at.0 as f32, plan.at.1 as f32, plan.radius as f32);
-    app.record.disc = Some((plan.disc.x as f64 + plan.at.0 / cw, plan.disc.y as f64 + plan.at.1 / ch, plan.radius / cw, plan.radius / ch));
-    let grooves = disc::grooves(app.record.songs.iter().map(|s| s.ms));
-    let sel = app.record_sel();
-    let lit = (app.is_focused(Widget::NowPlaying) && sel != playing).then_some(sel);
-    let groove = grooves[playing.min(grooves.len() - 1)];
-    let part = if item.duration_ms > 0 { (at as f32 / item.duration_ms as f32).min(1.0) } else { 0.0 };
-    // to the pixel: a picture is sent only when the needle has moved
-    let needle = ((groove.outer + (groove.inner - groove.outer) * part) * radius).round() / radius;
-    // (every layer's name has the song and the highlight in it, so they are sent in this order and lie in it)
-    let of = format!("{}/{}/{playing}/{lit:?}/{:?}{:?}", app.record.album, item.uri, th.accent, th.bg);
+fn disc(buf: &mut Buffer, r: Rect, app: &mut App, item: &Item, playing: usize, at: u64, live: bool, dt: Option<f32>, th: &Theme) {
+    let px = app.pixel_tier_for(r);
+    let (cw, ch) = match px {
+        // (a texel is a twelfth of a cell tall)
+        Some((cw, ch)) => { let t = (ch / 12.0).max(1.0); ((cw / t) as f32, (ch / t) as f32) }
+        None => (2.0, 4.0),
+    };
+    let (w, h) = ((r.width as f32 * cw).round() as usize, (r.height as f32 * ch).round() as usize);
+    // (a braille dot is as wide as it is tall where a cell is twice as tall as wide, which is nearly everywhere)
+    let place = Place::of(w as f32, h as f32);
+    app.record.disc = Some((r, place, (cw, ch)));
+
     let url = item.cover_url.clone().unwrap_or_default();
     let tint = app.art_tint.clone();
     let cover = app.covers.get(&url);
-    let name = format!("{}{}", crate::covers::tinted_key(&url, tint.as_ref()), if cover.is_some() { "" } else { "/none" });
-    let step = (app.record.turned * STEPS as f32) as u32 % STEPS;
-    let Some(k) = app.kitty.as_mut() else { return };
-    k.place_rgba(ImageKey { source: format!("disc:{of}"), w, h }, plan.disc, None, || (w, h, disc::vinyl(w, h, (cx, cy, radius), &grooves, playing, lit, th)));
+    let ground = format!("{}/{}/{}/{w}x{h}/{}/{:?}{:?}", app.record.album, if app.record.album.is_empty() { item.uri.as_str() } else { "" }, crate::covers::tinted_key(&url, tint.as_ref()), cover.is_some(), th.bg, th.accent);
+    if app.record.ground != ground {
+        let cover = cover.map(|c| crate::covers::fit_tinted(&c, 128, 128, tint.as_ref()));
+        let rings = matter::rings(app.record.songs.iter().map(|s| s.ms));
+        (app.record.matter, app.record.ground) = (Matter::grind(rings, cover.as_ref(), place, th), ground);
+        app.record.shown_as.clear();
+    }
 
-    // the label, in the cells it touches
-    let rl = radius as f64 * LABEL as f64 + 1.0;
-    let (x0, x1) = (((plan.at.0 - rl) / cw).floor().max(0.0), ((plan.at.0 + rl) / cw).ceil().min(plan.disc.width as f64));
-    let (y0, y1) = (((plan.at.1 - rl) / ch).floor().max(0.0), ((plan.at.1 + rl) / ch).ceil().min(plan.disc.height as f64));
-    let cells = Rect::new(plan.disc.x + x0 as u16, plan.disc.y + y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16);
-    let (lw, lh) = ((cells.width as f64 * cw).round() as u32, (cells.height as f64 * ch).round() as u32);
-    let centre = ((plan.at.0 - x0 * cw) as f32, (plan.at.1 - y0 * ch) as f32, radius * LABEL);
-    k.place_rgba(ImageKey { source: format!("label:{of}:{name}:{step}"), w: lw, h: lh }, cells, None, || {
-        let side = (2.0 * centre.2).ceil().max(1.0) as u32;
-        let cover = cover.map(|c| crate::covers::fit_tinted(&c, side, side, tint.as_ref()));
-        (lw, lh, disc::label(lw, lh, centre, cover.as_ref(), step as f32 / STEPS as f32, th))
-    });
-    let played = Groove { inner: needle, ..groove };
-    let arm = if live { needle } else { disc::LIFTED };
-    k.place_rgba(ImageKey { source: format!("arm:{of}:{}:{live}", (needle * radius) as u32), w, h }, plan.disc, None, || (w, h, disc::arm(w, h, (cx, cy, radius), played, arm, th)));
+    // the sound: up fast, down slowly; in a pause it settles, then all is still
+    let heard = app.meters.frame.as_ref().filter(|f| live && !f.bands.is_empty());
+    let rec = &mut app.record;
+    if let Some(dt) = dt.map(|dt| dt.min(0.2)) {
+        if live {
+            rec.turned += dt;
+        }
+        for (k, s) in rec.sound.iter_mut().enumerate() {
+            let to = heard.map_or(0.0, |f| f.bands[(k * f.bands.len() * 9 / 10 / PARTS).min(f.bands.len() - 1)] as f32 / 255.0);
+            *s += (to - *s) * (1.0 - (-dt * if to > *s { 18.0 } else { 6.0 }).exp());
+            if heard.is_none() && *s < 0.01 {
+                *s = 0.0;
+            }
+        }
+        rec.beat = if heard.is_some_and(|f| f.beat) { 1.0 } else { rec.beat * (-dt * 5.0).exp() };
+        if heard.is_none() && rec.beat < 0.01 {
+            rec.beat = 0.0;
+        }
+    }
+    let sel = app.record_sel();
+    let lit = (app.is_focused(Widget::NowPlaying) && sel != playing).then_some(sel);
+    let long = item.duration_ms as f32 / 1000.0;
+    let part = if item.duration_ms > 0 { (at as f32 / item.duration_ms as f32).min(1.0) } else { 0.0 };
+    let rec = &mut app.record;
+    let now = Now { playing, part, long, lit, turned: rec.turned, sound: &rec.sound, beat: rec.beat };
+    if px.is_none() {
+        let light = rec.matter.light(w, h, place, &now, th);
+        return cells(buf, r, &light, w, th);
+    }
+    // (drawn again only when something in it moved, and at most as often as a Visual steps)
+    let shows = format!("{playing}/{lit:?}/{at}/{}/{:?}/{}", rec.turned, rec.sound, rec.beat);
+    let again = !rec.shown_as.is_empty() && (dt.is_none() || rec.shown_as == shows);
+    let Some(k) = app.kitty.as_mut() else { return };
+    k.keep_under_stills(RECORD_ID);
+    if !(again && k.keep(RECORD_ID, r)) {
+        k.frame(RECORD_ID, r, w as u32, h as u32, std::sync::Arc::new(rec.matter.picture(w, h, place, &now, th)));
+        rec.shown_as = shows;
+    }
+    app.under_image(buf, r, th);
+}
+
+/// The disc's light (`w` dots across) in braille: a dot where there is enough, the cell in its brightest dot's colour.
+fn cells(buf: &mut Buffer, r: Rect, light: &[[f32; 3]], w: usize, th: &Theme) {
+    for cy in 0..r.height as usize {
+        for cx in 0..r.width as usize {
+            let (mut bits, mut best, mut most) = (0, [0f32; 3], 0.0);
+            for (dx, dy) in (0..4).flat_map(|dy| [(0, dy), (1, dy)]) {
+                let l = light[(cy * 4 + dy) * w + cx * 2 + dx];
+                let m = l[0].max(l[1]).max(l[2]);
+                if m > 34.0 {
+                    bits |= crate::dots::bit(dx, dy);
+                }
+                if m > most {
+                    (best, most) = (l, m);
+                }
+            }
+            if bits != 0 {
+                let k = 1.0 / (best[0].max(best[1]).max(best[2]) / 255.0).max(1.0);
+                let c = crate::theme::Rgb((best[0] * k) as u8, (best[1] * k) as u8, (best[2] * k) as u8);
+                crate::dots::braille(buf, r, cx, cy, bits, th.bg.lerp(c, 0.95));
+            }
+        }
+    }
 }
 
 /// The album's songs in `r`, a blank row between them where all fit so.
@@ -335,77 +377,28 @@ fn songs(buf: &mut Buffer, r: Rect, app: &mut App, playing: usize, left: &str, t
     }
 }
 
-/// Without pictures: the album laid flat, a line a song on one scale.
+/// Too small for a disc: the song, and a line with how far it is.
 #[allow(clippy::too_many_arguments)]
-fn flat(buf: &mut Buffer, pane: Rect, r: Rect, app: &mut App, item: &Item, playing: usize, at: u64, left: &str, th: &Theme) {
-    let (x, w, bold) = (r.x, r.width, Modifier::BOLD);
+fn small(buf: &mut Buffer, r: Rect, app: &App, item: &Item, playing: usize, at: u64, left: &str, th: &Theme) {
+    let (x, w) = (r.x, r.width);
     let part = if item.duration_ms > 0 { (at as f64 / item.duration_ms as f64).min(1.0) } else { 0.0 };
-    let bar = |buf: &mut Buffer, x: u16, y: u16, w: u16, part: f64, c| {
-        let q = (w as f64 * part) as u16;
-        for i in 0..w {
-            text(buf, x + i, y, 1, if i < q { "━" } else { "─" }, th.s(if i < q { c } else { th.border }));
-        }
-    };
-    let n = app.record.songs.len();
-    let album = item.album.clone().unwrap_or_default();
-    if r.height < 9 {
-        let lines = crate::lyrics::wrap(&item.name, w as usize);
-        let rows = if r.height >= 5 { 2 } else { 1 };
-        for (k, line) in lines.iter().take(rows).enumerate() {
-            let line = if k + 1 == rows { clip(&lines[k..].join(" "), w).into_owned() } else { line.clone() };
-            text(buf, x, r.y + k as u16, w, &line, th.s(th.accent).add_modifier(bold));
-        }
-        let y = r.y + rows as u16 + u16::from(r.height >= 6);
-        if y < r.bottom() {
-            bar(buf, x, y, w, part, th.accent);
-        }
-        if y + 1 < r.bottom() {
-            text(buf, x, y + 1, w, &format!("{} of {n}", playing + 1), th.s(th.dim));
-            house::right(buf, r.right(), y + 1, left, th.s(th.accent));
-        }
-        if y + 2 < r.bottom() {
-            text(buf, x, y + 2, w, &clip(&album, w), th.s(th.dim));
-        }
-        return;
+    let lines = crate::lyrics::wrap(&item.name, w as usize);
+    let rows = if r.height >= 5 { 2 } else { 1 };
+    for (k, line) in lines.iter().take(rows).enumerate() {
+        let line = if k + 1 == rows { clip(&lines[k..].join(" "), w).into_owned() } else { line.clone() };
+        text(buf, x, r.y + k as u16, w, &line, th.s(th.accent).add_modifier(Modifier::BOLD));
     }
-    let total = crate::stats::fmt_minutes((app.record.songs.iter().map(|s| s.ms).sum::<u64>() / 60_000).max(1) as u32);
-    let tw = total.chars().count() as u16;
-    let words = w.saturating_sub(tw + 2);
-    let name = clip(&album, words).into_owned();
-    let nw = unicode_width::UnicodeWidthStr::width(name.as_str()) as u16 + 2;
-    text(buf, x, r.y, words, &name, th.s(th.fg).add_modifier(bold));
-    text(buf, x + nw, r.y, words.saturating_sub(nw), &clip(&item.artists.join(", "), words.saturating_sub(nw)), th.s(th.dim.lerp(th.fg, 0.55)));
-    house::right(buf, r.right(), r.y, &total, th.s(th.dim));
-    let rows = (r.height - 2) as usize;
-    // three rows a song (its name, its line, a blank one), where all fit so; else one, its line beside the name
-    let pitch = if 3 * n <= rows + 1 { 3 } else { 1 };
-    let shown = ((rows + usize::from(pitch == 3)) / pitch).min(n);
-    let (sel, focused) = (app.record_sel(), app.is_focused(Widget::NowPlaying));
-    app.record.shown = shown;
-    app.record.top = crate::scroll::window(sel, shown, n);
-    let longest = app.record.songs.iter().map(|s| s.ms).max().unwrap_or(0).max(1) as f64;
-    let names = if w >= 41 { w * 45 / 100 } else { w.saturating_sub(7) };
-    for k in 0..shown {
-        let i = app.record.top + k;
-        let s = app.record.songs[i].clone();
-        let y = r.y + 2 + (k * pitch) as u16;
-        let row = Rect::new(pane.x, y, pane.width, if pitch == 3 { 2 } else { 1 });
-        let bg = if focused && i == sel { th.selection.color() } else { th.bg.color() };
-        if focused && i == sel {
-            blank(buf, row.x, y, row.width, th.base().bg(bg));
-        }
-        let c = if i == playing { th.accent } else if i < playing { th.dim } else { th.fg };
-        let style = th.s(c).bg(bg).add_modifier(if i == playing { bold } else { Modifier::empty() });
-        let name_w = if pitch == 3 { w.saturating_sub(7) } else { names };
-        text(buf, x, y, name_w, &clip(&s.name, name_w), style);
-        let time = if i == playing { left.to_string() } else if s.ms > 0 { house::time(s.ms) } else { String::new() };
-        house::right(buf, r.right(), y, &time, if i == playing { style } else { th.s(th.dim).bg(bg) });
-        let (lx, lw, ly) = if pitch == 3 { (x, w, y + 1) } else { (x + names + 1, w.saturating_sub(names + 9), y) };
-        if pitch == 3 || w >= 41 {
-            let m = ((lw as f64 * s.ms as f64 / longest) as u16).clamp(1, lw.max(1));
-            bar(buf, lx, ly, m, if i < playing { 1.0 } else if i == playing { part } else { 0.0 }, if i == playing { th.accent } else { th.dim });
-        }
-        app.hit(row, Hit::RecordRow(i));
+    let y = r.y + rows as u16 + u16::from(r.height >= 6);
+    let played = (w as f64 * part) as u16;
+    for i in (0..w).filter(|_| y < r.bottom()) {
+        text(buf, x + i, y, 1, if i < played { "━" } else { "─" }, th.s(if i < played { th.accent } else { th.border }));
+    }
+    if y + 1 < r.bottom() {
+        text(buf, x, y + 1, w, &format!("{} of {}", playing + 1, app.record.songs.len()), th.s(th.dim));
+        house::right(buf, r.right(), y + 1, left, th.s(th.accent));
+    }
+    if y + 2 < r.bottom() {
+        text(buf, x, y + 2, w, &clip(&item.album.clone().unwrap_or_default(), w), th.s(th.dim));
     }
 }
 

@@ -188,7 +188,7 @@ pub enum NowPlayingLook {
     /// its cover and its names
     #[default]
     Cover,
-    /// its album as a record, a ring a song
+    /// its album as the matter round a black hole, a ring a song that falls in as it plays
     Record,
 }
 
@@ -408,7 +408,7 @@ persistence = 0.4
 look = "list"
 
 [nowplaying]
-# how now playing looks: "cover", or "record" (the album as a record, a ring a song); v in its pane goes to the next
+# how now playing looks: "cover", or "record" (the album round a black hole, a ring a song); v in its pane goes to the next
 look = "cover"
 "#;
 
