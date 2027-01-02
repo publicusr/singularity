@@ -38,7 +38,6 @@ it names first.
 - Set `TMPDIR=$(realpath "$TMPDIR")` before tests (some compare canonical paths). Pty runs inside `run-hidden` need
   `XDG_RUNTIME_DIR=$(mktemp -d /tmp/claude-1000/sgl-XXXX)` (socket paths must be short).
 - `run-hidden tools/check.sh` is what CI runs; it must be green before you say done.
-- `conn::tests::only_a_singularityd_is_stopped` always fails inside `run-hidden`; that one failure is known.
 - Post on the machine board: `claude-board post -k heavy --eta <time> "<what>"` before a test batch or long run,
   `-k done` after, `-k fault` at once on any crash, GPU error, OOM or hang.
 - **Never run `cargo fmt`**: the repo isn't rustfmt-clean. Match the surrounding style; `git add` only your files.

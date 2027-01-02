@@ -58,6 +58,7 @@ impl Connect {
                 CatCmd::Queue(edit) => self.queue(edit).await,
                 CatCmd::Devices => self.devices().await,
                 CatCmd::Transfer(id) => self.transfer(id).await,
+                CatCmd::DeviceVolume { device, percent } => self.device_volume(device, percent).await,
                 CatCmd::StartJam => self.start_jam().await,
                 CatCmd::EndJam => self.end_jam().await,
                 CatCmd::Resume(r) => self.resume(r).await,
@@ -233,6 +234,17 @@ impl Connect {
                 r.forget_ids();
             }
             self.fail(format!("Couldn't move playback: {e}")).await;
+        }
+    }
+
+    async fn device_volume(&mut self, device: String, percent: u8) {
+        let result = async {
+            let (_, remote) = self.remote().await?;
+            remote.control(&device, &Command::SetVolume { percent }).await
+        }
+        .await;
+        if let Err(e) = result {
+            self.fail(format!("Couldn't change that device's volume: {e}")).await;
         }
     }
 

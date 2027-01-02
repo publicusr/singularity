@@ -3793,6 +3793,9 @@ mod tests {
         let row = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::DeviceRow(1)).then_some(*r)).unwrap();
         click(&mut app, row.x + 3, row.y);
         assert_eq!(sent(&mut rx), vec![Command::Transfer { device_id: "phone".into() }]);
+        // it stays a moment, so the plug is seen moving (Q313); Esc closes it at once
+        assert!(app.is_open(crate::app::Modal::Devices));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.is_open(crate::app::Modal::Devices));
         // now the phone plays: the bar says so
         app.hear(singularity_proto::Event::Devices { devices: vec![dev("solo", "Singularity", false, true), dev("phone", "Pixel", true, false)] });

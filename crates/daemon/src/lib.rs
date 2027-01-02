@@ -1061,6 +1061,7 @@ fn catalogue_cmd(cmd: &Command) -> Option<Result<CatCmd, &'static str>> {
         Command::Search { query } => CatCmd::Search(query.clone()),
         Command::GetDevices => CatCmd::Devices,
         Command::Transfer { device_id } => CatCmd::Transfer(device_id.clone()),
+        Command::SetDeviceVolume { device_id, percent } => CatCmd::DeviceVolume { device: device_id.clone(), percent: (*percent).min(100) },
         Command::StartJam => CatCmd::StartJam,
         Command::EndJam => CatCmd::EndJam,
         Command::SetSaved { uri, saved } => CatCmd::SetSaved { uri: uri.clone(), saved: *saved },

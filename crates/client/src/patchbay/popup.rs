@@ -42,12 +42,14 @@ pub(crate) fn rect(area: Rect, app: &App) -> Rect {
 pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let Shape { rect, rows, picture } = shape(area, app);
     let inner = crate::ui::popup(buf, rect, th, "Play on");
+    app.patchbay.pictured = picture;
     if app.devices.is_empty() {
         text(buf, inner.x + 2, inner.y + 1, inner.width.saturating_sub(4), "looking for devices…", th.s(th.dim));
         return;
     }
     let under = if picture {
         let mut cable = std::mem::take(&mut app.patchbay.popup);
+        cable.popup = true;
         let dt = cable.steps.next(std::time::Instant::now());
         // the highlight stays in view (on the Jam row, the last devices show)
         cable.draw(buf, Rect { height: rows, ..inner }, app, th, app.devices_sel(), app.devices_row().unwrap_or(0), dt);
@@ -60,8 +62,9 @@ pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     crate::jam::draw(buf, inner, under, app.devices.len(), app, th);
     // the vim preset makes j a ↓: then the Jam row is reached like the others
     let j_is_jam = app.keymap.nav(ratatui::crossterm::event::KeyEvent::new(ratatui::crossterm::event::KeyCode::Char('j'), ratatui::crossterm::event::KeyModifiers::NONE)).is_none();
-    let hint = if j_is_jam { "Enter or click: play there · j: Jam · Esc: close" } else { "Enter or click: play there · Esc: close" };
-    text(buf, inner.x + 2, inner.bottom().saturating_sub(1), inner.width.saturating_sub(4), hint, th.s(th.dim));
+    let how = if picture { "Enter, click or drag" } else { "Enter or click" };
+    let hint = format!("{how}: play there · {}Esc: close", if j_is_jam { "j: Jam · " } else { "" });
+    text(buf, inner.x + 2, inner.bottom().saturating_sub(1), inner.width.saturating_sub(4), &hint, th.s(th.dim));
 }
 
 /// The plain list, `shown` rows of it.

@@ -15,6 +15,8 @@
 //! | seek, volume | sent at the bar's value | the same, at the last value heard (under a popup: unsent, as heard) | kept; a release in a popup ends it unsent |
 //! | seek, once the song has changed | nothing: the change let go of it | the same | the same |
 //! | queued song, list row | dropped where shown | let go: nothing moves | kept; a release in a popup ends it unmoved |
+//! | patch bay's plug | into the socket under it, or back | let go: it goes back | kept; ends unmoved if its popup closed |
+//! | a device's volume | the last value sent | the same | the same, unsent if its popup closed |
 //! | divider | the move is one undo step | the same | the same, before the interruption |
 //! | carried Widget | dropped where shown | back where it was (one picked up with Enter: a press only) | back where it was |
 //!
@@ -44,6 +46,8 @@ pub enum Gesture {
     Divider(DividerDrag),
     /// A Widget carried in Arrange mode: by its title, from the Tray, or picked up with Enter.
     Carry(TileDrag),
+    /// The patch bay's plug, or a device's volume bar there.
+    Device(crate::patchbay::drag::DeviceDrag),
 }
 
 /// A row of your own playlist pressed: which, by identity (D81: a row taken out before the drag lands doesn't make it
@@ -170,6 +174,7 @@ impl App {
                 Bar::Volume => self.set_volume(s.value as u8),
             },
             Some(Gesture::Queue(_) | Gesture::Row(_)) | None => {}
+            Some(Gesture::Device(d)) => self.device_let_go(d),
             g @ Some(Gesture::Divider(_) | Gesture::Carry(_)) => {
                 self.gesture = g;
                 self.arrange_unheard(kind);
