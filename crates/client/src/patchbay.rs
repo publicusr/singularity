@@ -3,6 +3,7 @@
 //! rest (`rope`); light runs along it while music plays. A Pane too small for the whole picture has the sockets, their
 //! names and a short cable.
 
+pub(crate) mod drag;
 pub(crate) mod popup;
 mod rope;
 
@@ -20,8 +21,12 @@ use rope::{Hang, Rope, Spot};
 use singularity_proto::{Device, PlayStatus};
 use std::time::{Duration, Instant};
 
-/// How long the plug hangs loose for a move Spotify doesn't confirm, before it goes back.
+/// How long the plug waits in its new socket, unlit, for a move Spotify doesn't confirm, before it goes back.
 const UNANSWERED: Duration = Duration::from_secs(8);
+/// How long the popup stays open after a choice, so the plug is seen moving (Q313).
+const LINGER: Duration = Duration::from_secs(1);
+/// How long a volume set here stands against a device list that doesn't have it yet.
+const VOLUME_HOLD: Duration = Duration::from_millis(2500);
 /// How long the plug takes to another socket, in seconds.
 const CARRY: f32 = 0.6;
 /// A cable not drawn for this long (its Pane was off screen) is simply there again, hanging still.
@@ -38,11 +43,53 @@ pub struct State {
     pub sel: usize,
     /// the device playback was asked to move to, and when: the plug is out until it's there
     asked: Option<(String, Instant)>,
+    /// when the popup closes by itself after a choice
+    close_at: Option<Instant>,
+    /// the popup shows the picture, not the plain list
+    pictured: bool,
+    volume: Option<VolumeHold>,
+}
+
+/// A device's volume just set here.
+struct VolumeHold {
+    id: String,
+    v: u8,
+    /// the last value asked for
+    sent: Option<u8>,
+    at: Instant,
 }
 
 impl State {
     pub fn asked(&mut self, id: &str) {
         self.asked = Some((id.into(), Instant::now()));
+    }
+
+    /// Playback was asked to move to `id`, and that hasn't been answered yet.
+    pub fn is_asked(&self, id: &str) -> bool {
+        self.waiting() && self.asked.as_ref().is_some_and(|(a, _)| a == id)
+    }
+
+    /// The popup opens, or is used again after a choice: it stays.
+    pub fn stay(&mut self) {
+        self.close_at = None;
+    }
+
+    /// A choice was made in the popup's picture: it closes in a moment.
+    pub fn linger(&mut self) {
+        self.close_at = Some(Instant::now() + LINGER);
+    }
+
+    pub fn pictured(&self) -> bool {
+        self.pictured
+    }
+
+    /// A new list: a volume just set here stays until the list has it too.
+    pub fn keep_volume(&mut self, devices: &mut [Device]) {
+        let Some(h) = self.volume.as_ref() else { return };
+        match devices.iter_mut().find(|d| d.id == h.id) {
+            Some(d) if d.volume != Some(h.v) && h.at.elapsed() < VOLUME_HOLD => d.volume = Some(h.v),
+            _ => self.volume = None,
+        }
     }
 
     /// The list changed: the Pane's highlight stays on its device, and a move that was asked for may have happened.
@@ -81,6 +128,14 @@ pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
 }
 
 impl App {
+    /// Every tick: the popup closes a moment after a choice.
+    pub(crate) fn patchbay_tick(&mut self) {
+        if self.patchbay.close_at.is_some_and(|t| Instant::now() >= t) {
+            self.patchbay.close_at = None;
+            self.close_if_open(crate::app::Modal::Devices);
+        }
+    }
+
     /// Keys for the focused patch bay; false for those it doesn't use.
     pub(crate) fn patchbay_key(&mut self, k: KeyEvent) -> bool {
         let n = self.devices.len();
@@ -158,9 +213,19 @@ impl Plan {
     }
 }
 
+/// A place on the screen (a fractional column, a row) in the dots of the picture at `r`, kept inside it.
+fn in_dots(r: Rect, x: f64, y: u16) -> Spot {
+    let (w, h) = (r.width as f32 * 2.0, r.height as f32 * 4.0);
+    (((x - r.x as f64) as f32 * 2.0).clamp(1.0, w - 1.0), ((y as f32 - r.y as f32) * 4.0 + 2.0).clamp(1.0, h - 2.5))
+}
+
 /// One cable and how it hangs now.
 #[derive(Default)]
 struct Cable {
+    /// the popup's, not the Pane's
+    popup: bool,
+    /// the part of a step that's due (frames may come faster than steps)
+    due: f32,
     steps: Steps,
     size: (u16, u16),
     /// the first device shown
@@ -191,23 +256,28 @@ impl Cable {
         let plan = Plan::new(r, n);
         self.top = crate::scroll::reveal(show, self.top, plan.shown, n);
         let active = app.devices.iter().position(|d| d.active);
-        let plugged = active.filter(|_| !app.patchbay.waiting());
+        let waiting = app.patchbay.waiting();
+        let held = app.plug_held(self.popup, r);
+        // a move asked for: the plug goes there at once, and is lit when it has happened
+        let asked = app.patchbay.asked.as_ref().filter(|_| waiting).and_then(|(id, _)| app.devices.iter().position(|d| d.id == *id));
+        let plugged = asked.or(active).filter(|_| held.is_none());
         let playing = matches!(app.playback.status, PlayStatus::Playing | PlayStatus::Buffering);
-        self.hang(r, &plan, plugged.map(|i| (i as i64 - self.top as i64, app.devices[i].id.as_str())), dt, playing);
+        self.hang(r, &plan, plugged.map(|i| (i as i64 - self.top as i64, app.devices[i].id.as_str())), held, dt, playing);
 
         let own = r;
-        let flows = playing && plugged.is_some() && self.carried.is_none();
+        let flows = playing && plugged.is_some() && !waiting && self.carried.is_none();
         self.draw_wire(buf, own, th, &plan, playing, flows);
         let lit = if playing { th.accent } else { th.dim.lerp(th.fg, 0.3) };
-        let moving = app.patchbay.waiting() || self.carried.is_some();
+        let moving = waiting || held.is_some() || self.carried.is_some();
         if plan.big {
             self.draw_song(buf, r, app, th, &plan, lit, moving);
         }
         let mut hits = vec![];
         for (i, d) in app.devices.iter().enumerate().skip(self.top).take(plan.shown) {
             let row = Rect::new(r.x + plan.x, r.y + plan.row(i - self.top), plan.right - plan.x + 1, plan.lines).intersection(r);
-            socket(buf, row, d, &plan, d.active && !moving, lit, sel == Some(i), th);
+            let bar = socket(buf, row, d, &plan, d.active && !moving, lit, sel == Some(i), th);
             hits.push((row, Hit::DeviceRow(i)));
+            hits.extend(bar.map(|b| (b, Hit::DeviceVolume(i, b))));
         }
         hits.into_iter().for_each(|(row, hit)| app.hit(row, hit));
         if moving || plugged.is_none() {
@@ -216,7 +286,8 @@ impl Cable {
     }
 
     /// Moves the cable on. `to`: the place of the socket it goes into, counted from the first one shown, and its device.
-    fn hang(&mut self, r: Rect, plan: &Plan, to: Option<(i64, &str)>, dt: Option<f32>, playing: bool) {
+    /// `held`: where the pointer holds the plug.
+    fn hang(&mut self, r: Rect, plan: &Plan, to: Option<(i64, &str)>, held: Option<Spot>, dt: Option<f32>, playing: bool) {
         let mut hang = plan.hang(r, to.map(|(i, _)| i));
         let into = to.map(|(_, id)| id);
         if self.size != (r.width, r.height) || dt.is_some_and(|dt| dt > AWAY) {
@@ -235,21 +306,32 @@ impl Cable {
             // from the song to the device in about 4 s, whatever the cable's length
             self.light = (self.light + dt * if plan.big { 0.675 } else { 0.45 }).fract();
         }
+        if let Some(at) = held {
+            hang.to = Some(hang.reach(at));
+        }
         let to = hang.to;
-        for _ in 0..((dt * rope::RATE).round() as usize).max(1) {
+        self.due += dt * rope::RATE;
+        let steps = (self.due + 0.01).floor().max(0.0);
+        self.due -= steps;
+        for _ in 0..steps as usize {
             hang.to = to;
             if let (Some((from, t)), Some(to)) = (&mut self.carried, to) {
                 *t += 1.0 / rope::RATE;
                 let u = (*t / CARRY).min(1.0);
                 let s = u * u * (3.0 - 2.0 * u);
                 // (out of the socket, along, and in again)
-                let out = (std::f32::consts::PI * s).sin() * if plan.big { 13.0 } else { 3.0 };
+                let far = (to.0 - from.0).hypot(to.1 - from.1);
+                let out = (std::f32::consts::PI * s).sin() * if plan.big { 13.0 } else { 3.0f32 }.min(far * 0.5);
                 hang.to = Some((from.0 + (to.0 - from.0) * s - out, from.1 + (to.1 - from.1) * s));
                 if u >= 1.0 {
                     self.carried = None;
                 }
             }
             self.rope.step(hang);
+        }
+        // (between steps too, the plug is where the pointer is)
+        if let (Some(_), Some(to)) = (held, to) {
+            self.rope.hold(to);
         }
     }
 
@@ -336,9 +418,10 @@ fn kbits(k: u32) -> String {
     if k >= 1000 { format!("{} {:03} kb/s", k / 1000, k % 1000) } else { format!("{k} kb/s") }
 }
 
-/// One device's socket: its name, its kind under it where it has two rows, and its volume.
+/// One device's socket: its name, its kind under it where it has two rows, and its volume. Returns where the volume's
+/// bar is, if it has one.
 #[allow(clippy::too_many_arguments)]
-fn socket(buf: &mut Buffer, row: Rect, d: &Device, plan: &Plan, plugged: bool, lit: crate::theme::Rgb, sel: bool, th: &Theme) {
+fn socket(buf: &mut Buffer, row: Rect, d: &Device, plan: &Plan, plugged: bool, lit: crate::theme::Rgb, sel: bool, th: &Theme) -> Option<Rect> {
     let bg = if sel { th.selection.color() } else { th.bg.color() };
     if sel {
         (row.y..row.bottom()).for_each(|y| blank(buf, row.x, y, row.width, th.base().bg(bg)));
@@ -370,6 +453,7 @@ fn socket(buf: &mut Buffer, row: Rect, d: &Device, plan: &Plan, plugged: bool, l
         let w = words.saturating_sub(used);
         put(buf, row.x + 4, y, w, &clip(kind, w), th.dim);
     }
+    volume.filter(|_| bar).map(|_| Rect::new(end - 10, y, 6, 1))
 }
 
 #[cfg(test)]

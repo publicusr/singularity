@@ -17,7 +17,11 @@ use unicode_width::UnicodeWidthStr;
 
 /// A Pane's title as the Design on screen words it (not the main Pane's, which follows the page).
 pub fn pane_name(design: usize, w: Widget) -> String {
-    crate::design::title(design, w, crate::widget_catalogue::facts(w).title).to_string()
+    // (Home is a place the bar and the Tray talk about, not the command its title may be)
+    if w == Widget::Home {
+        return crate::widget_catalogue::facts(w).title.to_string();
+    }
+    crate::design::title(design, w, crate::widget_catalogue::facts(w).title)
 }
 
 /// Text at (`x`, `y`), at most `max` columns. Anything outside the buffer is left out (ratatui panics on a row below
@@ -383,7 +387,7 @@ fn panes(f: &mut Frame, plan: &ScreenPlan, app: &mut App, th: &Theme) {
 /// its Widget can be drawn in, it is just its frame.
 fn pane(f: &mut Frame, app: &mut App, th: &Theme, p: &PanePlan) {
     let (w, rect, t) = (p.pane.widget, p.rect, &p.title);
-    let title_st = if t.lit { th.title() } else { th.quiet_title(p.index) };
+    let title_st = if t.lit { th.title() } else { th.quiet_title(p.hue) };
     // (an empty Pane has no title at all)
     let spans = if w.is_some() { vec![Span::styled(t.lead.as_str(), title_st), Span::styled(t.text.as_str(), title_st)] } else { vec![] };
     let block = Block::default()
@@ -392,7 +396,7 @@ fn pane(f: &mut Frame, app: &mut App, th: &Theme, p: &PanePlan) {
         .border_style(if p.held {
             th.s(th.accent2).add_modifier(Modifier::BOLD)
         } else {
-            th.s(if p.focused { th.border_focus } else { th.pane_border(p.index) })
+            th.s(if p.focused { th.border_focus } else { th.pane_border(p.hue) })
         })
         .title(ratatui::text::Line::from(spans))
         .style(th.base());
@@ -953,6 +957,7 @@ mod tests {
     fn playing_app(dur_ms: u64) -> (App, tokio::sync::mpsc::Receiver<singularity_proto::Command>) {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         let mut app = App::new(Some(tx));
+        app.set_layout(crate::layout::Node::eight_panes());
         app.link = Link::Connected { version: "test".into() };
         app.playback.item = Some(singularity_proto::Item { name: "Song".into(), duration_ms: dur_ms, ..Default::default() });
         app.playback.status = PlayStatus::Paused;
@@ -1895,6 +1900,7 @@ mod tests {
     #[test]
     fn spectrum_frames_light_the_fft_and_loudness_panes() {
         let mut app = App::new(None);
+        app.set_layout(crate::layout::Node::eight_panes());
         for i in 0..60u32 {
             let bands = (0..64).map(|b| ((b * 4 + i as usize) % 255) as u8).collect();
             app.meters.push(singularity_proto::SpectrumFrame { bands, level: 180, vu: [220, 200], beat: i % 15 == 0, out_level: 180, out_vu: [220, 200], out_bands: [200; 3] });
@@ -1917,6 +1923,7 @@ mod tests {
     #[test]
     fn the_well_cycles_looks_and_sends_animated_frames_in_the_pixel_tier() {
         let mut app = App::new(None);
+        app.set_layout(crate::layout::Node::eight_panes());
         let s = render(&mut app, 160, 48);
         assert!(s.contains("gravity well") && s.contains("◂ Inferno ▸"));
         app.key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
@@ -2009,9 +2016,9 @@ mod tests {
     }
 
     #[test]
-    fn cockpits_listening_pane_shows_the_log_as_weeks() {
+    fn a_short_listening_pane_shows_the_log_as_weeks() {
         let mut app = App::new(None);
-        app.set_design(crate::design::by_id("cockpit").unwrap());
+        app.set_layout(crate::layout::Node::split(crate::layout::Axis::Vertical, crate::layout::Size::Last(8), crate::layout::Node::pane(Widget::Home), crate::layout::Node::pane(Widget::Listening)));
         assert!(render(&mut app, 160, 48).contains("the listening log comes from singularityd"));
         let mut minutes = vec![0; singularity_proto::LISTENING_DAYS];
         let n = minutes.len();
@@ -2019,7 +2026,7 @@ mod tests {
         app.listening = Some(singularity_proto::ListeningSummary { minutes, today_weekday: 3, hours_this_year: 1.75, top_artist: Some("Nova Drift".into()), streak_days: 2, plays: 9, plays_today: 3, backup_short: None });
         let s = render(&mut app, 160, 48);
         assert!(s.contains("listening · 26 weeks") && s.contains("1.8 h this year · top: Nova Drift · streak 2 days"), "{s}");
-        // this week is the last column, Monday on top, two days a cell (Cockpit's Pane is short): Wednesday over
+        // this week is the last column, Monday on top, two days a cell (the Pane is short): Wednesday over
         // Thursday (today, the brightest) in the second row; a week ago too; Friday on hasn't come
         let r = app.layout.compute(Rect::new(0, 1, 160, 48 - 5)).rect_of(Widget::Listening).unwrap();
         let last = ((r.width - 2) / 2).min(26) - 1;
@@ -2124,6 +2131,7 @@ mod tests {
     fn a_starving_stream_is_explained_once() {
         use singularity_proto::{Delivery, StreamInfo};
         let mut app = App::new(None);
+        app.set_layout(crate::layout::Node::eight_panes());
         app.stream = Some(StreamInfo { codec: "flac".into(), bitrate: 1_400_000, average_bitrate: Some(1_643_334), sample_rate: 44_100, sample_format: "32-bit-float-pcm".into() });
         assert_eq!(app.need_kbps(), Some(205));
         let now = singularity_proto::now_ms();
@@ -2818,7 +2826,7 @@ mod tests {
                     assert_eq!(app.layout.widgets()[at], want, "{}: Slot {at}", crate::design::DESIGNS[d].id);
                     let s = render(&mut app, 160, 48);
                     let title = if want == Widget::Today { "today" } else { "top artists" };
-                    assert!(s.contains(title), "{}: {want} in Slot {at}\n{s}", crate::design::DESIGNS[d].id);
+                    assert!(s.to_lowercase().contains(title), "{}: {want} in Slot {at}\n{s}", crate::design::DESIGNS[d].id);
                 }
                 app.set_design(d);
             }
@@ -3029,9 +3037,10 @@ mod tests {
         // the owner's case: cycling a narrow Pane onto a long title ("listening · 26 weeks", "starfield · demo") hid
         // the ◂ ▸ and left the Slot stuck there
         for d in 0..crate::design::DESIGNS.len() {
-            let mut app = App::new(None);
-            app.set_design(d);
             for (w, h) in [(80u16, 24u16), (140, 40)] {
+                let mut app = App::new(None);
+                app.set_design(d);
+                render(&mut app, w, h); // the Panes for this size
                 let swappable = |p: &Pane| p.widget.is_some_and(|w| !crate::layouts::options(w).is_empty() && w != Widget::Well);
                 let slots: Vec<(Pane, Rect)> = app.layout.compute(Rect::new(0, 1, w, h - 5)).panes.into_iter().filter(|(p, _)| swappable(p)).collect();
                 for (k, (_, rect)) in slots.iter().enumerate() {
@@ -3793,6 +3802,9 @@ mod tests {
         let row = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::DeviceRow(1)).then_some(*r)).unwrap();
         click(&mut app, row.x + 3, row.y);
         assert_eq!(sent(&mut rx), vec![Command::Transfer { device_id: "phone".into() }]);
+        // it stays a moment, so the plug is seen moving (Q313); Esc closes it at once
+        assert!(app.is_open(crate::app::Modal::Devices));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.is_open(crate::app::Modal::Devices));
         // now the phone plays: the bar says so
         app.hear(singularity_proto::Event::Devices { devices: vec![dev("solo", "Singularity", false, true), dev("phone", "Pixel", true, false)] });

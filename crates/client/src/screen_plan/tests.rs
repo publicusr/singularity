@@ -98,11 +98,11 @@ fn a_long_title_is_cut_before_the_buttons() {
     let l = beside_home(Some(Widget::Library), Some(90));
     let f = Facts { main_title: Some("a very long playlist name that goes on".into()), history: true, ..facts(&l) };
     let home = of(&plan(&f), Some(Widget::Home));
-    // room: its width less the corners, the lead, the arrows (8) and the 3 cells the arrows keep for a ×; the title
-    // takes all but two of it, then "…" and its space
+    // room: its width less the corners, the lead, the arrows (6) and the 3 cells the arrows keep for a ×; the title
+    // ends right before them: its last cell is "…", and the space after it is the arrows' own
     assert_eq!(home.rect.width, 30);
-    let room = 30 - 2 - 1 - 8 - 3;
-    assert_eq!(home.title.text, "a very long pl… ");
+    let room = 30 - 2 - 1 - 6 - 3 + 1;
+    assert_eq!(home.title.text, "a very long playl… ");
     assert_eq!(home.title.text.chars().count(), room);
     assert!(home.title.text.ends_with("… "), "{:?}", home.title.text);
 }

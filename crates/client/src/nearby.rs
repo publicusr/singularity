@@ -1,4 +1,4 @@
-//! Nearby (D106): the artists close to the one playing, wired to it, for finding new music: the ones you have never
+//! Nearby (D107): the artists close to the one playing, wired to it, for finding new music: the ones you have never
 //! played are bright and say `new`. Close is what Spotify's artist page lists ("Fans also like"); new is checked
 //! against your whole listening log and your library. Nothing moves; it changes with the artist.
 

@@ -75,7 +75,7 @@ fn a_click_and_v_go_through_the_looks_and_the_file_remembers() {
     a.layout = app(None).layout;
     let mut seen = vec![];
     for i in 0..OscLook::ALL.len() {
-        let look = a.config.osc.look.name();
+        let look = a.osc_look_now().name();
         let s = screen(&mut a);
         assert!(s.contains(&format!("osc · {look}")), "the title says {look}:\n{s}");
         seen.push(look);
@@ -85,17 +85,17 @@ fn a_click_and_v_go_through_the_looks_and_the_file_remembers() {
         } else {
             a.run(Action::NextLook);
         }
-        let now = a.config.osc.look.name();
+        let now = a.osc_look_now().name();
         assert_eq!(a.toast.as_ref().unwrap().0, format!("Osc look: {now}"));
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.contains(&format!("look = \"{now}\"")) && text.contains("# mine") && text.contains("window = 9"), "{text}");
         // another Client, or the next start
         let mut b = App::new(None);
         b.load_config_from(config.clone(), keys.clone());
-        assert_eq!((b.config.osc.look.name(), b.config.osc.window), (now, 9.0));
+        assert_eq!((b.osc_look_now().name(), b.config.osc.window), (now, 9.0));
     }
     assert_eq!(seen, OscLook::ALL.iter().map(|l| l.name()).collect::<Vec<_>>());
-    assert_eq!(a.config.osc.look, OscLook::ALL[0], "and round again");
+    assert_eq!(a.osc_look_now(), OscLook::ALL[0], "and round again");
     assert!(a.layout.has(Widget::Scope), "v never swapped it away");
 }
 
@@ -160,7 +160,7 @@ fn every_look_draws_at_every_size_and_stays_inside() {
     let whole = Rect::new(0, 0, 210, 60);
     for &look in OscLook::ALL {
         let mut a = app(None);
-        a.config.osc.look = look;
+        a.config.osc.look = Some(look);
         let mut k = 0;
         // (one look going through the sizes: a Pane being resized)
         for (w, h) in [(20, 6), (22, 6), (58, 18), (33, 40), (150, 9), (200, 50), (24, 8), (1, 1), (4, 2), (5, 3), (58, 18)] {
@@ -183,7 +183,7 @@ fn every_look_comes_exactly_to_rest_when_paused() {
         for &look in OscLook::ALL {
             let r = Rect::new(0, 0, w, h);
             let mut a = app(None);
-            a.config.osc.look = look;
+            a.config.osc.look = Some(look);
             let th = a.theme.clone();
             let mut buf = Buffer::empty(r);
             play(&mut a, &mut buf, r, 0, 90);
@@ -214,7 +214,7 @@ fn the_strip_recorder_writes_as_much_at_any_frame_rate() {
     let r = Rect::new(0, 0, 60, 18);
     let written = |rate: u32| {
         let mut a = app(None);
-        a.config.osc.look = OscLook::Sweep;
+        a.config.osc.look = Some(OscLook::Sweep);
         let th = a.theme.clone();
         let mut buf = Buffer::empty(r);
         let mut k = 0;
@@ -239,7 +239,7 @@ fn the_strip_recorder_writes_as_much_at_any_frame_rate() {
 fn the_strip_recorder_changes_few_cells_a_frame() {
     let r = Rect::new(0, 0, 198, 48);
     let mut a = app(None);
-    a.config.osc.look = OscLook::Sweep;
+    a.config.osc.look = Some(OscLook::Sweep);
     let mut buf = Buffer::empty(r);
     play(&mut a, &mut buf, r, 0, 240);
     let (mut changed, mut lit) = (0, 0);
@@ -258,7 +258,7 @@ fn a_beat_is_marked_once_at_any_frame_rate() {
     let r = Rect::new(0, 0, 120, 18);
     let marks = |rate: u32| {
         let mut a = app(None);
-        a.config.osc.look = OscLook::Sweep;
+        a.config.osc.look = Some(OscLook::Sweep);
         let th = a.theme.clone();
         let mut buf = Buffer::empty(r);
         let mut k = 0;
@@ -287,7 +287,7 @@ fn osc_cpu() {
         for &look in OscLook::ALL {
             let r = Rect::new(0, 0, w, h);
             let mut a = app(None);
-            a.config.osc.look = look;
+            a.config.osc.look = Some(look);
             let th = a.theme.clone();
             let mut buf = Buffer::empty(r);
             play(&mut a, &mut buf, r, 0, 60);

@@ -154,7 +154,7 @@ impl Store {
     /// its minutes; rankings go by minutes, then plays, then name.
     pub fn stats(&self, period: StatsPeriod, now_ms: u64) -> anyhow::Result<Stats> {
         const TOP: i64 = 50;
-        // the whole log: every artist ever played (at most this many), so a Client can tell who is new to you (D106)
+        // the whole log: every artist ever played (at most this many), so a Client can tell who is new to you (D107)
         let artists = if period == StatsPeriod::All { 5_000 } else { TOP };
         let today = local_day(now_ms);
         let first_logged: Option<i64> = self.db.query_row("SELECT MIN(day) FROM plays", [], |r| r.get(0))?;

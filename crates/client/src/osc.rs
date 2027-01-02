@@ -154,6 +154,7 @@ fn draw_after(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, dt: f32) {
     let dt = dt.clamp(0.0, LONGEST);
     let playing = matches!(app.playback.status, singularity_proto::PlayStatus::Playing | singularity_proto::PlayStatus::Buffering);
     let aspect = app.cell_px.map_or(2.0, |(w, h)| (h / w) as f32);
+    let wanted = app.osc_look_now();
     let State { stream, look, .. } = &mut app.osc;
     let live = playing && stream.age().is_some_and(|a| a < STALE);
     if live {
@@ -162,8 +163,8 @@ fn draw_after(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, dt: f32) {
         stream.rest();
     }
     let set = &app.config.osc;
-    if look.as_ref().is_none_or(|(l, _)| *l != set.look) {
-        *look = Some((set.look, new_look(set.look)));
+    if look.as_ref().is_none_or(|(l, _)| *l != wanted) {
+        *look = Some((wanted, new_look(wanted)));
     }
     let Some((_, look)) = look else { return };
     let small = r.height < 10 || r.width < 34;
@@ -180,16 +181,21 @@ fn draw_after(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, dt: f32) {
 }
 
 impl App {
+    /// The look it draws: config.toml's, else the Design's own (D102).
+    pub(crate) fn osc_look_now(&self) -> OscLook {
+        self.config.osc.look.unwrap_or(self.shown.built_in().osc)
+    }
+
     /// The osc's look as its Pane's title says it; None with a Daemon too old for looks.
     pub(crate) fn osc_look(&self) -> Option<&'static str> {
-        (!self.osc.old_daemon()).then(|| self.config.osc.look.name())
+        (!self.osc.old_daemon()).then(|| self.osc_look_now().name())
     }
 
     /// The next look, remembered in `config.toml`.
     pub(crate) fn osc_next_look(&mut self) {
-        let look = self.config.osc.look.next();
+        let look = self.osc_look_now().next();
         if self.remember_look("osc.look", look.name()) {
-            self.config.osc.look = look;
+            self.config.osc.look = Some(look);
             self.say(format!("Osc look: {}", look.name()));
         }
     }

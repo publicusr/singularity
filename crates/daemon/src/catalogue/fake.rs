@@ -199,7 +199,7 @@ pub fn spawn_fake(home: HomeFeed) -> (mpsc::Sender<CatCmd>, mpsc::Receiver<CatEv
                     }
                     v
                 }
-                CatCmd::Remote(_) | CatCmd::Engine(_) => vec![],
+                CatCmd::Remote(_) | CatCmd::Engine(_) | CatCmd::DeviceVolume { .. } => vec![],
                 CatCmd::Query { op, vars, reply } => {
                     let _ = reply.send(fake_query(&op, &vars, &home));
                     vec![]
@@ -556,7 +556,7 @@ fn fake_saved(uri: &str) -> bool {
 }
 
 /// Invented tracks in pages of 100: 250 for Liked Songs, 40 elsewhere.
-/// The album the fake Engine's songs are from (the record, D103), with songs of its own.
+/// The album the fake Engine's songs are from (the record, D104), with songs of its own.
 const FAKE_ALBUM: &str = "spotify:album:fake1";
 const ALBUM_SONGS: [&str; 9] = ["Low Tide", "Streetlight Choir", "Kerosene Summer", "Soft Machinery", "Harbour Lights", "Undertow", "Ninth Floor Rain", "Glass Orchard", "Paper Lanterns"];
 

@@ -1,4 +1,4 @@
-//! The album playing as a record (D103): a look of the now playing Widget (`[nowplaying] look`). Every song is a ring as
+//! The album playing as a record (D104): a look of the now playing Widget (`[nowplaying] look`). Every song is a ring as
 //! wide as the song is long, the one playing lit up to where the needle is; the cover is the label, and turns while
 //! music plays. Paused, the arm is up and nothing moves. Without pictures there is no disc: the album lies flat, a line
 //! a song, as long as the song.

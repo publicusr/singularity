@@ -3,6 +3,7 @@
 usage: venv/bin/python shot.py <scenario> <outdir>
 Starts its own singularityd (--fake-engine --no-catalogue) on a short test socket and kills only that.
 """
+import math
 import json, base64, fcntl, os, pty, re, select, shutil, socket, struct, subprocess, sys, termios, threading, time, zlib
 import pyte
 from PIL import Image, ImageDraw, ImageFont
@@ -2018,7 +2019,7 @@ def seed_presets(state):
 
 
 def widgets(env, out):
-    """D102 to D109: each new Widget alone in a Pane of 24×8, 48×18 and 92×36 (PTY_SIZES, PTY_WIDGETS, PTY_THEME), a song of
+    """D103 to D109: each new Widget alone in a Pane of 24×8, 48×18 and 92×36 (PTY_SIZES, PTY_WIDGETS, PTY_THEME), a song of
     an album playing: `<widget>-<w>x<h>.png` and `…-paused.png`; prints whether the pause is still. PTY_PIXEL=0: in cells."""
     seed_presets(env["XDG_STATE_HOME"])
     names = os.environ.get("PTY_WIDGETS", ",".join(w[0] for w in WIDGETS)).split(",")
@@ -2046,7 +2047,7 @@ def patchbay(env, out):
     """D101: the patch bay alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), PTY_DEVICES devices (5):
     playing, a click on the last socket shown (the cable on its way, then there) and paused; then the devices popup at
     160×48, 80×24 and 56×24 (PTY_TERMS; empty: none): opened with `d`, two rows down, Enter; opened with a click on the player bar's device, the last
-    row clicked. Prints how soon it is still and what the bar says after each move."""
+    row clicked; opened again, the plug dragged to another socket and a volume bar dragged. Prints how soon it is still and what the bar says after each move."""
     global COLS, ROWS
     def sockets(rows, free=r"\( \)"):
         return [(m.start(), y) for y, l in enumerate(rows) for m in [re.search(free, l)] if m]
@@ -2090,6 +2091,31 @@ def patchbay(env, out):
                 mouse(t, 0, rows[-1][0] + 5, rows[-1][1]); mouse(t, 0, rows[-1][0] + 5, rows[-1][1], release=True, wait=1.5)
             print(f"{term}: opened by click: {bool(title)}, a click on the last free one: {bool(rows)}, the bar: {bar()!r}")
         t.shot(f"{out}/popup-{term}-after.png")
+        # Q314: the plug carried to the first free socket, and that device's volume bar dragged
+        t.send(b"d", 1.5)
+        plug, free = sockets(t.screen.display, r"\(●\) \w"), sockets(t.screen.display)
+        if plug and free:
+            (x, y), (tx, ty) = plug[0], free[0]
+            mouse(t, 0, x + 1, y)
+            for k in range(1, 13):
+                u = k / 12
+                mouse(t, 32, round(x + 1 + (tx - x) * u - 14 * math.sin(math.pi * u)), round(y + (ty - y) * u), wait=0.04)
+                if k == 6:
+                    t.shot(f"{out}/popup-{term}-held.png")
+            mouse(t, 0, tx + 1, ty, release=True, wait=0.3)
+            t.shot(f"{out}/popup-{term}-dropped.png")
+            t.pump(1.5)
+            print(f"{term}: dropped: open: {bool(t.find('Play on'))}, the bar: {bar()!r}")
+            t.send(b"d", 1.5)
+            fx, fy = sockets(t.screen.display)[0]
+            vy = next(r for r in (fy, fy + 1) if "━" in t.screen.display[r][fx:])
+            vx = t.screen.display[vy].index("━", fx)
+            mouse(t, 0, vx, vy)
+            for k in range(1, 26):
+                mouse(t, 32, vx + k, vy, wait=0.03)
+            mouse(t, 0, vx + 25, vy, release=True, wait=0.4)
+            t.shot(f"{out}/popup-{term}-volume.png")
+            print(f"{term}: a volume bar dragged 25 %: {t.screen.display[vy][fx:].strip(' │')!r}")
         t.send(b"q", 0.3)
         try:
             os.kill(t.pid, 9)
@@ -2099,7 +2125,7 @@ def patchbay(env, out):
         os.close(t.fd)
 
 
-DESIGNS = ["singularity", "event-horizon", "classic", "cockpit", "terminal", "karaoke"]
+DESIGNS = ["golden-hour", "singularity", "cockpit", "atlas", "karaoke", "terminal", "classic"]
 TERMS = ["80x24", "120x36", "160x48", "220x60", "264x68"]
 
 
@@ -2445,7 +2471,7 @@ def widgets_large(t, out):
     t.send(b" ", 0.5)  # play: the stream and the processes have something to show
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
     for _ in range(6):
-        t.send(b"\x1b[B", 0.3)  # past the six built-in designs to the saved layout
+        t.send(b"\x1b[B", 0.3)  # from Singularity, the second of the seven built-in designs, to the saved layout
     t.send(b"\r", 1.0)
     t.pump(20.0)  # a graph's worth of seconds
     t.shot(f"{out}/0-widgets.png")
@@ -2491,19 +2517,19 @@ def designs(t, out):
     """#18: each design through the picker (live preview), a track playing; Cockpit's palettes with t."""
     t.pump(1.0)
     t.send(b" ", 1.5)  # play: the meters and the Now playing panel have something to show
-    names = ["singularity", "event-horizon", "classic", "cockpit", "terminal", "karaoke"]
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for i, name in enumerate(names):
+    t.send(b"\x1b[A" * 2, 1.2)  # the picker opens on the current design: to the top (↑ stops there)
+    for i, name in enumerate(DESIGNS):
         if i:
             t.send(b"\x1b[B", 1.2)  # ↓ previews the next design
         t.shot(f"{out}/{i}-{name}.png")
-    t.send(b"\r", 0.5)  # keep Karaoke
+    t.send(b"\r", 0.5)  # keep the last
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.5)
-    t.send(b"\x1b[A", 0.4); t.send(b"\x1b[A", 0.8)  # back up to Cockpit
+    t.send(b"\x1b[A" * (len(DESIGNS) - 1 - DESIGNS.index("cockpit")), 1.2)  # back up to Cockpit
     t.send(b"\r", 0.6)
     for k in range(2):
         t.send(b"t", 0.8)
-        t.shot(f"{out}/6-cockpit-t{k + 1}.png")
+        t.shot(f"{out}/7-cockpit-t{k + 1}.png")
     t.send(b" ", 0.4)
     t.send(b"q", 0.5)
 
@@ -2625,20 +2651,20 @@ def readme(t, out):
     """The README's pictures (docs/media/): each design with a track playing and no popup, then the Jam picker."""
     t.pump(1.0)
     t.send(b" ", 2.5)
-    for i, name in enumerate(["singularity", "event-horizon", "classic", "cockpit", "terminal"]):
+    for i, name in enumerate(DESIGNS):
         t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-        for _ in range(4):
+        for _ in DESIGNS:
             t.send(b"\x1b[A", 0.2)  # the picker opens on the current design: back to the top first (↑ stops there)
         for _ in range(i):
             t.send(b"\x1b[B", 0.2)
         t.send(b"\r", 2.5)  # keep it; the visuals settle
         t.shot(f"{out}/{i}-{name}.png")
     t.send(b"\x0b", 0.3); t.send(b"design", 0.3); t.send(b"\r", 0.6)
-    for _ in range(4):
+    for _ in DESIGNS:
         t.send(b"\x1b[A", 0.2)
-    t.send(b"\r", 1.5)  # back to Singularity
+    t.send(b"\r", 1.5)  # back to the first
     t.send(b"d", 0.6); t.send(b"j", 1.5)
-    t.shot(f"{out}/5-jam.png")
+    t.shot(f"{out}/7-jam.png")
     print("jam:", t.find("Guest Friend") is not None)
     t.send(b"\x1b", 0.4); t.send(b"d", 0.6); t.send(b"j", 0.4); t.send(b"j", 0.8); t.send(b"\x1b", 0.4)
     t.send(b" ", 0.4)
@@ -3684,6 +3710,11 @@ def main():
         os.makedirs(f"{env['XDG_CONFIG_HOME']}/singularity", exist_ok=True)
         open(f"{env['XDG_CONFIG_HOME']}/singularity/config.toml", "w").write("schema = 6\n[visuals]\nmotion_fps = 240\n")
         env["SINGULARITY_FRAME_LOG"] = f"{os.path.abspath(out)}/frames.log"
+    # the scenarios drive Singularity's Panes; a config.toml written anew would name Golden Hour (D102)
+    conf = f"{env['XDG_CONFIG_HOME']}/singularity/config.toml"
+    if scenario != "config" and not os.path.exists(conf):
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        open(conf, "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
     # demo mode (D90): `demo` walks every page with the switch on (PTY_DEMO=0: off); PTY_DEMO=1 turns it on for any
     # other scenario (`wheel-all`), both on the fake account with made-up personal values
     if scenario == "demo" or os.environ.get("PTY_DEMO") == "1":

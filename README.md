@@ -145,8 +145,8 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   moves: a 4K TV at 150 % holds the same columns and rows as a 1440p monitor at 100 %.
 - **Settings**: Ctrl+K → "Settings", or `~/.config/singularity/config.toml` and `keys.toml` (written with comments on
   first start; saves apply at once). `preset = "vim"` in keys.toml adds h/j/k/l movement.
-- **Designs**: Ctrl+K → "Pick a design" (Singularity, Event Horizon, Classic+, Cockpit, Terminal, Karaoke: the line being sung big, a ball bouncing word to word) and "Pick a theme", both with a live
-  preview; `t` cycles a design's palettes. Your own themes go in `~/.config/singularity/themes/` (see `_example.toml`).
+- **Designs**: Ctrl+K → "Pick a design" (Golden Hour, which a new install starts with; Singularity; Cockpit; Atlas; Karaoke: the line being sung big, a ball bouncing word to word; Terminal; Classic+) and "Pick a theme", both with a live
+  preview; `t` cycles a design's palettes (Event Horizon is Singularity's second). In a small window (under 96×28) a design shows fewer Panes. Your own themes go in `~/.config/singularity/themes/` (see `_example.toml`).
   If the lyrics or karaoke light up early or late all through a song (Bluetooth headphones lag), Settings →
   `lyrics.delay_ms` shifts them (positive: later).
 - **Layouts**: drag the border between two Panes to resize them (it lights up under the pointer, and kitty or

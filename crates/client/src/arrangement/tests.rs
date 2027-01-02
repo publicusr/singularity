@@ -44,7 +44,7 @@ fn a_swap_with_an_empty_pane_fills_it_and_leaves_the_other_empty() {
 #[test]
 fn every_swap_is_allowed_even_below_a_widgets_smallest_size() {
     // the gravity well (it needs 6 rows and its own shape) into Singularity's small loudness Pane
-    let a = Arrangement::from(Node::singularity());
+    let a = Arrangement::from(Node::eight_panes());
     let small = Rect::new(0, 1, 100, 25);
     assert!(a.fits(small));
     let b = a.swap(id(&a, W::Well), id(&a, W::Loudness)).unwrap();
@@ -125,7 +125,7 @@ fn sizes(n: &Node, axis: Axis) -> Vec<Size> {
 fn growing_a_left_pane_leaves_the_right_column_where_it_is() {
     // Q272: `+ +` on a Pane in the left column moved the right column's edge by a cell (pty tiling, #188); the
     // right column is a ratio of what the left one leaves, in both these Designs
-    for (design, right) in [(Node::singularity(), W::Well), (Node::event_horizon(), W::Hole)] {
+    for (design, right) in [(Node::eight_panes(), W::Well), (Node::event_horizon(), W::Hole)] {
         for w in 100..=220 {
             let area = Rect { width: w, ..AREA };
             let a = Arrangement::from(design.clone());
@@ -148,7 +148,7 @@ fn growing_a_pane_down_leaves_the_rows_below_where_they_are() {
     // the well over lyrics over the instruments: the well's line moves a row a step, the instruments' row stays
     for h in 30..=70 {
         let area = Rect { height: h, ..AREA };
-        let a = Arrangement::from(Node::singularity());
+        let a = Arrangement::from(Node::eight_panes());
         let (well, tall, at) = (id(&a, W::Well), height(&a, area, W::Well), edge(&a, area, W::Fft, Axis::Vertical));
         let (mut grown, mut shrunk) = (a.clone(), a.clone());
         for step in 1..=2 {
@@ -183,7 +183,7 @@ fn a_step_and_back_gives_the_floor_plan_back() {
     let back = a.step_line(lib, true, AREA, Axis::Horizontal).unwrap().step_line(lib, false, AREA, Axis::Horizontal).unwrap();
     assert_eq!(back, a);
     // in Singularity the held line is a ratio, rewritten to keep its cell: the cells come back, the rows' sizes exactly
-    let a = Arrangement::from(Node::singularity());
+    let a = Arrangement::from(Node::eight_panes());
     let lib = id(&a, W::Library);
     let back = a.step_line(lib, true, AREA, Axis::Horizontal).unwrap().step_line(lib, false, AREA, Axis::Horizontal).unwrap();
     assert_eq!(rects(&back), rects(&a));
@@ -206,7 +206,7 @@ fn a_line_that_would_need_an_odd_ratio_moves_in_proportion_instead() {
 fn dragging_the_left_line_leaves_the_right_column_where_it_is() {
     for w in 100..=220 {
         let area = Rect { width: w, ..AREA };
-        let a = Arrangement::from(Node::singularity());
+        let a = Arrangement::from(Node::eight_panes());
         let at = edge(&a, area, W::Well, Axis::Horizontal);
         let d = a.compute(area).dividers[0].clone();
         // a cell, a few and ten either way from where the line is (each rounds the right column's share differently)
@@ -524,7 +524,7 @@ fn a_split_never_moves_any_other_pane() {
 /// the Tray can't come out next to the gravity well, only in its place.
 #[test]
 fn a_black_hole_from_the_tray_never_joins_another_on_screen() {
-    let a = Arrangement::new(Node::singularity(), vec![W::Hole]);
+    let a = Arrangement::new(Node::eight_panes(), vec![W::Hole]);
     let well = id(&a, W::Well);
     assert_eq!(a.out_of_tray(W::Hole, id(&a, W::Fft)), Err(Refused::OneHole(W::Well)));
     let b = a.out_of_tray(W::Hole, well).unwrap();

@@ -233,8 +233,7 @@ impl ShownDesign {
 
     /// The Design picker's rows (id, name, what it is): the built-in Designs, then the user's.
     pub fn picker_items(&self) -> Vec<(String, String, String)> {
-        DESIGNS
-            .iter()
+        crate::design::offered()
             .map(|d| (d.id.to_string(), d.name.to_string(), d.blurb.to_string()))
             .chain(self.saved.iter().map(|s| (format!("layout:{}", s.id), s.name.clone(), if s.edited { format!("your changes, unnamed · layouts/{}.toml", s.id) } else { format!("yours · layouts/{}.toml", s.id) })))
             .collect()

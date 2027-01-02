@@ -87,12 +87,14 @@ const H: u16 = 48;
 
 fn app() -> App {
     let mut a = App::new(None);
+    a.set_layout(Node::eight_panes());
     render(&mut a, W, H);
     a
 }
 
 fn with_dirs() -> (App, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), crate::design::config_of_singularity()).unwrap();
     let mut a = App::new(None);
     a.load_config_from(dir.path().join("config.toml"), dir.path().join("keys.toml"));
     render(&mut a, W, H);
@@ -285,7 +287,7 @@ fn edits_to_a_built_in_design_are_kept_as_edited_and_done_asks_for_a_name() {
     // further edits save into the same file without asking, Done included
     render(&mut a, W, H);
     let lyrics = pane(&a, Widget::Lyrics);
-    let (x, y) = title_spot(&a, Widget::Loudness);
+    let (x, y) = title_spot(&a, Widget::Fft);
     press(&mut a, x, y);
     drag(&mut a, centre(lyrics).0, centre(lyrics).1);
     release(&mut a, centre(lyrics).0, centre(lyrics).1);
@@ -351,13 +353,13 @@ fn quick_edits_are_kept_as_one_unnamed_edit_per_design_that_later_edits_overwrit
     assert_eq!(again.layout, a.layout);
     // from the built-in Design again, an unnamed edit replaces it
     a.set_design(0);
-    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Loudness));
+    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Lyrics));
     let saved = crate::layouts::load_dir(&layouts).0;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].arrangement(), a.layout);
     // another Design has its own
-    a.set_design(3);
-    a.commit_layout(swapped(Node::cockpit(), Widget::Fft, Widget::Loudness));
+    a.set_design(crate::design::by_id("cockpit").unwrap());
+    a.commit_layout(swapped(Node::cockpit(), Widget::Scope, Widget::Marquee));
     assert_eq!(crate::layouts::load_dir(&layouts).0.len(), 2);
 }
 
@@ -372,7 +374,7 @@ fn delete_design_asks_first_then_deletes_the_design_on_screen() {
     let cockpit = crate::design::by_id("cockpit").unwrap();
     a.set_design(cockpit);
     a.set_theme("ember");
-    a.commit_layout(swapped(Node::cockpit(), Widget::Fft, Widget::Loudness));
+    a.commit_layout(swapped(Node::cockpit(), Widget::Scope, Widget::Marquee));
     assert_eq!(a.shown.file(), Some("cockpit-edited"));
     // n, Esc and a click outside keep it
     a.run(Action::DeleteDesign);
@@ -521,7 +523,7 @@ fn ctrl_z_brings_back_a_ctrl_k_delete_in_arrange_mode_and_after_an_edit() {
     assert!(!a.arrange.is_on() && a.shown.file() == Some("mine"));
     // deleted, an edit, Ctrl+Z (the edit), Ctrl+Z (the Design), Ctrl+Y: nothing to redo
     a.run(Action::DeleteDesign);
-    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Loudness));
+    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Lyrics));
     assert_eq!(a.shown.file(), Some("singularity-edited"));
     ctrl(&mut a, 'z');
     assert_eq!((a.shown.file(), text()), (None, None), "the edit first");
@@ -632,7 +634,7 @@ fn a_delete_from_the_picker_keeps_the_history_of_the_design_it_opened_on() {
     assert_eq!(a.layout, saved, "Mine's close undone: {:?}", a.toast);
     // the "(edited)" copy the picker opened on: deleted, then brought back by one undo
     a.set_design(0);
-    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Loudness));
+    a.commit_layout(swapped(Node::singularity(), Widget::Fft, Widget::Lyrics));
     a.run(Action::PickDesign);
     key(&mut a, KeyCode::Delete);
     key(&mut a, KeyCode::Char('y'));
@@ -713,7 +715,7 @@ fn deleting_a_named_edit_shows_the_built_in_design_it_was_made_from() {
     key(&mut a, KeyCode::Enter);
     let cockpit = crate::design::by_id("cockpit").unwrap();
     a.run(Action::Arrange);
-    a.commit_layout(swapped(Node::cockpit(), Widget::Fft, Widget::Loudness));
+    a.commit_layout(swapped(Node::cockpit(), Widget::Scope, Widget::Marquee));
     assert_eq!(a.shown.file(), Some("cockpit-edited"));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.naming().map(|n| n.purpose), Some(crate::app::NameFor::Fork));
@@ -830,7 +832,7 @@ fn the_pickers_delete_hint_shows_only_on_your_designs() {
         }
     }
     // back on the built-in row: exactly as it was
-    a.picker_select(0);
+    a.picker_select(a.picker().unwrap().items.iter().position(|i| i.0 == "singularity").unwrap());
     let again = render_buf(&mut a, W, H);
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
@@ -1251,7 +1253,7 @@ fn the_chip_follows_the_pointer_and_the_highlight_says_what_a_release_does() {
     release(&mut a, W - 1, cy);
     // a long name is cut to fit: never more than 20 columns
     let mut b = app();
-    b.set_design(crate::design::by_id("cockpit").unwrap());
+    b.layout = b.layout.replace(pid(&b, Widget::Stream), Widget::Listening).unwrap();
     render(&mut b, W, H);
     let (x, y) = title_spot(&b, Widget::Listening);
     press(&mut b, x, y);
@@ -1808,7 +1810,7 @@ fn previewing_designs_neither_starts_arrange_mode_nor_counts_as_an_edit() {
     let (mut a, dir) = with_dirs();
     let homeless = a.layout.to_tray(pid(&a, Widget::Home)).unwrap();
     crate::layouts::write(&dir.path().join("layouts"), "parked", "Parked", "singularity", "", &homeless, false).unwrap();
-    crate::layouts::write(&dir.path().join("layouts"), "other", "Other", "singularity", "", &swapped(Node::singularity(), Widget::Fft, Widget::Loudness), true).unwrap();
+    crate::layouts::write(&dir.path().join("layouts"), "other", "Other", "singularity", "", &swapped(Node::singularity(), Widget::Fft, Widget::Lyrics), true).unwrap();
     a.reload_layouts();
     let pick = |a: &mut App, name: &str| {
         a.run(Action::PickDesign);

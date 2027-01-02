@@ -273,8 +273,8 @@ mod tests {
         let slots = n.compute(AREA).panes;
         assert_eq!(neighbour(&slots, id(&n, W::Library), Right), Some(id(&n, W::Home)));
         assert_eq!(neighbour(&slots, id(&n, W::Home), Left), Some(id(&n, W::Library)));
-        assert_eq!(neighbour(&slots, id(&n, W::Home), Bottom), Some(id(&n, W::Queue)));
-        assert_eq!(neighbour(&slots, id(&n, W::Queue), Top), Some(id(&n, W::Home)));
+        assert_eq!(neighbour(&slots, id(&n, W::Home), Bottom), Some(id(&n, W::Lyrics)));
+        assert_eq!(neighbour(&slots, id(&n, W::Lyrics), Top), Some(id(&n, W::Home)));
         assert_eq!(neighbour(&slots, id(&n, W::Home), Right), Some(id(&n, W::NowPlaying)));
         assert_eq!(neighbour(&slots, id(&n, W::Library), Left), None);
         assert_eq!(neighbour(&slots, id(&n, W::Library), Top), None);

@@ -1,4 +1,4 @@
-//! The queue as a departure board (D102): when each song starts, and when the music you chose runs out. It is a look of
+//! The queue as a departure board (D103): when each song starts, and when the music you chose runs out. It is a look of
 //! the queue Widget (`[queue] look`), so the two are never on screen at once. The times follow from what's left of the
 //! song playing and the lengths after it; while paused they slip with the clock. When the song changes, only the
 //! letters that differ turn.

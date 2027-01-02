@@ -35,7 +35,7 @@ impl Bench {
     }
 
     fn design(d: usize) -> Bench {
-        let layout: Arrangement = (DESIGNS[d].layout)().into();
+        let layout: Arrangement = if d == 0 { Node::eight_panes() } else { (DESIGNS[d].layout)() }.into();
         let window = Rect::new(0, 0, W, H);
         let focus = layout.pane_of(Widget::Home);
         Bench { a: Arrange::default(), g: None, design: d, layout, focus, window, body: crate::ui::rows(window, false)[1], keymap: Keymap::default(), said: vec![], asked: vec![], commits: 0 }

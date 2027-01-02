@@ -1,4 +1,4 @@
-//! The crate (D105): your saved albums as a crate of records to flip through, one big cover at a time, the next ones
+//! The crate (D106): your saved albums as a crate of records to flip through, one big cover at a time, the next ones
 //! behind it. Finding something you saved and forgot, rather than searching for it. It redraws on a key press only.
 
 use crate::app::{App, Hit, Link};

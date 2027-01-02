@@ -78,6 +78,8 @@ pub enum Command {
     Previous,
     Seek { position_ms: u64 },
     SetVolume { percent: u8 },
+    /// The volume of a Connect device, playing or not (`Event::Devices` has the ids).
+    SetDeviceVolume { device_id: String, percent: u8 },
     SetShuffle { enabled: bool },
     SetRepeat { mode: RepeatMode },
     AddToQueue { uri: String },

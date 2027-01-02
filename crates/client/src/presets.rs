@@ -1,4 +1,4 @@
-//! Presets (D104): nine numbered places for the music you always go back to, like a car radio's buttons. With the Pane
+//! Presets (D105): nine numbered places for the music you always go back to, like a car radio's buttons. With the Pane
 //! focused, 1–9 plays what's stored there; `a`, then a number, stores what's playing (an empty number stores at once).
 //! Kept in a small file of this computer's own. Nothing moves: it redraws on a key press.
 
