@@ -438,41 +438,47 @@ pub fn glow(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
         let radius = 0.3 * (0.85 + 0.35 * lvl + 0.2 * pulse);
         let gain = (0.42 + 0.18 * lvl + 0.1 * pulse).min(0.7);
         let bg = [th.bg.0 as f32, th.bg.1 as f32, th.bg.2 as f32];
-        let shade = |px: f32, py: f32| -> Rgb {
-            let (dx, dy) = (((px - mx).abs() - hw).max(0.0) / rx, ((py - my).abs() - hh).max(0.0) / ry);
+        // what a column and a row each add to their cells: how far past the cover (0 at its edge, 1 at the Pane's),
+        // their half of a slow wobble of the reach (different on each side), and where along the cover's colours
+        let along = |off: f32, half: f32, room: f32, wobble: f32| {
+            let c = ((off + half) / (2.0 * half)).clamp(0.0, 1.0) * 3.0;
+            let first = c.floor().min(2.0);
+            Along { out: (off.abs() - half).max(0.0) / room, wobble, first: first as usize, next: c - first }
+        };
+        let column = |px: f32| along(px - mx, hw, rx, (t * 0.6 + (px - mx) * 0.12).sin());
+        let row = |py: f32| along(py - my, hh, ry, (t * 0.4 + (py - my) * 0.08).cos());
+        let shade = |x: &Along, y: &Along| -> Rgb {
             // 0 at the cover, 1 at the Pane's edge
-            let d = (dx * dx + dy * dy).sqrt();
-            // a slow wobble of the reach, different on each side
-            let wob = 1.0 + 0.05 * (t * 0.6 + (px - mx) * 0.12).sin() * (t * 0.4 + (py - my) * 0.08).cos();
-            let fall = (-(d / (radius * wob))).exp();
+            let d = (x.out * x.out + y.out * y.out).sqrt();
             // gone by 85 % of the way to the edge
-            let e = (d / 0.85).clamp(0.0, 1.0);
+            if d >= 0.85 {
+                return th.bg;
+            }
+            let fall = (-(d / (radius * (1.0 + 0.05 * x.wobble * y.wobble)))).exp();
+            let e = d / 0.85;
             let edge = 1.0 - e * e * (3.0 - 2.0 * e);
             let k = (fall * edge * gain).clamp(0.0, 1.0);
             // the colour of the cover's nearest edge point
-            let u = ((px - (mx - hw)) / (2.0 * hw)).clamp(0.0, 1.0) * 3.0;
-            let v = ((py - (my - hh)) / (2.0 * hh)).clamp(0.0, 1.0) * 3.0;
-            let (x0, y0) = (u.floor().min(2.0), v.floor().min(2.0));
-            let (fx, fy) = (u - x0, v - y0);
-            let at = |x: f32, y: f32| grid[y as usize * 4 + x as usize];
-            let (a, b, c, e) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
+            let at = y.first * 4 + x.first;
+            let (a, b, c, e) = (grid[at], grid[at + 1], grid[at + 4], grid[at + 5]);
             let chan = |i: usize| {
-                let col = (a[i] * (1.0 - fx) + b[i] * fx) * (1.0 - fy) + (c[i] * (1.0 - fx) + e[i] * fx) * fy;
+                let col = (a[i] * (1.0 - x.next) + b[i] * x.next) * (1.0 - y.next) + (c[i] * (1.0 - x.next) + e[i] * x.next) * y.next;
                 (bg[i] + (col - bg[i]) * k).round().clamp(0.0, 255.0) as u8
             };
             Rgb(chan(0), chan(1), chan(2))
         };
-        // the pixel tier: the glow is one smooth image at half resolution (the terminal scales it; a soft field loses
+        // the pixel tier: the glow is one smooth image at a quarter of the resolution (the terminal scales it; a soft field loses
         // nothing), and the cover goes over it as its own sharp, full-resolution image (home::cover below), uploaded
         // once per song (the owner: baked into the glow at half resolution it looked "kinda low res")
         if let Some((cpw, cph)) = app.pixel_tier_for(r) {
-            let (w, h) = (((r.width as f64 * cpw) / 2.0).round().max(8.0) as u32, ((r.height as f64 * cph) / 2.0).round().max(8.0) as u32);
+            let (w, h) = (((r.width as f64 * cpw) / 4.0).round().max(8.0) as u32, ((r.height as f64 * cph) / 4.0).round().max(8.0) as u32);
             let (sx, sy) = (r.width as f32 / w as f32, r.height as f32 * ar / h as f32);
+            let columns: Vec<Along> = (0..w).map(|x| column(r.x as f32 + (x as f32 + 0.5) * sx)).collect();
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);
             for y in 0..h {
-                let py = r.y as f32 * ar + (y as f32 + 0.5) * sy;
-                for x in 0..w {
-                    let c = shade(r.x as f32 + (x as f32 + 0.5) * sx, py);
+                let y = row(r.y as f32 * ar + (y as f32 + 0.5) * sy);
+                for x in &columns {
+                    let c = shade(x, &y);
                     rgba.extend_from_slice(&[c.0, c.1, c.2, 255]);
                 }
             }
@@ -482,10 +488,11 @@ pub fn glow(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             }
             app.under_image(buf, r, th);
         } else {
+            let columns: Vec<Along> = (r.left()..r.right()).map(|xx| column(xx as f32 + 0.5)).collect();
             for yy in r.top()..r.bottom() {
-                for xx in r.left()..r.right() {
-                    let px = xx as f32 + 0.5;
-                    let (top, bot) = (shade(px, yy as f32 * ar + half * 0.5), shade(px, yy as f32 * ar + half * 1.5));
+                let (upper, lower) = (row(yy as f32 * ar + half * 0.5), row(yy as f32 * ar + half * 1.5));
+                for (xx, x) in (r.left()..).zip(&columns) {
+                    let (top, bot) = (shade(x, &upper), shade(x, &lower));
                     if let Some(cell) = buf.cell_mut((xx, yy)) {
                         cell.set_char('\u{2580}').set_fg(top.color()).set_bg(bot.color());
                     }
@@ -495,6 +502,15 @@ pub fn glow(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
     }
     crate::home::cover(buf, cover, &url, "♪", app, th);
     glow_label(buf, r, cover, &item, th);
+}
+
+/// What one column or one row of the glow adds to its cells (see [`glow`]).
+struct Along {
+    out: f32,
+    wobble: f32,
+    /// the cover's colour before it, and how far on to the next
+    first: usize,
+    next: f32,
 }
 
 /// Glow's Visual id on the pixel tier (the hole is 1, the idle takeover 2).
