@@ -190,7 +190,7 @@ pub(crate) fn layer_rect(area: Rect, app: &App, m: Modal) -> Option<Rect> {
         Modal::Naming => naming_rect(area, app),
         Modal::WidgetPicker => {
             // (its Pane gone: drawing it closes it)
-            app.widget_picker().filter(|p| p.tray || app.layout.contains(p.target))?;
+            app.widget_picker().filter(|p| p.tray || p.ask || app.layout.contains(p.target))?;
             crate::panemenu::rect(area, app)
         }
         Modal::Library => crate::paneless::library_rect(area, app),

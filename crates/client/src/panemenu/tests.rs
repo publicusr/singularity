@@ -102,12 +102,12 @@ fn homes_pane_has_no_replace_widget() {
     right_click(&mut a, x, y);
     assert_eq!(menu_items(&a), ["Split  ←  →  ↑  ↓", "Arrange"], "nor Close");
     key(&mut a, KeyCode::Esc);
-    // its title has no name to click, and the key and the palette say why
+    // its title has no name to click, and the key and the palette never replace it
     assert!(a.hit_rect(&Hit::TitleName(pid(&a, Widget::Home))).is_none());
     a.focus_on(Widget::Home);
     key(&mut a, KeyCode::Char('w'));
-    assert!(a.widget_picker().is_none());
-    assert!(a.toast.as_ref().is_some_and(|(t, _)| t.contains("Home stays")), "{:?}", a.toast);
+    assert!(a.widget_picker().is_some_and(|p| p.ask), "asks which Widget to replace instead (#238)");
+    assert!(!a.widget_choices().is_empty() && a.widget_choices().iter().all(|c| c.widget != Widget::Home));
 }
 
 #[test]
@@ -793,4 +793,70 @@ fn close_pane_is_offered_wherever_the_pane_could_close() {
     let library = pid(&a, Widget::Library);
     assert_eq!(a.plan().pane(library).unwrap().title.close, None, "no ×");
     assert_eq!(close_row(&mut a, library), None, "no Close pane");
+}
+
+/// Ctrl+K, `what`, Enter.
+fn palette(a: &mut App, what: &str) {
+    a.run(Action::Palette);
+    typed(a, what);
+    key(a, KeyCode::Enter);
+}
+
+/// #238: every Design opens with the focus on Home, whose Pane can't change: Replace widget… asks which one instead.
+#[test]
+fn replace_widget_works_from_the_palette_straight_after_picking_any_design() {
+    for (i, d) in crate::design::DESIGNS.iter().enumerate() {
+        let mut a = app();
+        a.set_design(i);
+        render(&mut a);
+        palette(&mut a, "replace widget");
+        assert!(render(&mut a).contains("Replace which widget?"), "{}", d.id);
+        assert!(a.overlays.contains(&rect(Rect::new(0, 0, W, H), &a)), "{}: covers under it make way (layers {:?}, toast {:?})", d.id, a.layers(), a.toast.as_ref().map(|t| &t.0));
+        assert!(rows(&a).iter().all(|(w, _)| *w != Widget::Home), "{}: Home stays", d.id);
+        typed(&mut a, "lyrics");
+        let lyrics = pid(&a, Widget::Lyrics);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.widget_picker().map(|p| (p.target, p.ask, p.query.as_str())), Some((lyrics, false, "")), "{}", d.id);
+        typed(&mut a, "starfield");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.layout.widget_in(lyrics), Some(Widget::Starfield), "{}", d.id);
+    }
+}
+
+/// #238: a Widget's name in the palette finds Replace widget…, and is typed in the picker already.
+#[test]
+fn a_widgets_name_in_the_palette_finds_replace_widget_and_comes_along() {
+    for (i, d) in crate::design::DESIGNS.iter().enumerate() {
+        let mut a = app();
+        a.set_design(i);
+        render(&mut a);
+        a.run(Action::Palette);
+        typed(&mut a, "scope");
+        assert_eq!(a.palette_items().first(), Some(&Action::ReplaceWidget), "{}", d.id);
+        key(&mut a, KeyCode::Enter);
+        assert!(rows(&a).iter().all(|(w, _)| *w != Widget::Scope), "{}: not Scope in place of itself", d.id);
+        typed(&mut a, "queue");
+        let queue = pid(&a, Widget::Queue);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.widget_choices().first().map(|c| c.widget), Some(Widget::Scope), "{}", d.id);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.layout.widget_in(queue), Some(Widget::Scope), "{}", d.id);
+    }
+    // a Pane that can change is focused: straight to the picker; words of the action's own aren't taken along
+    let mut a = app();
+    a.focus_on(Widget::Fft);
+    palette(&mut a, "scope");
+    assert_eq!(a.widget_picker().map(|p| (p.target, p.query.as_str())), Some((pid(&a, Widget::Fft), "scope")));
+    key(&mut a, KeyCode::Esc);
+    a.focus_on(Widget::Fft);
+    palette(&mut a, "replace");
+    assert_eq!(a.widget_picker().map(|p| p.query.as_str()), Some(""));
+    // Esc while it asks changes nothing
+    key(&mut a, KeyCode::Esc);
+    a.focus_on(Widget::Home);
+    let before = a.layout.clone();
+    key(&mut a, KeyCode::Char('w'));
+    assert!(a.widget_picker().is_some_and(|p| p.ask));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.modal().is_none() && a.layout == before);
 }

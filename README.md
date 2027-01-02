@@ -139,7 +139,7 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   Alt+←/→ back/forward, `l` like, `?` help. Everything is clickable too. `q` (or Esc) quits the Client; the music
   keeps playing.
 - The focused Pane (the one keys act on) is highlighted when you choose or use it; the highlight goes by itself after a
-  few seconds, so nothing stays lit while you listen. Tab, a click or a key it uses shows it again.
+  few seconds, so nothing stays lit while you listen. Tab, a click or a key it uses shows it again. A click on blank space outside the Panes unfocuses it.
 - **Bigger or smaller**: Singularity is as big as your terminal's text (Ctrl and + or − in most). To keep one size
   across displays, give each its scale in your desktop's display settings, and the terminal follows when the window
   moves: a 4K TV at 150 % holds the same columns and rows as a 1440p monitor at 100 %.
@@ -174,7 +174,8 @@ All of them show up in Spotify's device pickers and are driven the same way; the
   `Split  ←  →  ↑  ↓` (click an arrow; the word Split goes the lit way, the Pane's longer side at first, and ← → move
   it), Close pane, Arrange. A split makes a new empty Pane on that side and opens the picker on it: pick what it
   shows, or Esc to leave it empty (it says so) and arrange; a split and its pick are one undo step. A click on the Widget's
-  name in a title, `w` on the focused Pane, or Ctrl+K → Replace widget… open the picker too (Home's Pane keeps Home).
+  name in a title, `w` on the focused Pane, or Ctrl+K → Replace widget… open the picker too (Home's Pane keeps Home: there it asks which
+  Widget to replace first). Typing a Widget's name in Ctrl+K finds it as well.
   Ctrl+K also has Split left / right / up / down, Close pane, Delete design… and Arrange. In Arrange mode the keyboard
   does the same: arrows move between Panes, Enter picks up the focused Widget (the same lit Pane and chip as a drag),
   arrows aim and Enter drops it there (Esc or `m` puts it back); `t` sends the focused Widget to the Tray, `s` then an

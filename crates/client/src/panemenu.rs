@@ -14,6 +14,9 @@
 //! The Tray's "+ Widget" opens it for the Tray (#42): it offers the Widgets neither on screen nor waiting there, and
 //! the pick joins the Tray, to be dragged onto a Pane from there.
 //!
+//! "Replace widget…" with Home focused (every Design opens that way), or nothing, first asks which Widget to replace
+//! (#238). The palette finds it by a Widget's name too, which is then typed in the picker already.
+//!
 //! A Replace or a swap changes only the contents, never a Pane's outline, the gravity well's included (#48: it
 //! letterboxes its picture in whatever Pane it gets).
 
@@ -36,6 +39,10 @@ pub struct WidgetPicker {
     pub after_split: bool,
     /// opened by the Tray's "+ Widget": the pick joins the Tray (#42)
     pub tray: bool,
+    /// still asking which Widget to replace (#238): its rows are the Panes that may change, and a pick sets `target`
+    pub ask: bool,
+    /// the Widget's name typed in the palette: typed in the picker once it has its Pane
+    pub wanted: String,
 }
 
 /// One row of the Widget picker: a Widget, and the Pane showing it now if it's on screen (picking it swaps).
@@ -63,22 +70,50 @@ impl App {
         if !self.can_replace(id) {
             return self.say("Home stays in its Pane · drag its title to move it");
         }
-        self.open_popup(Popup::WidgetPicker(WidgetPicker { target: id, query: String::new(), sel: 0, after_split: false, tray: false }));
+        self.open_popup(Popup::WidgetPicker(WidgetPicker { target: id, query: String::new(), sel: 0, after_split: false, tray: false, ask: false, wanted: String::new() }));
     }
 
-    /// Replace widget… on the focused Pane (the key and the palette).
-    pub fn replace_focused(&mut self) {
-        if let Some(id) = self.focused_pane() {
+    /// Replace widget… (the key and the palette) on the focused Pane, with `wanted` typed already. Where that Pane
+    /// can't change (Home's, no Pane, or the one showing `wanted`), it asks which Widget to replace first (#238).
+    pub fn replace_focused(&mut self, wanted: &str) {
+        if let Some(id) = self.focus.filter(|id| self.can_replace(*id) && !self.pane_shows(*id, wanted)) {
             self.open_widget_picker(id);
+            if let Some(p) = self.widget_picker_mut() {
+                p.query = wanted.into();
+            }
+        } else if self.panes_to_change(wanted).is_empty() {
+            self.say("no other Widget to replace · split a Pane to add one");
+        } else {
+            self.open_popup(Popup::WidgetPicker(WidgetPicker { target: PaneId::UNSET, query: String::new(), sel: 0, after_split: false, tray: false, ask: true, wanted: wanted.into() }));
         }
+    }
+
+    /// What `w` is called, as typed text finds it: its name in this Design, and the one saved Designs use.
+    fn called(&self, w: Widget) -> String {
+        format!("{} {}", crate::ui::pane_name(self.shown.design(), w), w.name()).to_lowercase()
+    }
+
+    /// Whether `q` (lower case) names a Widget the picker can offer.
+    pub fn names_a_widget(&self, q: &str) -> bool {
+        q.chars().count() >= 3 && offered(true).into_iter().any(|w| self.called(w).contains(q))
+    }
+
+    /// Whether Pane `id` shows the Widget `wanted` names.
+    fn pane_shows(&self, id: PaneId, wanted: &str) -> bool {
+        !wanted.is_empty() && self.layout.widget_in(id).is_some_and(|w| self.called(w).contains(wanted))
+    }
+
+    /// The Panes whose Widget may be replaced (by `wanted`), as rows.
+    fn panes_to_change(&self, wanted: &str) -> Vec<Choice> {
+        self.layout.panes().into_iter().filter(|p| self.can_replace(p.id) && !self.pane_shows(p.id, wanted)).filter_map(|p| Some(Choice { widget: p.widget?, from: Some(p.id) })).collect()
     }
 
     /// The open picker's rows, filtered by what was typed: the Widgets not on screen first, then those on screen.
     pub fn widget_choices(&self) -> Vec<Choice> {
         let Some(p) = self.widget_picker() else { return vec![] };
         let q = p.query.trim().to_lowercase();
-        let named = |c: &Choice| format!("{} {}", crate::ui::pane_name(self.shown.design(), c.widget), c.widget.name()).to_lowercase();
-        let all = if p.tray { self.tray_choices() } else { self.choices_for(p.target) };
+        let named = |c: &Choice| self.called(c.widget);
+        let all = if p.ask { self.panes_to_change(&p.wanted) } else if p.tray { self.tray_choices() } else { self.choices_for(p.target) };
         let mut rows: Vec<Choice> = all.into_iter().filter(|c| crate::app::fuzzy(&named(c), &q)).collect();
         // within each part: what you typed at the start first, then anywhere, then loose matches
         rows.sort_by_key(|c| {
@@ -131,7 +166,7 @@ impl App {
     /// The picker's Pane went (a Design reloaded, a resize, an undo): the picker closes instead of offering Widgets
     /// for nothing. True if it did.
     pub fn picker_lost_its_pane(&mut self) -> bool {
-        let gone = self.widget_picker().is_some_and(|p| !p.tray && !self.layout.contains(p.target));
+        let gone = self.widget_picker().is_some_and(|p| !p.tray && !p.ask && !self.layout.contains(p.target));
         if gone {
             self.close_if_open(Modal::WidgetPicker);
         }
@@ -144,6 +179,14 @@ impl App {
             return;
         }
         let Some(c) = self.widget_choices().get(i).copied() else { return };
+        if let Some(p) = self.widget_picker_mut().filter(|p| p.ask) {
+            // which one is settled: now what goes there
+            p.target = c.from.unwrap_or(PaneId::UNSET);
+            p.query = std::mem::take(&mut p.wanted);
+            (p.ask, p.sel) = (false, 0);
+            self.focus = c.from;
+            return;
+        }
         let Some(p) = self.take_widget_picker() else { return };
         if p.tray {
             return match self.layout.add_to_tray(c.widget) {
@@ -199,11 +242,12 @@ fn offered(hole_free: bool) -> Vec<Widget> {
     Widget::ALL.iter().copied().filter(|w| crate::widget_catalogue::facts(*w).offered && (hole_free || !is_hole(Some(*w)))).collect()
 }
 
-/// The rows the list draws: each choice, and the line before the first on-screen one (where there are both).
-fn lines(rows: &[Choice]) -> Vec<Option<usize>> {
+/// The rows the list draws: each choice, and the line before the first on-screen one (none while it asks which Widget
+/// to replace: all of those are on screen).
+fn lines(rows: &[Choice], ask: bool) -> Vec<Option<usize>> {
     let mut out = vec![];
     for (i, c) in rows.iter().enumerate() {
-        if c.from.is_some() && (i == 0 || rows[i - 1].from.is_none()) {
+        if !ask && c.from.is_some() && (i == 0 || rows[i - 1].from.is_none()) {
             out.push(None);
         }
         out.push(Some(i));
@@ -211,10 +255,15 @@ fn lines(rows: &[Choice]) -> Vec<Option<usize>> {
     out
 }
 
+/// Whether the open picker still asks which Widget to replace.
+fn asks(app: &App) -> bool {
+    app.widget_picker().is_some_and(|p| p.ask)
+}
+
 /// The line the Widget picker's highlight is on (the line between the lists is one).
 pub fn sel_line(app: &App) -> usize {
     let sel = app.widget_picker().map_or(0, |p| p.sel);
-    lines(&app.widget_choices()).iter().position(|l| *l == Some(sel)).unwrap_or(0)
+    lines(&app.widget_choices(), asks(app)).iter().position(|l| *l == Some(sel)).unwrap_or(0)
 }
 
 /// The list's columns, borders and all; the preview's beside it, and the fewest it takes.
@@ -231,7 +280,7 @@ pub fn rect(area: Rect, app: &App) -> Rect {
         // (always as tall: the preview doesn't change size with what's typed)
         return centered(area, (area.width - 2).min(LIST + PREVIEW.0), ROWS as u16 + 4);
     }
-    let n = lines(&app.widget_choices()).len().clamp(1, ROWS) as u16;
+    let n = lines(&app.widget_choices(), asks(app)).len().clamp(1, ROWS) as u16;
     // borders, the typed line, the list, the hint
     centered(area, LIST, n + 4)
 }
@@ -242,12 +291,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         return;
     }
     let Some(p) = app.widget_picker() else { return };
-    let (target, query, sel, tray) = (p.target, p.query.clone(), p.sel, p.tray);
+    let (target, query, sel, tray, ask) = (p.target, p.query.clone(), p.sel, p.tray, p.ask);
     let rows = app.widget_choices();
     let here = app.layout.get(target);
     let room = app.pane_rect(target);
     let title = match here.and_then(|h| h.widget) {
         Some(_) => format!("Replace {}", here.map(|h| app.name_of(h)).unwrap_or_default()),
+        None if ask => "Replace which widget?".to_string(),
         None => "Choose a widget".to_string(),
     };
     let r = rect(area, app);
@@ -261,7 +311,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         crate::preview::draw(buf, side, app, th);
     }
     text(buf, inner.x + 1, inner.y, inner.width.saturating_sub(2), &format!("› {query}▏"), th.s(th.fg).add_modifier(Modifier::BOLD));
-    let list = lines(&rows);
+    let list = lines(&rows, ask);
     let shown = (inner.height.saturating_sub(2) as usize).max(1);
     let at = sel_line(app);
     let first = crate::scroll::window(at, shown, list.len());
@@ -277,7 +327,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
             continue;
         };
         let c = rows[i];
-        let on = c.from.is_some();
+        let on = c.from.is_some() && !ask;
         let st = match (i == sel, on) {
             (true, _) => th.s(th.accent).bg(th.selection.color()),
             (false, true) => th.s(th.dim),
@@ -302,6 +352,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let keeps = crate::arrangement::required(here.and_then(|h| h.widget));
     let empty = here.is_some_and(|h| h.widget.is_none());
     let hint = match rows.get(sel) {
+        _ if ask => "type to filter · Enter chooses it · Esc cancel",
         _ if tray => "type to filter · Enter puts it in the Tray · Esc cancel",
         _ if keeps && query.is_empty() => "it stays on screen: pick one to swap · Esc cancel",
         // an empty Pane (a split's): Esc keeps it, empty

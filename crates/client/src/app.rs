@@ -1601,7 +1601,7 @@ impl App {
                 let i = panes.iter().position(|p| Some(p.id) == self.focus).map(|i| (i + 1) % panes.len()).unwrap_or(0);
                 self.focus = Some(panes[i].id);
             }
-            Action::ReplaceWidget => self.replace_focused(),
+            Action::ReplaceWidget => self.replace_focused(""),
             Action::SplitLeft => self.split_focused(crate::tiling::Side::Left),
             Action::SplitRight => self.split_focused(crate::tiling::Side::Right),
             Action::SplitUp => self.split_focused(crate::tiling::Side::Top),
@@ -1629,14 +1629,26 @@ impl App {
         let q = self.palette().map(|p| p.query.to_lowercase()).unwrap_or_default();
         let building = self.building();
         // (Discard new design only while one is built, Q78; Delete design… only on a Design that isn't built in, #80)
-        let mut items: Vec<Action> = Action::ALL.into_iter().filter(|a| *a != Action::Palette && !(building && Action::NOT_WHILE_BUILDING.contains(a)) && (building || *a != Action::DiscardNewDesign) && (*a != Action::DeleteDesign || self.shown.file().is_some()) && fuzzy(&format!("{} {}", a.label(), a.keywords()).to_lowercase(), &q)).collect();
+        let mut items: Vec<Action> = Action::ALL.into_iter().filter(|a| *a != Action::Palette && !(building && Action::NOT_WHILE_BUILDING.contains(a)) && (building || *a != Action::DiscardNewDesign) && (*a != Action::DeleteDesign || self.shown.file().is_some()) && (fuzzy(&format!("{} {}", a.label(), a.keywords()).to_lowercase(), &q) || (*a == Action::ReplaceWidget && self.names_a_widget(q.trim())))).collect();
         // what you typed, as typed: at the start first, then anywhere, then loose matches
         let q = q.trim();
         items.sort_by_key(|a| {
             let l = a.label().to_lowercase();
-            if l.starts_with(q) { 0 } else if l.contains(q) { 1 } else { 2 }
+            if l.starts_with(q) { 0 } else if l.contains(q) { 1 } else if *a == Action::ReplaceWidget && self.names_a_widget(q) { 2 } else { 3 }
         });
         items
+    }
+
+    /// Run row `i` of the palette. "Replace widget…" found by a Widget's name takes that name along (#238).
+    fn palette_run(&mut self, i: usize) {
+        let Some(a) = self.palette_items().get(i).copied() else { return };
+        let q = self.palette().map(|p| p.query.trim().to_lowercase()).unwrap_or_default();
+        self.close_if_open(Modal::Palette);
+        if a == Action::ReplaceWidget && !format!("{} {}", a.label(), a.keywords()).to_lowercase().contains(&q) && self.names_a_widget(&q) {
+            self.light_focus();
+            return self.replace_focused(&q);
+        }
+        self.run(a);
     }
 
     // ── keyboard ──────────────────────────────────────────────────────
@@ -2901,10 +2913,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let sel = p.selected;
-                if let Some(a) = self.palette_items().get(sel).copied() {
-                    self.close_if_open(Modal::Palette);
-                    self.run(a);
-                }
+                self.palette_run(sel);
             }
             _ => {}
         }
@@ -3479,10 +3488,7 @@ impl App {
                     Some(Hit::SplitPane(_) | Hit::TrayItem(_) | Hit::TrayRemove(_) | Hit::ClearTray | Hit::TrayAdd | Hit::TrayScroll(_) | Hit::ArrangeDone) => {}
                     Some(Hit::Action(a)) => self.run(a),
                     Some(Hit::PaletteItem(i)) => {
-                        if let Some(a) = self.palette_items().get(i).copied() {
-                            self.close_if_open(Modal::Palette);
-                            self.run(a);
-                        }
+                        self.palette_run(i);
                     }
                     Some(Hit::Bar(bar, r)) => {
                         let max = match bar {
@@ -3494,7 +3500,11 @@ impl App {
                             self.gesture = Some(Gesture::Scrub(Scrub::press(bar, r, max, fx, precise)));
                         }
                     }
-                    None => self.close_if_open(Modal::Palette),
+                    // blank space outside every Pane: none is focused any more, as on a desktop (#239)
+                    None => {
+                        self.focus = None;
+                        self.dim_focus();
+                    }
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => match self.gesture.as_mut() {
@@ -3977,10 +3987,7 @@ impl App {
                     },
                     Modal::Palette => match hit {
                         Some(Hit::PaletteItem(i)) => {
-                            if let Some(a) = self.palette_items().get(i).copied() {
-                                self.close_if_open(Modal::Palette);
-                                self.run(a);
-                            }
+                            self.palette_run(i);
                         }
                         // outside the popup closes it; inside, between items, nothing
                         _ if !self.overlays.iter().any(|r| m.column >= r.x && m.column < r.right() && m.row >= r.y && m.row < r.bottom()) => self.close_if_open(Modal::Palette),
@@ -4393,6 +4400,36 @@ mod tests {
         app.run(Action::Arrange);
         app.focus_lit = None;
         assert_eq!(lit_panes(&app).len(), 1);
+    }
+
+    /// #239: a click on blank space outside the Panes (between the song's length and the volume, the top bar) leaves
+    /// none focused; Tab or a click on a Pane focuses one again. What is drawn there still takes its clicks.
+    #[test]
+    fn a_click_on_blank_space_outside_the_panes_unfocuses() {
+        let mut app = App::new(None);
+        app.playback.item = Some(singularity_proto::Item { uri: "spotify:track:a".into(), name: "A".into(), duration_ms: 211_000, ..Default::default() });
+        app.window_resized(200, 60);
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
+        t.draw(|f| crate::ui::frame(f, &mut app)).unwrap();
+        let row = |y: u16| (0..200).map(|x| t.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        let (y, line) = (0..60).rev().map(|y| (y, row(y))).find(|(_, l)| l.contains("3:31")).expect("the song's length is drawn");
+        let col = |s: &str| line[..line.find(s).unwrap()].chars().count() as u16;
+        let gap = (col("3:31") + 4 + col("vol")) / 2;
+        let layout = app.layout.clone();
+        app.tick();
+        for (x, y) in [(gap, y), (100, 0)] {
+            app.focus_on(Widget::Lyrics);
+            app.tick();
+            assert_eq!(lit_panes(&app), [Some(Widget::Lyrics)]);
+            assert_eq!(app.hit_at(x, y), None, "({x}, {y}) is blank");
+            app.pointer(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE }, x as f64, false);
+            app.tick();
+            assert!(app.focus.is_none() && lit_panes(&app).is_empty(), "({x}, {y})");
+        }
+        assert_eq!(app.layout, layout);
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.tick();
+        assert!(app.focus.is_some() && lit_panes(&app).len() == 1, "Tab focuses one again");
     }
 
     /// #235: left alone in an unfocused terminal with nothing playing, the Client draws two frames a second. The focus,

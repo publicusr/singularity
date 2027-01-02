@@ -455,7 +455,7 @@ impl App {
 
     /// The Tray's "+ Widget": the Widget picker, adding the pick to the Tray (#42).
     pub fn open_tray_picker(&mut self) {
-        self.open_popup(crate::app::Popup::WidgetPicker(crate::panemenu::WidgetPicker { target: PaneId::UNSET, query: String::new(), sel: 0, after_split: false, tray: true }));
+        self.open_popup(crate::app::Popup::WidgetPicker(crate::panemenu::WidgetPicker { target: PaneId::UNSET, query: String::new(), sel: 0, after_split: false, tray: true, ask: false, wanted: String::new() }));
     }
 
     /// Before each frame: Home always has a Pane outside Arrange mode (`Arrange::homeless`).
