@@ -680,8 +680,8 @@ mod tests {
         let mut out = vec![];
         app.kitty.as_mut().unwrap().flush(&mut out).unwrap();
         let apc = String::from_utf8_lossy(&out);
-        // the glow field, at half resolution (60·10/2 × 20·20/2), one layer under the stills
-        assert!(apc.contains(&format!("i={},s=300,v=200", GLOW_ID * 2)), "{apc:.300}");
+        // the glow field, at a quarter of the resolution (60·10/4 × 20·20/4), one layer under the stills
+        assert!(apc.contains(&format!("i={},s=150,v=100", GLOW_ID * 2)), "{apc:.300}");
         assert!(apc.contains("z=-1073741826"), "the glow sits under the cover");
         // the cover: 10 rows × 20 cells, sent at full resolution (200×200) and placed at the default z
         assert!(apc.contains("s=200,v=200"), "the cover goes up at full resolution");
