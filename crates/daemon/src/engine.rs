@@ -108,7 +108,7 @@ impl Engine for FakeEngine {
         let (ev_tx, ev_rx) = mpsc::channel(64);
         tokio::spawn(async move {
             let mut tracks: Vec<Item> = (1..=3)
-                .map(|i| Item { uri: format!("spotify:track:fake{i}"), name: format!("Track {i}"), artists: vec!["Fake Artist".into()], duration_ms: 200_000, cover_url: Some(fixture_cover(i)), ..Default::default() })
+                .map(|i| Item { uri: format!("spotify:track:fake{i}"), name: format!("Track {i}"), duration_ms: 200_000, ..fake_item(i) })
                 .collect();
             let mut idx = 0usize;
             let mut st = PlaybackState { volume: 50, ..Default::default() };
@@ -265,9 +265,21 @@ fn pick(tracks: &mut Vec<singularity_proto::Item>, uri: &str, index: Option<u32>
         return i;
     }
     let name = index.map(|i| format!("Fake Track {:03}", i + 1)).unwrap_or_else(|| uri.rsplit(':').next().unwrap_or(uri).to_string());
-    let cover_url = Some(fixture_cover(index.unwrap_or(tracks.len() as u32) as usize));
-    tracks.push(singularity_proto::Item { uri: uri.into(), name, artists: vec!["Fake Artist".into()], duration_ms: 200_000, cover_url, ..Default::default() });
+    let i = index.unwrap_or(tracks.len() as u32) as usize;
+    tracks.push(singularity_proto::Item { uri: uri.into(), name, duration_ms: 200_000, ..fake_item(i) });
     tracks.len() - 1
+}
+
+/// The artist, the album and the cover of fake track `i`, which the fake Catalogue has pages for.
+fn fake_item(i: usize) -> singularity_proto::Item {
+    singularity_proto::Item {
+        artists: vec!["Fake Artist".into()],
+        artist_uris: vec!["spotify:artist:fake0".into()],
+        album: Some("Salt Rooms".into()),
+        album_uri: Some("spotify:album:fake1".into()),
+        cover_url: Some(fixture_cover(i)),
+        ..Default::default()
+    }
 }
 
 /// A cover for a fake track: the recorded Home feed's covers (the pty harness keeps them cached), so screenshots

@@ -378,6 +378,11 @@ fn fake_artist(uri: &str, home: &HomeFeed) -> singularity_proto::ArtistPage {
     for (s, t) in shelves.iter_mut().zip(["Popular releases", "Albums", "Fans also like"]) {
         s.title = t.into();
     }
+    // made-up artists close to it: some are in the harness's listening log, the rest are new
+    let near = ["Mira Vale", "Tall Ships", "Lumen Fields", "Hollis & Wren", "Glass Harbour", "The Low Hours", "Moth & Meridian", "Paper Coast", "Oslo Parade", "June Halloway", "Second Harvest", "Saffron Echo", "Polar Static", "Ada Quill"];
+    if let Some(s) = shelves.iter_mut().find(|s| s.title == "Fans also like") {
+        s.cards = near.iter().enumerate().map(|(i, n)| Card { uri: format!("spotify:artist:near{i}"), name: (*n).into(), subtitle: "Artist".into(), image_url: Some(format!("https://i.scdn.co/image/fixture{:03}", i + 1)), kind: "artist".into() }).collect();
+    }
     let top_tracks = (0..10)
         .map(|i| singularity_proto::TrackRow {
             uri: format!("spotify:track:top{i}"),
@@ -551,6 +556,10 @@ fn fake_saved(uri: &str) -> bool {
 }
 
 /// Invented tracks in pages of 100: 250 for Liked Songs, 40 elsewhere.
+/// The album the fake Engine's songs are from (the record, D104), with songs of its own.
+const FAKE_ALBUM: &str = "spotify:album:fake1";
+const ALBUM_SONGS: [&str; 9] = ["Low Tide", "Streetlight Choir", "Kerosene Summer", "Soft Machinery", "Harbour Lights", "Undertow", "Ninth Floor Rain", "Glass Orchard", "Paper Lanterns"];
+
 fn fake_tracks(uri: &str) -> Vec<CatEvent> {
     if uri == FAKE_BOOK {
         return fake_book();
@@ -561,7 +570,7 @@ fn fake_tracks(uri: &str) -> Vec<CatEvent> {
     if uri.contains(":fakenew") {
         return vec![CatEvent::Tracks(TrackPage { uri: uri.into(), offset: 0, total: 0, tracks: vec![], header: None })];
     }
-    let total = if uri == library::LIKED { 250 } else { 40 };
+    let total = if uri == library::LIKED { 250 } else if uri == FAKE_ALBUM { ALBUM_SONGS.len() as u32 } else { 40 };
     let artists = ["Nova Drift", "Mira Vale", "Lumen Fields", "Glass Harbour", "Polar Static"];
     (0..total)
         .step_by(100)
@@ -569,7 +578,7 @@ fn fake_tracks(uri: &str) -> Vec<CatEvent> {
             let tracks = (offset..(offset + 100).min(total))
                 .map(|i| singularity_proto::TrackRow {
                     uri: format!("spotify:track:fake{i}"),
-                    name: format!("Fake Track {:03}", i + 1),
+                    name: if uri == FAKE_ALBUM { ALBUM_SONGS[i as usize].into() } else { format!("Fake Track {:03}", i + 1) },
                     artists: vec![artists[i as usize % artists.len()].into()],
                     album: format!("Album {}", (i * 7) % 13 + 1),
                     added_at: Some(format!("2025-{:02}-{:02}T12:00:00Z", 1 + (i % 12), 1 + (i * 3) % 28)),

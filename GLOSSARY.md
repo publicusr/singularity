@@ -368,6 +368,39 @@ One of the ways the oscilloscope Widget (`osc`) draws the music's own samples: t
 recorder of the last seconds), ridge (mountain lines), ring (the wave as a circle) or phosphor (a glowing beam).
 _Avoid_: scope mode, osc theme
 
+**Departures**:
+The queue drawn as a departure board: the time each song starts, and when the queue ends. A look of the `queue` Widget
+(`[queue] look`), so the list and the board are never on screen at once.
+_Avoid_: timetable, schedule
+
+**Record**:
+The album playing drawn as a record, a ring a song, its cover the label. A look of the `nowplaying` Widget
+(`[nowplaying] look`).
+_Avoid_: vinyl, turntable, disc (the drawn picture only)
+
+**Preset**:
+One of nine numbered places that hold a playlist, album, artist or show, in the `presets` Widget. Not a *Layout
+preset*, which arranges Panes.
+_Avoid_: favourite, station, slot
+
+**Crate**:
+The `crate` Widget: your saved albums to flip through, one cover at a time.
+_Avoid_: stack, carousel
+
+**Nearby**:
+The `nearby` Widget: the artists close to the one playing, the ones new to you bright. *New* means in neither your
+listening log nor your library.
+_Avoid_: similar, related, recommendations
+
+**Star chart**:
+The `starchart` Widget: the artists you heard most in a period as stars, each with its songs on a line (its
+*figure*).
+_Avoid_: constellation map, galaxy
+
+**Sand**:
+The `sand` Widget, on trial: grains lying in one of four even figures, loosened by the music's loudness.
+_Avoid_: particles, cymatics
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo
@@ -432,6 +465,7 @@ _Avoid_: edit mode, layout mode, builder
 The list that chooses a Pane's Widget: Replace widget… (from the Pane's menu on a right-click, a click on the Widget's
 name or a key) or a split's new empty Pane. Type to filter, scroll like any list; Widgets not on screen first, those on
 screen dimmed below a line (picking one swaps the two Panes' Widgets). Each Widget appears once on screen (D87).
+Its *preview* is the highlighted Widget at work beside the list; without music it moves to the *silent test clip*.
 _Avoid_: widget list, chooser
 
 **Drop zone**:

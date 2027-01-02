@@ -87,6 +87,8 @@ pub fn facts(w: Widget) -> Facts {
         Rain => plain("rain", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::rain(b, i, a, t)),
         Starfield => plain("starfield", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::ambient::starfield(b, i, a, t)),
         Contour => plain("contour", (16, 5), Some(Instruments), MOVES, |b, _, i, a, t| crate::contour::draw(b, i, a, t)),
+        // (a trial: it redraws the most of them all)
+        Sand => plain("sand", (16, 5), Some(Instruments), MOVES, |b, _, i, a, t| crate::sand::draw(b, i, a, t)),
         Lyrics => plain("tail -f lyrics.log", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::lyrics::draw(b, i, a, t)),
         // a line has to wrap to be read: in one row only its middle shows
         Karaoke => plain("karaoke", (20, 6), Some(Side), STILL, |b, _, i, a, t| crate::karaoke::draw(b, i, a, t)),
@@ -96,6 +98,11 @@ pub fn facts(w: Widget) -> Facts {
         Stream => plain("stream", (16, 5), Some(Side), STILL, |b, _, i, a, t| crate::setup::draw_stream(b, i, a, t)),
         // its small picture: a short cable and five sockets
         PatchBay => plain("patch bay", (22, 7), Some(Side), STILL, |b, _, i, a, t| crate::patchbay::draw(b, i, a, t)),
+        Presets => plain("presets", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::presets::draw(b, i, a, t)),
+        Crate => plain("crate", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::album_crate::draw(b, i, a, t)),
+        Nearby => plain("nearby", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::nearby::draw(b, i, a, t)),
+        // (it knows its own light's pace: the Daemon's spectrum isn't needed)
+        StarChart => plain("star chart", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::starchart::draw(b, i, a, t)),
         Top => plain("top · system", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::widgets::top(b, i, a, t)),
         Listening => plain("listening · 26 weeks", TEXT, Some(Side), STILL, |b, _, i, a, t| {
             crate::widgets::listening(b, i, a, t);
@@ -155,7 +162,7 @@ mod tests {
         // the Widgets that move with the music, the ones the spectrum flows for
         use Widget::*;
         let moves: Vec<_> = Widget::ALL.iter().copied().filter(|w| facts(*w).spectrum).collect();
-        assert_eq!(moves, [Fft, Loudness, Levels, Scope, Rain, Starfield, Contour, Glow, Well, Hole], "the Widgets that move with the music");
+        assert_eq!(moves, [Fft, Loudness, Levels, Scope, Rain, Starfield, Contour, Sand, Glow, Well, Hole], "the Widgets that move with the music");
         assert!(!facts(Unknown("x")).spectrum);
     }
 }

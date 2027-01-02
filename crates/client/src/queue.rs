@@ -73,6 +73,10 @@ pub struct QueueDrag {
 impl QueueDrag {
     /// Start dragging entry `i`; None if it can't move (autoplay).
     pub fn start(app: &App, i: usize) -> Option<QueueDrag> {
+        // (the departure board's rows aren't the list's lines: nothing to aim at)
+        if crate::departures::on(app) {
+            return None;
+        }
         section(app, i)?;
         let e = &app.playback.queue[i];
         Some(QueueDrag { from: i, to: i, into_queue: false, uid: e.uid.clone(), uri: e.item.uri.clone() })
@@ -274,6 +278,10 @@ const NOW_COVER: (u16, u16) = (12, 6);
 
 /// The rows the whole queue takes, what's playing over it, drawn small.
 pub fn rows_wanted(app: &App) -> u16 {
+    if crate::departures::on(app) {
+        // its head, the song playing and the rest
+        return 5 + app.playback.queue.len() as u16;
+    }
     let tight = 2 + lines(app, false).len().max(1) as u16;
     if tight < house::AIR { tight } else { 3 + lines(app, true).len() as u16 }
 }
@@ -288,6 +296,9 @@ fn total(q: &[QueueEntry], from: usize) -> String {
 }
 
 pub fn draw(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
+    if crate::departures::on(app) {
+        return crate::departures::draw(buf, r, app, th);
+    }
     let (x, w) = house::sides(r);
     let big = is_big(r);
     // (first: a drag aims by it, whatever is drawn)

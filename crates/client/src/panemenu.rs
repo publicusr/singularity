@@ -217,10 +217,23 @@ pub fn sel_line(app: &App) -> usize {
     lines(&app.widget_choices()).iter().position(|l| *l == Some(sel)).unwrap_or(0)
 }
 
+/// The list's columns, borders and all; the preview's beside it, and the fewest it takes.
+const LIST: u16 = 60;
+const PREVIEW: (u16, u16) = (52, 34);
+
+/// Whether a window of `area` has room for the preview beside the list (D108).
+fn previews(area: Rect) -> bool {
+    area.width >= LIST + PREVIEW.1 + 2 && area.height >= 14
+}
+
 pub fn rect(area: Rect, app: &App) -> Rect {
+    if previews(area) {
+        // (always as tall: the preview doesn't change size with what's typed)
+        return centered(area, (area.width - 2).min(LIST + PREVIEW.0), ROWS as u16 + 4);
+    }
     let n = lines(&app.widget_choices()).len().clamp(1, ROWS) as u16;
     // borders, the typed line, the list, the hint
-    centered(area, 60, n + 4)
+    centered(area, LIST, n + 4)
 }
 
 /// The Widget picker, palette-style: what was typed, the Widgets, the hint.
@@ -238,7 +251,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         None => "Choose a widget".to_string(),
     };
     let r = rect(area, app);
-    let inner = popup(buf, r, th, &title);
+    let mut inner = popup(buf, r, th, &title);
+    if previews(area) {
+        let side = Rect { x: inner.x + LIST - 1, width: inner.width.saturating_sub(LIST - 1), ..inner };
+        inner.width = LIST - 2;
+        for y in inner.y..inner.bottom() {
+            text(buf, inner.right(), y, 1, "│", th.s(th.border));
+        }
+        crate::preview::draw(buf, side, app, th);
+    }
     text(buf, inner.x + 1, inner.y, inner.width.saturating_sub(2), &format!("› {query}▏"), th.s(th.fg).add_modifier(Modifier::BOLD));
     let list = lines(&rows);
     let shown = (inner.height.saturating_sub(2) as usize).max(1);

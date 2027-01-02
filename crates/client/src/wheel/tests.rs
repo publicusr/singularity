@@ -109,6 +109,13 @@ fn cases(w: Widget) -> Vec<Case> {
                 app.playback.queue = (0..40).map(|i| QueueEntry { item: Item { uri: format!("spotify:track:q{i}"), name: format!("Queued {i}"), duration_ms: 150_000, ..Default::default() }, source: "queue".into(), uid: format!("u{i}") }).collect();
             },
             moves: 20,
+        }, Case {
+            what: "a long departure board",
+            set: |app| {
+                app.config.queue.look = singularity_config::QueueLook::Departures;
+                app.playback.queue = (0..40).map(|i| QueueEntry { item: Item { uri: format!("spotify:track:q{i}"), name: format!("Queued {i}"), duration_ms: 150_000, ..Default::default() }, source: "queue".into(), uid: format!("u{i}") }).collect();
+            },
+            moves: 20,
         }],
         Widget::Lyrics => vec![Case { what: "synced lyrics", set: |app| lyrics(app, true), moves: 12 }, Case { what: "unsynced lyrics", set: |app| lyrics(app, false), moves: 12 }],
         Widget::Karaoke => vec![Case { what: "karaoke, synced: the line being sung", set: |app| lyrics(app, true), moves: 0 }, Case { what: "karaoke, unsynced: the whole text", set: |app| lyrics(app, false), moves: 12 }],
@@ -124,7 +131,22 @@ fn cases(w: Widget) -> Vec<Case> {
             Case { what: "top this week (artists)", set: |app| drop(app.stats.insert(StatsPeriod::Week, stats(StatsPeriod::Week))), moves: 20 },
         ],
         Widget::Stream => still("stream"),
-        Widget::NowPlaying => still("now playing"),
+        Widget::NowPlaying => {
+            let mut all = still("now playing");
+            all.push(Case {
+                what: "a long album as a record",
+                set: |app| {
+                    app.config.nowplaying.look = singularity_config::NowPlayingLook::Record;
+                    crate::record::album_for_tests(app, 40);
+                },
+                moves: 20,
+            });
+            all
+        }
+        Widget::Nearby => vec![Case { what: "many artists nearby", set: crate::nearby::fill_for_tests, moves: 20 }],
+        Widget::StarChart => vec![Case { what: "a full star chart", set: crate::starchart::fill_for_tests, moves: 8 }],
+        Widget::Crate => vec![Case { what: "a full crate", set: crate::album_crate::fill_for_tests, moves: 20 }],
+        Widget::Presets => vec![Case { what: "the presets", set: crate::presets::fill_for_tests, moves: 8 }],
         Widget::PatchBay => vec![Case {
             what: "many devices",
             set: |app| {
@@ -145,6 +167,7 @@ fn cases(w: Widget) -> Vec<Case> {
         Widget::Rain => still("rain"),
         Widget::Starfield => still("starfield"),
         Widget::Contour => still("contour"),
+        Widget::Sand => still("sand"),
         Widget::Well => still("well"),
         Widget::Hole => still("hole"),
         Widget::Unknown(_) => vec![],
@@ -272,6 +295,11 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
     match slot {
         Widget::Library => (Rows::Anywhere, Some((app.sidebar.sel, Hit::Side(app.sidebar.sel)))),
         Widget::Queue => (Rows::Anywhere, Some((app.queue_view.sel, Hit::QueueRow(app.queue_view.sel)))),
+        Widget::NowPlaying if crate::record::on(app) => (Rows::Anywhere, Some((app.record_sel(), Hit::RecordRow(app.record_sel())))),
+        Widget::Nearby => (Rows::Anywhere, Some((app.nearby.sel, Hit::NearRow(app.nearby.sel)))),
+        Widget::StarChart => (Rows::Anywhere, Some((app.star_at(), Hit::Star(app.star_at())))),
+        Widget::Crate => (Rows::Anywhere, Some((app.crate_at(), Hit::Crate(app.crate_at())))),
+        Widget::Presets => (Rows::Anywhere, Some((app.presets.sel, Hit::Preset(app.presets.sel)))),
         Widget::PatchBay => (Rows::Anywhere, Some((app.patchbay.sel, Hit::DeviceRow(app.patchbay.sel)))),
         Widget::Home => match &app.page {
             Page::Home => (Rows::Nowhere, None),
@@ -293,7 +321,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
         },
         // text, a view that follows the song, or nothing to scroll
         Widget::Lyrics | Widget::Karaoke | Widget::TopWeek | Widget::Stream | Widget::NowPlaying | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => (Rows::Nowhere, None),
-        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
+        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Sand | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
     }
 }
 

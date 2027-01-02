@@ -145,6 +145,10 @@ pub enum Clicked {
     TopWeek(usize),
     SearchTrack(usize),
     TopTrack(usize),
+    QueueRow(usize),
+    Record(usize),
+    Near(usize),
+    Star(usize),
 }
 
 impl App {

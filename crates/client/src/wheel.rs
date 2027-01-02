@@ -42,6 +42,29 @@ impl App {
                 self.focus_on(Widget::PatchBay);
                 self.patchbay.sel = moved(self.patchbay.sel, rows * if coarse { 5 } else { 1 }, self.devices.len());
             }
+            Widget::Nearby => {
+                self.focus_on(Widget::Nearby);
+                self.nearby_move(rows * if coarse { 5 } else { 1 });
+            }
+            Widget::StarChart => {
+                self.focus_on(Widget::StarChart);
+                self.star_move(rows * if coarse { 5 } else { 1 });
+            }
+            Widget::Crate => {
+                self.focus_on(Widget::Crate);
+                self.crate_flip(rows * if coarse { 5 } else { 1 });
+            }
+            Widget::Presets => {
+                self.focus_on(Widget::Presets);
+                self.presets.sel = moved(self.presets.sel, rows, crate::presets::PLACES);
+            }
+            // the record's songs; the cover has nothing to scroll
+            Widget::NowPlaying => {
+                if crate::record::on(self) {
+                    self.focus_on(Widget::NowPlaying);
+                    self.record_move(rows * if coarse { 5 } else { 1 });
+                }
+            }
             // three rows a notch; synced lyrics are held where the wheel puts them for a while, then follow the song
             // again; unsynced ones stay where the reader took them
             Widget::Lyrics => {
@@ -61,8 +84,8 @@ impl App {
                 self.top_week_scroll.by(rows * if coarse { 5 } else { 1 });
             }
             // they scale to their Pane (size tiers) rather than cut anything off, or are Visuals: nothing to scroll
-            Widget::Stream | Widget::NowPlaying | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => {}
-            Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Well | Widget::Hole => {}
+            Widget::Stream | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => {}
+            Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Sand | Widget::Well | Widget::Hole => {}
             // another build's Widget: nothing is drawn in it
             Widget::Unknown(_) => {}
         }

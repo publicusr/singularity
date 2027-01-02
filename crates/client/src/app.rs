@@ -431,6 +431,20 @@ pub enum Hit {
     SearchTrack(usize),
     /// a queue entry, by index in `playback.queue`
     QueueRow(usize),
+    /// a song listed beside the record (or flat without pictures), and the record itself: a click on a ring is its song
+    RecordRow(usize),
+    /// an artist close to the one playing
+    NearRow(usize),
+    /// a star or a song of the star chart, and its period's arrows (-1, 1)
+    Star(usize),
+    StarPeriod(i32),
+    /// the sand: a click is the next figure
+    Sand,
+    /// an album of the crate
+    Crate(usize),
+    /// a preset's number
+    Preset(usize),
+    Disc,
     /// a synced lyric line: where it starts (ms)
     Lyric(u64),
     /// a name that opens its artist, album or playlist
@@ -836,6 +850,24 @@ pub struct App {
     pub osc: crate::osc::State,
     /// the contour map (D100)
     pub contour: crate::contour::State,
+    /// the record: its songs, highlight and turning label (D104)
+    pub record: crate::record::State,
+    /// the artists close to the one playing (D107)
+    pub nearby: crate::nearby::State,
+    /// the artists you heard most, as stars (D109)
+    pub starchart: crate::starchart::State,
+    /// the sand's grains (D110)
+    pub sand: crate::sand::State,
+    /// the Widget picker's live preview (D108)
+    pub preview: crate::preview::State,
+    /// the crate of saved albums (D106)
+    pub album_crate: crate::album_crate::State,
+    /// the nine presets (D105)
+    pub presets: crate::presets::State,
+    /// what Widgets looked up by themselves
+    pub peeks: crate::peeks::Peeks,
+    /// the departure board's turning letters (D103)
+    pub departures: crate::departures::State,
     /// the patch bay's cables and highlight (D101)
     pub patchbay: crate::patchbay::State,
     /// Arrange mode (D87, its own module since D89): on or off, a Widget held by its Pane's title or picked up with
@@ -964,6 +996,15 @@ impl App {
             ambient: Default::default(),
             osc: Default::default(),
             contour: Default::default(),
+            record: Default::default(),
+            nearby: Default::default(),
+            starchart: Default::default(),
+            sand: Default::default(),
+            preview: Default::default(),
+            album_crate: Default::default(),
+            presets: Default::default(),
+            peeks: Default::default(),
+            departures: Default::default(),
             patchbay: Default::default(),
             arrange: Default::default(),
             mini: false,
@@ -1359,24 +1400,37 @@ impl App {
     /// whenever the layout changes.
     pub fn want_widget_data(&mut self) {
         self.want_spectrum();
-        if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
+        if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.shows(Widget::TopWeek) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::Week });
         }
-        if self.devices.is_empty() && self.layout.has(Widget::PatchBay) {
+        // (who you have ever played)
+        if !self.stats.contains_key(&singularity_proto::StatsPeriod::All) && self.shows(Widget::Nearby) {
+            self.send(Command::GetStats { period: singularity_proto::StatsPeriod::All });
+        }
+        if !self.stats.contains_key(&self.starchart.period) && self.shows(Widget::StarChart) {
+            self.send(Command::GetStats { period: self.starchart.period });
+        }
+        if self.devices.is_empty() && self.shows(Widget::PatchBay) {
             self.send(Command::GetDevices);
         }
+    }
+
+    /// Whether `w` is on screen: in a Pane, or previewed by the Widget picker.
+    pub(crate) fn shows(&self, w: Widget) -> bool {
+        self.layout.has(w) || self.previewed() == Some(w)
     }
 
     /// Spectrum frames flow only while a Widget that moves with the music is on screen (the Daemon's tap idles
     /// otherwise); called on connect and whenever the layout changes.
     pub fn want_spectrum(&mut self) {
-        let on = self.layout.widgets().iter().any(|w| crate::widget_catalogue::facts(*w).spectrum);
+        let moves = |w: &Widget| crate::widget_catalogue::facts(*w).spectrum;
+        let on = self.layout.widgets().iter().any(moves) || self.previewed().as_ref().is_some_and(moves);
         if on != self.spectrum_on && matches!(self.link, Link::Connected { .. }) {
             self.spectrum_on = on;
             self.send(Command::Spectrum { on });
         }
         // the osc draws the sound's own samples (D96)
-        let on = self.layout.has(Widget::Scope);
+        let on = self.shows(Widget::Scope);
         if on != self.scope_on && matches!(self.link, Link::Connected { .. }) {
             self.scope_on = on;
             self.send(Command::Scope { on });
@@ -1533,6 +1587,10 @@ impl App {
                 // the osc's own looks, as the hole's (its ◂ ▸ swap it)
                 if self.is_focused(Widget::Scope) && self.osc_look().is_some() {
                     self.osc_next_look();
+                } else if self.is_focused(Widget::Queue) {
+                    self.queue_next_look();
+                } else if self.is_focused(Widget::NowPlaying) {
+                    self.nowplaying_next_look();
                 } else if !empty && !self.focus.is_some_and(|p| self.swap_widget(p, 1)) {
                     self.hole.next_look();
                     self.say(format!("Disk look: {}", self.hole.look().name));
@@ -1686,6 +1744,28 @@ impl App {
             self.light_focus();
             return;
         }
+        if shown && self.is_focused(Widget::Sand) && k.code == KeyCode::Char('a') && k.modifiers.is_empty() {
+            return self.sand_next();
+        }
+        if shown && self.is_focused(Widget::StarChart) && !shift && self.star_key(k) {
+            return;
+        }
+        if shown && self.is_focused(Widget::Nearby) && !shift && self.nearby_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::Crate) && !shift && self.crate_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::Presets) && !shift && self.presets_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::NowPlaying) && !shift && self.record_key(k) {
+            self.light_focus();
+            return;
+        }
         if shown && self.is_focused(Widget::PatchBay) && !shift && self.patchbay_key(k) {
             self.light_focus();
             return;
@@ -1733,6 +1813,10 @@ impl App {
         }
         if page != Some(StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
             self.send(Command::GetStats { period: StatsPeriod::Week });
+        }
+        let stars = self.starchart.period;
+        if page != Some(stars) && self.layout.has(Widget::StarChart) && !(stars == StatsPeriod::Week && self.layout.has(Widget::TopWeek)) {
+            self.send(Command::GetStats { period: stars });
         }
     }
 
@@ -2386,6 +2470,7 @@ impl App {
                     self.say("Only tracks you queued can be removed");
                 }
             }
+            KeyCode::Enter if crate::departures::on(self) => self.play_queued(self.queue_view.sel),
             KeyCode::Menu | KeyCode::F(10) | KeyCode::Enter => {
                 let i = self.queue_view.sel;
                 self.open_queue_menu(i, None);
@@ -2920,6 +3005,7 @@ impl App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
         self.hole.advance(dt, self.meters.frame.as_ref());
+        self.preview_tick();
         // the focus moved, whichever way (Tab, a click, a menu, an undo): show where it went
         if self.focus_seen.is_some_and(|f| f != self.focus) {
             self.light_focus();
@@ -2935,7 +3021,7 @@ impl App {
             && matches!(self.link, Link::Connected { .. })
         {
             // (a tree walk each frame, no layout maths)
-            let (lyrics, karaoke) = (self.layout.has(Widget::Lyrics), self.layout.has(Widget::Karaoke));
+            let (lyrics, karaoke) = (self.shows(Widget::Lyrics), self.shows(Widget::Karaoke));
             if let Some(words) = self.lyrics.ask(&uri, lyrics, karaoke) {
                 self.send(Command::GetLyrics { uri, words });
             }
@@ -3263,14 +3349,59 @@ impl App {
                     Some(Hit::QueueRow(i)) => {
                         self.focus_on(Widget::Queue);
                         self.queue_view.place(i);
+                        if crate::departures::on(self) && self.double_click(Clicked::QueueRow(i)) {
+                            return self.play_queued(i);
+                        }
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
+                    }
+                    Some(Hit::NearRow(i)) => {
+                        self.focus_on(Widget::Nearby);
+                        self.nearby_pick(i);
+                        if self.double_click(Clicked::Near(i)) {
+                            self.nearby_open(i);
+                        }
+                    }
+                    Some(Hit::Star(i)) => {
+                        self.focus_on(Widget::StarChart);
+                        self.starchart.sel = Some(i);
+                        if self.double_click(Clicked::Star(i)) {
+                            self.star_open(i);
+                        }
+                    }
+                    Some(Hit::StarPeriod(by)) => {
+                        self.focus_on(Widget::StarChart);
+                        self.star_period(by);
+                    }
+                    // the one in front plays, one behind it comes to the front
+                    Some(Hit::Crate(i)) => {
+                        self.focus_on(Widget::Crate);
+                        if i == self.crate_at() { self.crate_play() } else { self.crate_front(i) }
+                    }
+                    Some(Hit::Preset(i)) => {
+                        self.focus_on(Widget::Presets);
+                        if std::mem::take(&mut self.presets.storing) { self.preset_store(i) } else { self.preset_press(i) }
+                    }
+                    // a song of the record: a click highlights it, a second one puts the needle there
+                    Some(h @ (Hit::RecordRow(_) | Hit::Disc)) => {
+                        self.focus_on(Widget::NowPlaying);
+                        let i = if let Hit::RecordRow(i) = h { Some(i) } else { self.record_ring(m.column, m.row) };
+                        if let Some(i) = i {
+                            self.record.sel = Some(i);
+                            if self.double_click(Clicked::Record(i)) {
+                                self.record_play(i);
+                            }
+                        }
                     }
                     // click a lyric line: jump there (where the music is when the delayed line shows)
                     Some(Hit::Lyric(ms)) => self.seek_to((ms as i64 + self.config.lyrics.delay()).max(0) as u64),
                     Some(Hit::Well) => {
                         self.focus_on(if self.layout.has(Widget::Hole) { Widget::Hole } else { Widget::Well });
                         self.run(Action::NextLook);
+                    }
+                    Some(Hit::Sand) => {
+                        self.focus_on(Widget::Sand);
+                        self.sand_next();
                     }
                     Some(Hit::Osc) => {
                         self.focus_on(Widget::Scope);
@@ -3435,6 +3566,10 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
+            Hit::NearRow(i) if self.is_focused(Widget::Nearby) => self.nearby_pick(i),
+            Hit::Star(i) if self.is_focused(Widget::StarChart) => self.starchart.sel = Some(i),
+            Hit::Preset(i) if self.is_focused(Widget::Presets) => self.presets.sel = i,
+            Hit::RecordRow(i) if self.is_focused(Widget::NowPlaying) => self.record.sel = Some(i),
             Hit::DeviceRow(i) | Hit::DeviceVolume(i, _) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
             Hit::Track(vi) if home => {
                 if let Some(v) = self.list_view_mut() {

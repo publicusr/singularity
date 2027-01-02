@@ -32,6 +32,7 @@ impl App {
                 }
                 self.link = Link::Connected { version: daemon_version };
                 self.engine_kind = engine;
+                self.peeks.connected();
                 self.on_connected();
             }
             ConnEvent::Incompatible(m) => {
@@ -92,7 +93,7 @@ impl App {
                 if f.level > 20 {
                     self.setup.heard = true;
                 }
-                self.osc.bands(f.level > 0 && self.layout.has(crate::pane::Widget::Scope));
+                self.osc.bands(f.level > 0 && self.shows(crate::pane::Widget::Scope));
                 self.meters.push(f);
             }
             ConnEvent::Msg(DaemonMsg::Event(Event::Scope(f))) => self.osc.samples(&f),
@@ -100,6 +101,7 @@ impl App {
             ConnEvent::Msg(DaemonMsg::Event(Event::Delivery(d))) => self.delivery_event(d),
             ConnEvent::Msg(DaemonMsg::Event(Event::Health(h))) => self.health = Some(h),
             ConnEvent::Msg(DaemonMsg::Event(Event::Artist(p))) => self.artist_page(p),
+            ConnEvent::Msg(DaemonMsg::Event(Event::Peeked { uri, tracks, artist })) => self.peeks.answer(&uri, tracks, artist),
             ConnEvent::Msg(DaemonMsg::Event(Event::PageFailed { uri })) => self.page_failed(uri),
             ConnEvent::Msg(DaemonMsg::Event(Event::EpisodeShow { episode, show })) => self.episode_show(episode, show),
             ConnEvent::Msg(DaemonMsg::Event(Event::Devices { devices })) => self.devices_event(devices),

@@ -93,6 +93,9 @@ impl NowFit {
 /// Cover, title, artists and album. On rows nothing else uses (over the words beside a cover, under them below one) it
 /// also lists what's next while no queue Pane is on screen (the layout is checked every frame, so opening or closing one takes effect at once).
 pub fn nowplaying(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
+    if crate::record::on(app) {
+        return crate::record::draw(buf, r, app, th);
+    }
     let Some(item) = app.playback.item.clone() else {
         return house::empty(buf, r, "nothing playing", th);
     };

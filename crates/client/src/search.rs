@@ -322,20 +322,22 @@ pub fn load_recent() -> Vec<String> {
     std::fs::read_to_string(recent_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// Writes `s` to the file `p`, which only its owner can read.
+pub fn write_private(p: &std::path::Path, s: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(p)?.write_all(s.as_bytes())
+}
+
 /// Saved owner-only: what you searched for is personal. (Tests never touch the real file.)
 pub fn save_recent(recent: &[String]) {
     if cfg!(test) {
         return;
     }
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let p = recent_file();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&p) {
-        let _ = f.write_all(serde_json::to_string(recent).unwrap_or_default().as_bytes());
-    }
+    let _ = write_private(&recent_file(), &serde_json::to_string(recent).unwrap_or_default());
 }
 
 /// The search bar (D70, D72): one line, the same on Home and on the Search page, so opening Search brings it

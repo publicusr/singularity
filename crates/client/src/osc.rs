@@ -194,15 +194,23 @@ impl App {
     /// The next look, remembered in `config.toml`.
     pub(crate) fn osc_next_look(&mut self) {
         let look = self.osc_look_now().next();
+        if self.remember_look("osc.look", look.name()) {
+            self.config.osc.look = Some(look);
+            self.say(format!("Osc look: {}", look.name()));
+        }
+    }
+
+    /// Write a Widget's look to `config.toml`; false (and it says why) if it can't be.
+    pub(crate) fn remember_look(&mut self, key: &str, name: &str) -> bool {
         if let Some(p) = self.config_path()
-            && let Err(e) = singularity_config::set(&p, singularity_config::DEFAULT_CONFIG, "osc.look", look.name().into())
+            && let Err(e) = singularity_config::set(&p, singularity_config::DEFAULT_CONFIG, key, name.into())
         {
-            return self.say(format!("Couldn't change config.toml: {e}"));
+            self.say(format!("Couldn't change config.toml: {e}"));
+            return false;
         }
         self.config_written();
         self.read_config_text();
-        self.config.osc.look = Some(look);
-        self.say(format!("Osc look: {}", look.name()));
+        true
     }
 }
 

@@ -1171,6 +1171,26 @@ def seed_listening(data):
     db.close()
 
 
+def seed_stars(data):
+    """A made-up fortnight on top of `seed_listening`: the fake Engine's artist the most, and others with a few songs each."""
+    import sqlite3
+    sky = [("Fake Artist", {"Track 2": 31, "Track 3": 22, "Track 1": 17, "Track 5": 9, "Track 4": 6}), ("Ada Quill", {"Night Bus to Nowhere": 24, "Tin Roof": 13, "Postcards": 5}),
+           ("Moth & Meridian", {"Slow Satellites": 19, "Snowblind Hotel": 8, "Orbit Song": 5, "Vesper": 4}), ("The Lowlands", {"Copper Wire": 12, "Pilot Light": 7}),
+           ("Oslo Parade", {"Long Division": 9, "Trams": 4}), ("Fern Static", {"Mosswork": 8}), ("June Halloway", {"Cinder Lane": 7})]
+    db = sqlite3.connect(f"{data}/listening.db")
+    now = time.time()
+    off = time.localtime(now).tm_gmtoff
+    for artist, songs in sky:
+        for song, plays in songs.items():
+            for k in range(plays):
+                # (today: a month that has just begun has them all too)
+                t = now - 60 * (k + 1)
+                db.execute("INSERT INTO plays (started_ms, day, track_uri, name, artists, album, duration_ms, played_ms, device) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (int(t * 1000), int((t + off) // 86400), f"spotify:track:{artist}{song}".replace(" ", ""), song, json.dumps([artist]), f"{artist} · Album", 220000, 217000, "here"))
+    db.commit()
+    db.close()
+
+
 def stats(t, out):
     """#36: the Stats page from a seeded log: tabs, sizes, and a top artist opening once its link was filled in."""
     t.send(b"\x0b", 0.3); t.send(b"stats", 0.3); t.send(b"\r", 1.5)
@@ -1910,7 +1930,7 @@ class Alone:
     """A Client with Widget `slot` in the top left Pane of `size` (`<w>x<h>`, the whole Pane, frame included), titled
     `title`. PTY_THEME takes a theme's id."""
 
-    def __init__(self, env, slot, title, size):
+    def __init__(self, env, slot, title, size, extra=""):
         global COLS, ROWS
         self.w, self.h = (int(n) for n in size.split("x"))
         COLS, ROWS = max(90, self.w + 14), max(30, self.h + 12)
@@ -1918,10 +1938,14 @@ class Alone:
         os.makedirs(f"{self.cfg}/layouts", exist_ok=True)
         open(f"{self.cfg}/layouts/sizes.toml", "w").write(sizes_layout(slot, self.w - 2, self.h - 2))
         theme = os.environ.get("PTY_THEME")
-        open(f"{self.cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else ""))
+        open(f"{self.cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else "") + extra)
         self.t = Term(env)
         self.t.pump(1.5)
-        self.top = next(i for i, l in enumerate(self.t.screen.display) if re.search(rf"(?<![a-z]){title}(?![a-z])", l, re.I))
+        # (a narrow Pane cuts its title)
+        at = [i for i, l in enumerate(self.t.screen.display) if re.search(rf"(?<![a-z]){title}(?![a-z])", l, re.I)] or [i for i, l in enumerate(self.t.screen.display) if title[:4].lower() in l[:self.w].lower()]
+        if not at:
+            sys.exit(f"{slot} {size}: no Pane titled {title!r}:\n" + "\n".join(self.t.screen.display[:self.h + 2]))
+        self.top = at[0]
 
     def pane(self):
         return [l[:self.w] for l in self.t.screen.display[self.top:self.top + self.h]]
@@ -1992,6 +2016,104 @@ def contour(env, out):
         print(f"{size}: paused:", a.still())
         a.t.shot(f"{out}/{size}-paused.png")
         a.close()
+
+
+# what the `widgets` scenario shoots: a name, its Widget, its Pane's title, more of config.toml
+WIDGETS = [
+    ("departures", "queue", "departures", '[queue]\nlook = "departures"\n'),
+    ("record", "nowplaying", "record", '[nowplaying]\nlook = "record"\n'),
+    ("presets", "presets", "presets", ""),
+    ("crate", "crate", "crate", ""),
+    ("nearby", "nearby", "nearby", ""),
+    ("starchart", "starchart", "star chart", ""),
+    ("sand", "sand", "sand", ""),
+]
+
+
+def seed_presets(state):
+    """Nine made-up presets, the eighth empty."""
+    names = [("Slow mornings", "playlist"), ("Salt Rooms", "Velvet Harbour"), ("Night drive, no talking", "playlist"), ("Orbit Songs", "Lumen Fields"),
+             ("Kitchen radio", "playlist"), ("Mira Vale", "artist"), ("Deep focus, no words", "playlist"), None, ("The Long Orbit", "audiobook")]
+    kind = lambda w: {"playlist": "playlist", "artist": "artist", "audiobook": "show"}.get(w, "album")
+    places = [n and {"uri": "spotify:album:fake1" if i == 1 else f"spotify:{kind(n[1])}:preset{i}", "name": n[0], "what": n[1], "cover": f"https://i.scdn.co/image/fixture{i + 2:03}"} for i, n in enumerate(names)]
+    os.makedirs(f"{state}/singularity", exist_ok=True)
+    json.dump(places, open(f"{state}/singularity/presets.json", "w"))
+
+
+def widgets(env, out):
+    """D103 to D109: each new Widget alone in a Pane of 24×8, 48×18 and 92×36 (PTY_SIZES, PTY_WIDGETS, PTY_THEME), a song of
+    an album playing: `<widget>-<w>x<h>.png` and `…-paused.png`; prints whether the pause is still. PTY_PIXEL=0: in cells."""
+    seed_presets(env["XDG_STATE_HOME"])
+    names = os.environ.get("PTY_WIDGETS", ",".join(w[0] for w in WIDGETS)).split(",")
+    # a song of the fake Engine's album, then the third one put on from the record: the album is the context
+    a = Alone(env, "nowplaying", "record", "92x36", '[nowplaying]\nlook = "record"\n')
+    a.t.send(b" ", 1.5)
+    mouse(a.t, 0, 75, a.top + 24, wait=0.1); mouse(a.t, 0, 75, a.top + 24, release=True, wait=0.5)
+    a.t.send(b"\x1b[A" * 9, 0.3); a.t.send(b"\x1b[B\x1b[B\r", 1.0)
+    a.close()
+    for name, slot, title, extra in WIDGETS:
+        if name not in names:
+            continue
+        for size in os.environ.get("PTY_SIZES", "24x8,48x18,92x36").split(","):
+            a = Alone(env, slot, title, size, extra)
+            a.t.pump(4.0)
+            a.shot(f"{out}/{name}-{size}.png")
+            a.t.send(b" ", 0.5)
+            print(f"{name} {size}: paused:", a.still())
+            a.t.shot(f"{out}/{name}-{size}-paused.png")
+            a.t.send(b" ", 0.3)
+            a.close()
+
+
+def widget_cost(env, out):
+    """What each of PTY_WIDGETS costs the Client: CPU seconds a second (100 % = one core) over 10 s, alone in a Pane of
+    PTY_SIZES, playing and paused. Use a release build (PTY_BIN). The terminal's own work (showing the pictures) isn't in it."""
+    def spent(pid):
+        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+    def over(t, secs=10.0):
+        a, at = spent(t.pid), time.time()
+        t.pump(secs)
+        return 100 * (spent(t.pid) - a) / (time.time() - at)
+    titles = {"contour": "contour", "scope": "osc", "glow": "glow", "fft": "fft", "stream": "stream", "sand": "sand", "starchart": "star chart"}
+    for name in os.environ.get("PTY_WIDGETS", "sand,contour,glow,stream").split(","):
+        for size in os.environ.get("PTY_SIZES", "48x18,92x36").split(","):
+            a = Alone(env, name, titles.get(name, name), size)
+            a.t.send(b" ", 4.0)
+            one = over(a.t)
+            a.t.send(b" ", 5.0)
+            two = over(a.t)
+            # (whichever was playing: it starts where the last one stopped)
+            print(f"{name} {size}: playing {max(one, two):.1f} %, paused {min(one, two):.1f} %")
+            a.t.send(b" ", 0.3)
+            a.close()
+
+
+def widget_previews(env, out):
+    """D108: the Widget picker with its live preview, at 160×48 and 100×28 (PTY_TERMS): each Widget of PTY_WIDGETS typed,
+    paused (`<name>-clip.png`, the silent test clip) and playing (`<name>-music.png`); then at 80×24, where only the list
+    fits. Prints what each says it moves to, and whether anything on the screen moved within half a second."""
+    global COLS, ROWS
+    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+    os.makedirs(cfg, exist_ok=True)
+    for term in os.environ.get("PTY_TERMS", "160x48,100x28,80x24").split(","):
+        COLS, ROWS = (int(n) for n in term.split("x"))
+        open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
+        t = Term(env)
+        t.pump(2.0)
+        t.send(b"\t", 0.3)  # off Home, which keeps its Pane
+        for name in os.environ.get("PTY_WIDGETS", "contour,osc,rain,nearby,crate").split(","):
+            for what in ("clip", "music"):
+                t.send(b"\x0b", 0.3); t.send(b"replace widget", 0.3); t.send(b"\r", 0.6)
+                t.send(name.encode(), 1.2)
+                t.shot(f"{out}/{term}-{name}-{what}.png")
+                before = t.screen.display[:]
+                t.pump(0.5)
+                says = next((w for w in ("a silent test clip", "your music", "on screen already") if t.find(w)), None)
+                print(f"{term} {name} {what}: says {says!r}, moves: {before != t.screen.display}")
+                t.send(b"\x1b", 0.5)
+                t.send(b" ", 0.8)
+        os.kill(t.pid, 9)
 
 
 def patchbay(env, out):
@@ -3647,7 +3769,7 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "design-cost", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "design-cost", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay", "widgets", "widget-previews", "widget-cost"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
@@ -3655,6 +3777,8 @@ def main():
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         if scenario in ("sizes", "mini", "patchbay"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
+        if scenario in ("widgets", "widget-cost"):
+            env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
         # kitty's layer under cell backgrounds (#41); the harness composites it as kitty does
         env["SINGULARITY_BELOW_BG"] = "1" if scenario in ("popup", "ambient") else "0"
         cat = ["--fake-catalogue", f"{ROOT}/crates/client/tests/fixtures/home.json"]
@@ -3674,9 +3798,11 @@ def main():
         env["SINGULARITY_FAKE_DEVICES"] = os.environ.get("PTY_DEVICES", "5")
     if scenario == "audio-permission":
         env["SINGULARITY_FAKE_NO_AUDIO_PERMISSION"] = "1"
-    if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet"):
+    if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet", "widgets"):
         env["SINGULARITY_DATA"] = f"{os.path.abspath(out)}/data/singularity"
         seed_listening(env["SINGULARITY_DATA"])
+        if scenario == "widgets":
+            seed_stars(env["SINGULARITY_DATA"])
     if scenario in ("widgets-large", "sizes", "contact-sheet"):
         env["SINGULARITY_FAKE_STALLS"] = "fine"
         seed_today(env["SINGULARITY_DATA"])
@@ -3756,6 +3882,12 @@ def main():
             return contour(env, out)
         if scenario == "patchbay":
             return patchbay(env, out)
+        if scenario == "widgets":
+            return widgets(env, out)
+        if scenario == "widget-cost":
+            return widget_cost(env, out)
+        if scenario == "widget-previews":
+            return widget_previews(env, out)
         if scenario == "design-sizes":
             return design_sizes(env, out)
         if scenario == "design-cost":
