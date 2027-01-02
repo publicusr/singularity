@@ -5,6 +5,7 @@ mod openlist;
 mod osc;
 mod pane;
 mod receive;
+mod presets;
 mod record;
 mod arrange;
 mod audio_ask;
@@ -109,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
     let (cmd_tx, daemon) = conn::spawn();
     let mut app = App::new(Some(cmd_tx));
     app.search = search::Search::with_recent(search::load_recent());
+    app.presets = presets::State::load();
     app.covers = covers::Covers::spawn(folders.cache.join("covers"));
     app.cell_px = term::cell_px();
     app.hole.allow_gpu = true;

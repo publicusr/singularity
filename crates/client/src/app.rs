@@ -431,6 +431,8 @@ pub enum Hit {
     QueueRow(usize),
     /// a song listed beside the record (or flat without pictures), and the record itself: a click on a ring is its song
     RecordRow(usize),
+    /// a preset's number
+    Preset(usize),
     Disc,
     /// a synced lyric line: where it starts (ms)
     Lyric(u64),
@@ -839,6 +841,8 @@ pub struct App {
     pub contour: crate::contour::State,
     /// the record: its songs, highlight and turning label (D103)
     pub record: crate::record::State,
+    /// the nine presets (D104)
+    pub presets: crate::presets::State,
     /// what Widgets looked up by themselves
     pub peeks: crate::peeks::Peeks,
     /// the departure board's turning letters (D102)
@@ -972,6 +976,7 @@ impl App {
             osc: Default::default(),
             contour: Default::default(),
             record: Default::default(),
+            presets: Default::default(),
             peeks: Default::default(),
             departures: Default::default(),
             patchbay: Default::default(),
@@ -1696,6 +1701,10 @@ impl App {
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::Presets) && !shift && self.presets_key(k) {
             self.light_focus();
             return;
         }
@@ -3271,6 +3280,10 @@ impl App {
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
                     }
+                    Some(Hit::Preset(i)) => {
+                        self.focus_on(Widget::Presets);
+                        if std::mem::take(&mut self.presets.storing) { self.preset_store(i) } else { self.preset_press(i) }
+                    }
                     // a song of the record: a click highlights it, a second one puts the needle there
                     Some(h @ (Hit::RecordRow(_) | Hit::Disc)) => {
                         self.focus_on(Widget::NowPlaying);
@@ -3447,6 +3460,7 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
+            Hit::Preset(i) if self.is_focused(Widget::Presets) => self.presets.sel = i,
             Hit::RecordRow(i) if self.is_focused(Widget::NowPlaying) => self.record.sel = Some(i),
             Hit::DeviceRow(i) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
             Hit::Track(vi) if home => {

@@ -42,6 +42,10 @@ impl App {
                 self.focus_on(Widget::PatchBay);
                 self.patchbay.sel = moved(self.patchbay.sel, rows * if coarse { 5 } else { 1 }, self.devices.len());
             }
+            Widget::Presets => {
+                self.focus_on(Widget::Presets);
+                self.presets.sel = moved(self.presets.sel, rows, crate::presets::PLACES);
+            }
             // the record's songs; the cover has nothing to scroll
             Widget::NowPlaying => {
                 if crate::record::on(self) {

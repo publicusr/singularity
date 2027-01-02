@@ -378,6 +378,11 @@ The album playing drawn as a record, a ring a song, its cover the label. A look 
 (`[nowplaying] look`).
 _Avoid_: vinyl, turntable, disc (the drawn picture only)
 
+**Preset**:
+One of nine numbered places that hold a playlist, album, artist or show, in the `presets` Widget. Not a *Layout
+preset*, which arranges Panes.
+_Avoid_: favourite, station, slot
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

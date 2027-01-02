@@ -108,6 +108,35 @@ pub fn lead_in(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, app: &mut App, th: &T
     }
 }
 
+/// [`lead_in`] from the top of `r`, on as many rows as it needs (at most `r`'s); the rows it took.
+pub fn lead_top(buf: &mut Buffer, r: Rect, s: &str, c: Rgb, app: &mut App, th: &Theme) -> u16 {
+    use crate::bigtext::{line, width, wrap};
+    let Some((cw, ch)) = app.pixel_text_for(r).filter(|_| leads(r, s, app) && r.height >= 2) else {
+        let height = (crate::lyrics::wrap(s, r.width as usize).len() as u16).clamp(1, r.height.max(1));
+        strong_in(buf, Rect { height, ..r }, s, c, th);
+        return height;
+    };
+    let px = (2.0 * ch) as f32 / line();
+    let n = wrap(s, (r.width as f64 * cw).round() as f32, |s: &str| width(s, px, true)).len() as u16;
+    let height = 2 * n.clamp(1, r.height / 2);
+    lead_in(buf, Rect { height, ..r }, s, c, app, th);
+    height
+}
+
+/// What the keys do: `⏎ play  ↑ ↓ flip`, as many of them as fit in `r`'s row.
+pub fn hints(buf: &mut Buffer, r: Rect, keys: &[(&str, &str)], th: &Theme) {
+    let mut x = r.x;
+    for (key, does) in keys {
+        let (kw, dw) = (key.width() as u16, does.width() as u16);
+        if x + kw + 1 + dw > r.right() {
+            break;
+        }
+        text(buf, x, r.y, kw, key, th.s(th.fg));
+        text(buf, x + kw + 1, r.y, dw, does, th.s(th.dim));
+        x += kw + dw + 3;
+    }
+}
+
 /// A hairline `w` columns long.
 pub fn rule(buf: &mut Buffer, x: u16, y: u16, w: u16, th: &Theme) {
     for i in 0..w {

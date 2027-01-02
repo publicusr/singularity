@@ -199,14 +199,16 @@ fn the_picker_lists_widgets_off_screen_first_then_the_ones_on_screen_dimmed_belo
         assert!(list.contains(&(w, false)), "{w} is offered");
     }
     let shot = render(&mut a);
-    assert!(shot.contains("Replace fft") && shot.contains("on screen · picking one swaps"), "{shot}");
+    assert!(shot.contains("Replace fft"), "{shot}");
     // the on-screen rows are dim, the others aren't
-    let buf = buffer(&mut a);
     let row_of = |a: &App, i: usize| a.hit_rect(&Hit::PickWidget(i)).unwrap();
-    let th = &a.theme;
-    let fg_at = |r: Rect| buf[(r.x + 2, r.y)].fg;
-    assert_eq!(fg_at(row_of(&a, first_on)), th.dim.color(), "on screen: dim");
-    assert_eq!(fg_at(row_of(&a, 1)), th.fg.color(), "off screen: as usual");
+    let fg_at = |buf: &ratatui::buffer::Buffer, r: Rect| buf[(r.x + 2, r.y)].fg;
+    let buf = buffer(&mut a);
+    assert_eq!(fg_at(&buf, row_of(&a, 1)), a.theme.fg.color(), "off screen: as usual");
+    // (the list is longer than the popup: down to where the two meet)
+    a.widget_picker_mut().unwrap().sel = first_on + 1;
+    let buf = buffer(&mut a);
+    assert_eq!(fg_at(&buf, row_of(&a, first_on)), a.theme.dim.color(), "on screen: dim");
     // the line sits right above the first on-screen row
     let line = row_of(&a, first_on).y - 1;
     let text: String = (0..W).map(|x| buf[(x, line)].symbol().to_string()).collect();

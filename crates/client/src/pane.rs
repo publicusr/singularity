@@ -60,6 +60,7 @@ widgets! {
     NowPlaying = "nowplaying",
     Stream = "stream",
     PatchBay = "patchbay",
+    Presets = "presets",
     Top = "top",
     Listening = "listening",
     Today = "today",
