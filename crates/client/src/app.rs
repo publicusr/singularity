@@ -832,6 +832,10 @@ pub struct App {
     pub ambient: crate::ambient::State,
     /// the oscilloscope's samples and picture (D96)
     pub osc: crate::osc::State,
+    /// the contour map (D100)
+    pub contour: crate::contour::State,
+    /// the patch bay's cables and highlight (D101)
+    pub patchbay: crate::patchbay::State,
     /// Arrange mode (D87, its own module since D89): on or off, a Widget held by its Pane's title or picked up with
     /// Enter, a divider held, and layout undo
     pub arrange: crate::arrange::Arrange,
@@ -957,6 +961,8 @@ impl App {
             widgets: Default::default(),
             ambient: Default::default(),
             osc: Default::default(),
+            contour: Default::default(),
+            patchbay: Default::default(),
             arrange: Default::default(),
             mini: false,
             body: Rect::default(),
@@ -1354,6 +1360,9 @@ impl App {
         if !self.stats.contains_key(&singularity_proto::StatsPeriod::Week) && self.layout.has(Widget::TopWeek) {
             self.send(Command::GetStats { period: singularity_proto::StatsPeriod::Week });
         }
+        if self.devices.is_empty() && self.layout.has(Widget::PatchBay) {
+            self.send(Command::GetDevices);
+        }
     }
 
     /// Spectrum frames flow only while a Widget that moves with the music is on screen (the Daemon's tap idles
@@ -1671,6 +1680,10 @@ impl App {
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::PatchBay) && !shift && self.patchbay_key(k) {
             self.light_focus();
             return;
         }
@@ -2192,16 +2205,13 @@ impl App {
 
     /// `Event::Devices`: the picker's highlight stays on its device, or on the Jam's row; if the device is gone, on the
     /// one that took its place, never on the Jam's row.
-    pub(crate) fn devices_event(&mut self, devices: Vec<singularity_proto::Device>) {
+    pub(crate) fn devices_event(&mut self, mut devices: Vec<singularity_proto::Device>) {
+        crate::patchbay::in_order(&mut devices);
         let was = std::mem::replace(&mut self.devices, devices);
+        self.patchbay.devices(&was, &self.devices);
         let Some(Popup::Devices { sel, jam }) = self.popup.as_mut() else { return };
         *jam = if was.is_empty() { *jam } else { *sel >= was.len() };
-        let id = was.get(*sel).map(|d| &d.id);
-        *sel = match self.devices.iter().position(|d| Some(&d.id) == id) {
-            _ if *jam => self.devices.len(),
-            Some(i) => i,
-            None => (*sel).min(self.devices.len().saturating_sub(1)),
-        };
+        *sel = if *jam { self.devices.len() } else { crate::patchbay::follow(&was, &self.devices, *sel) };
     }
 
     fn devices_key(&mut self, k: KeyEvent) {
@@ -2224,7 +2234,7 @@ impl App {
     }
 
     /// Move playback to device `i` of the list (and close the picker); the row after the devices is the Jam's.
-    fn transfer_to(&mut self, i: usize) {
+    pub(crate) fn transfer_to(&mut self, i: usize) {
         if i == self.devices.len() {
             return self.jam_row();
         }
@@ -2233,7 +2243,8 @@ impl App {
         if d.active {
             return self.say(format!("Already playing on {}", d.name));
         }
-        if self.send_ok(Command::Transfer { device_id: d.id }) {
+        if self.send_ok(Command::Transfer { device_id: d.id.clone() }) {
+            self.patchbay.asked(&d.id);
             self.say(format!("Moving playback to {}", d.name));
         }
     }
@@ -3260,7 +3271,12 @@ impl App {
                         }
                         self.open_link(&l);
                     }
-                    Some(Hit::DeviceRow(i)) => self.transfer_to(i),
+                    // the patch bay's (the popup's are `modal_pointer`'s)
+                    Some(Hit::DeviceRow(i)) => {
+                        self.focus_on(Widget::PatchBay);
+                        self.patchbay.sel = i;
+                        self.transfer_to(i);
+                    }
                     Some(Hit::Chip(i)) => {
                         if let Some(s) = self.searching_mut() {
                             s.set_chip(i);
@@ -3396,6 +3412,7 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
+            Hit::DeviceRow(i) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
             Hit::Track(vi) if home => {
                 if let Some(v) = self.list_view_mut() {
                     v.sel = vi;

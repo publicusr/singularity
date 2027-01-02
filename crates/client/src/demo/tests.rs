@@ -613,7 +613,7 @@ fn nothing_personal_is_drawn_in_demo_mode() {
     for s in SECRETS {
         assert!(!screen.contains(s), "{s} is on screen:\n{screen}");
     }
-    for s in [" DEMO ", "Premium", LINK_HIDDEN, "Singularity (this one)", "Phone", "Guest 1", "Showcase"] {
+    for s in [" DEMO ", "Premium", LINK_HIDDEN, "(●) Singularity", "Phone", "Guest 1", "Showcase"] {
         assert!(screen.contains(s), "{s} missing:\n{screen}");
     }
     assert!(screen.contains('▀') || screen.contains('▄'), "a QR still shows:\n{screen}");

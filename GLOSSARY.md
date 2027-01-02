@@ -368,6 +368,15 @@ One of the ways the oscilloscope Widget (`osc`) draws the music's own samples: t
 recorder of the last seconds), ridge (mountain lines), ring (the wave as a circle) or phosphor (a glowing beam).
 _Avoid_: scope mode, osc theme
 
+**Contour map**:
+The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
+_Avoid_: terrain, topo
+
+**Patch bay**:
+The devices as sockets, with a cable from the song to the one playing it: a Widget (`patchbay`) and the picture in the
+devices popup. The end of the cable is the *plug*; it hangs loose while playback is on its way to another device.
+_Avoid_: router, switchboard
+
 **Pane**:
 A rectangular region of the screen that holds one Widget or view, or nothing while you rearrange (an empty Pane).
 _Avoid_: window, panel, split

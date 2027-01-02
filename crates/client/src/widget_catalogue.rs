@@ -86,6 +86,7 @@ pub fn facts(w: Widget) -> Facts {
         Scope => plain("osc", (20, 6), Some(Instruments), MOVES, |b, _, i, a, t| crate::osc::draw(b, i, a, t)),
         Rain => plain("rain", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::widgets::rain(b, i, a, t)),
         Starfield => plain("starfield", VISUAL, Some(Instruments), MOVES, |b, _, i, a, t| crate::ambient::starfield(b, i, a, t)),
+        Contour => plain("contour", (16, 5), Some(Instruments), MOVES, |b, _, i, a, t| crate::contour::draw(b, i, a, t)),
         Lyrics => plain("tail -f lyrics.log", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::lyrics::draw(b, i, a, t)),
         // a line has to wrap to be read: in one row only its middle shows
         Karaoke => plain("karaoke", (20, 6), Some(Side), STILL, |b, _, i, a, t| crate::karaoke::draw(b, i, a, t)),
@@ -93,6 +94,8 @@ pub fn facts(w: Widget) -> Facts {
         NowPlaying => plain("Now playing", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::widgets::nowplaying(b, i, a, t)),
         // the bitrate under the badges
         Stream => plain("stream", (16, 5), Some(Side), STILL, |b, _, i, a, t| crate::setup::draw_stream(b, i, a, t)),
+        // its small picture: a short cable and five sockets
+        PatchBay => plain("patch bay", (22, 7), Some(Side), STILL, |b, _, i, a, t| crate::patchbay::draw(b, i, a, t)),
         Top => plain("top · system", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::widgets::top(b, i, a, t)),
         Listening => plain("listening · 26 weeks", TEXT, Some(Side), STILL, |b, _, i, a, t| {
             crate::widgets::listening(b, i, a, t);
@@ -152,7 +155,7 @@ mod tests {
         // the Widgets that move with the music, the ones the spectrum flows for
         use Widget::*;
         let moves: Vec<_> = Widget::ALL.iter().copied().filter(|w| facts(*w).spectrum).collect();
-        assert_eq!(moves, [Fft, Loudness, Levels, Scope, Rain, Starfield, Glow, Well, Hole], "the Widgets that move with the music");
+        assert_eq!(moves, [Fft, Loudness, Levels, Scope, Rain, Starfield, Contour, Glow, Well, Hole], "the Widgets that move with the music");
         assert!(!facts(Unknown("x")).spectrum);
     }
 }

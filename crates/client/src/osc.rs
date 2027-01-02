@@ -3,7 +3,6 @@
 //! by the clock, not by the frame count, and comes exactly to rest when the music pauses, so the Client can slow down.
 //! A Daemon from before the samples answers nothing: then today's drawing from the bands stays (`widgets::scope`).
 
-mod dots;
 mod phosphor;
 mod ridge;
 mod ring;
@@ -12,9 +11,9 @@ mod sweep;
 mod trace;
 
 use crate::app::{App, Hit};
+use crate::dots::{self, Dots};
 use crate::theme::Theme;
 use crate::ui::text;
-use dots::Dots;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use singularity_config::{Osc, OscLook};

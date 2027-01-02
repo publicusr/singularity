@@ -125,6 +125,14 @@ fn cases(w: Widget) -> Vec<Case> {
         ],
         Widget::Stream => still("stream"),
         Widget::NowPlaying => still("now playing"),
+        Widget::PatchBay => vec![Case {
+            what: "many devices",
+            set: |app| {
+                let device = |i: usize| singularity_proto::Device { id: format!("d{i}"), name: format!("Speaker {i:02}"), kind: "speaker".into(), active: i == 0, volume: Some(50), is_engine: i == 0 };
+                app.hear(singularity_proto::Event::Devices { devices: (0..40).map(device).collect() });
+            },
+            moves: 20,
+        }],
         Widget::Top => still("top"),
         Widget::Listening => still("listening"),
         Widget::Today => still("today"),
@@ -136,6 +144,7 @@ fn cases(w: Widget) -> Vec<Case> {
         Widget::Scope => still("scope"),
         Widget::Rain => still("rain"),
         Widget::Starfield => still("starfield"),
+        Widget::Contour => still("contour"),
         Widget::Well => still("well"),
         Widget::Hole => still("hole"),
         Widget::Unknown(_) => vec![],
@@ -263,6 +272,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
     match slot {
         Widget::Library => (Rows::Anywhere, Some((app.sidebar.sel, Hit::Side(app.sidebar.sel)))),
         Widget::Queue => (Rows::Anywhere, Some((app.queue_view.sel, Hit::QueueRow(app.queue_view.sel)))),
+        Widget::PatchBay => (Rows::Anywhere, Some((app.patchbay.sel, Hit::DeviceRow(app.patchbay.sel)))),
         Widget::Home => match &app.page {
             Page::Home => (Rows::Nowhere, None),
             Page::List { .. } => (Rows::Anywhere, app.list_view().map(|v| (v.sel, Hit::Track(v.sel)))),
@@ -283,7 +293,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
         },
         // text, a view that follows the song, or nothing to scroll
         Widget::Lyrics | Widget::Karaoke | Widget::TopWeek | Widget::Stream | Widget::NowPlaying | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => (Rows::Nowhere, None),
-        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
+        Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Well | Widget::Hole | Widget::Unknown(_) => (Rows::Nowhere, None),
     }
 }
 

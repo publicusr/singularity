@@ -38,6 +38,10 @@ impl App {
                 let step = if coarse { self.queue_view.visible.max(1) as i64 } else { 1 };
                 self.queue_view.move_sel(rows as i64 * step, n);
             }
+            Widget::PatchBay => {
+                self.focus_on(Widget::PatchBay);
+                self.patchbay.sel = moved(self.patchbay.sel, rows * if coarse { 5 } else { 1 }, self.devices.len());
+            }
             // three rows a notch; synced lyrics are held where the wheel puts them for a while, then follow the song
             // again; unsynced ones stay where the reader took them
             Widget::Lyrics => {
@@ -58,7 +62,7 @@ impl App {
             }
             // they scale to their Pane (size tiers) rather than cut anything off, or are Visuals: nothing to scroll
             Widget::Stream | Widget::NowPlaying | Widget::Top | Widget::Listening | Widget::Today | Widget::Marquee | Widget::Glow => {}
-            Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Well | Widget::Hole => {}
+            Widget::Fft | Widget::Loudness | Widget::Levels | Widget::Scope | Widget::Rain | Widget::Starfield | Widget::Contour | Widget::Well | Widget::Hole => {}
             // another build's Widget: nothing is drawn in it
             Widget::Unknown(_) => {}
         }

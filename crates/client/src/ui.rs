@@ -179,7 +179,7 @@ pub(crate) fn layer_rect(area: Rect, app: &App, m: Modal) -> Option<Rect> {
         Modal::Help => help_rect(area, help_rows(&app.keymap).len()),
         Modal::Wizard => crate::setup::rect(area),
         Modal::Health => crate::setup::health_rect(area),
-        Modal::Devices => devices_rect(area, app),
+        Modal::Devices => crate::patchbay::popup::rect(area, app),
         Modal::Picker => crate::looks::picker_rect(area, app.picker()?),
         Modal::DeleteDesign => crate::looks::delete_ask_rect(area),
         Modal::AudioPermission => crate::audio_ask::rect(area),
@@ -214,7 +214,7 @@ fn draw_layer(f: &mut Frame, area: Rect, app: &mut App, th: &Theme, m: Modal) {
                 help(f, area, th, &app.keymap, scroll);
             }
         }
-        Modal::Devices => devices(f.buffer_mut(), area, app, th),
+        Modal::Devices => crate::patchbay::popup::draw(f.buffer_mut(), area, app, th),
         Modal::Picker => crate::looks::draw_picker(f.buffer_mut(), area, app, th),
         Modal::DeleteDesign => crate::looks::draw_delete_ask(f.buffer_mut(), area, app, th),
         Modal::AudioPermission => crate::audio_ask::draw(f.buffer_mut(), area, app, th),
@@ -261,57 +261,6 @@ fn naming_rect(area: Rect, app: &App) -> Rect {
     // a New design's has a row more (Esc, Ctrl+D and where to find it don't fit on one)
     let discard = app.naming().is_some_and(|n| n.purpose == crate::app::NameFor::NewDesign);
     centered(area, 64, if discard { 5 } else { 4 })
-}
-
-/// How many device rows the picker shows at once: all of them, unless the screen is too short (then they scroll).
-fn device_rows(area: Rect, app: &App) -> usize {
-    // borders, the gaps, the hint, and the Jam's gap and row
-    app.devices.len().max(1).min(area.height.saturating_sub(7).max(1) as usize)
-}
-
-fn devices_rect(area: Rect, app: &App) -> Rect {
-    let list = device_rows(area, app) as u16 + 5;
-    let jam = if app.devices.is_empty() { 0 } else { crate::jam::height(app, area.height.saturating_sub(list)) };
-    centered(area, crate::jam::width(app).max(56).min(area.width), list + jam)
-}
-
-/// The device picker: where music plays. Click (or Enter) moves it there.
-fn devices(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
-    let r = devices_rect(area, app);
-    let inner = popup(buf, r, th, "Play on");
-    if app.devices.is_empty() {
-        text(buf, inner.x + 2, inner.y + 1, inner.width.saturating_sub(4), "looking for devices…", th.s(th.dim));
-        return;
-    }
-    let list = app.devices.clone();
-    let shown = device_rows(area, app);
-    // the selection stays in view (on the Jam row, the last devices show)
-    let first = crate::scroll::window(app.devices_row().unwrap_or(0), shown, list.len());
-    for (i, d) in list.iter().enumerate().skip(first).take(shown) {
-        let y = inner.y + 1 + (i - first) as u16;
-        let sel = app.devices_sel() == Some(i);
-        let st = if d.active { th.s(th.accent).add_modifier(Modifier::BOLD) } else { th.s(th.fg) };
-        let bg = if sel { th.selection.color() } else { th.bg.color() };
-        blank(buf, inner.x, y, inner.width, th.base().bg(bg));
-        let icon = match d.kind.as_str() {
-            "smartphone" | "tablet" => "▯",
-            "computer" => "▭",
-            "tv" => "▢",
-            _ => "◉",
-        };
-        text(buf, inner.x + 2, y, 2, icon, th.s(th.dim).bg(bg));
-        let name = if d.is_engine { format!("{} (this one)", d.name) } else { d.name.clone() };
-        text(buf, inner.x + 4, y, inner.width.saturating_sub(18), &name, st.bg(bg));
-        let tag = if d.active { "♪ playing".to_string() } else { d.volume.map(|v| format!("vol {v}")).unwrap_or_default() };
-        let tw = tag.chars().count() as u16;
-        text(buf, inner.right().saturating_sub(tw + 2), y, tw, &tag, th.s(if d.active { th.accent } else { th.dim }).bg(bg));
-        app.hit(Rect::new(inner.x, y, inner.width, 1), Hit::DeviceRow(i));
-    }
-    crate::jam::draw(buf, inner, inner.y + 1 + shown as u16, list.len(), app, th);
-    // the vim preset makes j a ↓: then the Jam row is reached like the others
-    let j_is_jam = app.keymap.nav(ratatui::crossterm::event::KeyEvent::new(ratatui::crossterm::event::KeyCode::Char('j'), ratatui::crossterm::event::KeyModifiers::NONE)).is_none();
-    let hint = if j_is_jam { "Enter or click: play there · j: Jam · Esc: close" } else { "Enter or click: play there · Esc: close" };
-    text(buf, inner.x + 2, inner.bottom().saturating_sub(1), inner.width.saturating_sub(4), hint, th.s(th.dim));
 }
 
 pub(crate) fn toast_rect(area: Rect, msg: &str) -> Rect {
@@ -3840,7 +3789,7 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
         assert_eq!(sent(&mut rx), vec![Command::GetDevices]);
         let s = render(&mut app, 160, 48);
-        assert!(s.contains("Play on") && s.contains("Singularity (this one)") && s.contains("♪ playing"), "{s}");
+        assert!(s.contains("Play on") && s.contains("(●) Singularity") && s.contains("this computer"), "{s}");
         let row = app.all_hits().iter().find_map(|(r, h)| (*h == Hit::DeviceRow(1)).then_some(*r)).unwrap();
         click(&mut app, row.x + 3, row.y);
         assert_eq!(sent(&mut rx), vec![Command::Transfer { device_id: "phone".into() }]);

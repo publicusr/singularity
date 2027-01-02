@@ -1824,7 +1824,7 @@ def space_startup(t, out, env):
 
 # every Widget a Slot can show, and the sizes (inside the frame) the `sizes` scenario shoots each at
 SIZES_WIDGETS = ["lyrics", "queue", "nowplaying", "stream", "top", "listening", "today", "topweek", "marquee", "glow",
-                 "fft", "loudness", "levels", "scope", "rain", "starfield", "library", "home"]
+                 "fft", "loudness", "levels", "scope", "rain", "starfield", "contour", "patchbay", "library", "home"]
 SIZES = {"tiny": (10, 2), "small": (20, 6), "narrow": (16, 30), "wide": (110, 4), "medium": (46, 16),
          "large": (90, 34), "huge": (256, 64)}
 
@@ -1905,51 +1905,142 @@ def sizes(env, out):
             stop(t)
 
 
+class Alone:
+    """A Client with Widget `slot` in the top left Pane of `size` (`<w>x<h>`, the whole Pane, frame included), titled
+    `title`. PTY_THEME takes a theme's id."""
+
+    def __init__(self, env, slot, title, size):
+        global COLS, ROWS
+        self.w, self.h = (int(n) for n in size.split("x"))
+        COLS, ROWS = max(90, self.w + 14), max(30, self.h + 12)
+        self.cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+        os.makedirs(f"{self.cfg}/layouts", exist_ok=True)
+        open(f"{self.cfg}/layouts/sizes.toml", "w").write(sizes_layout(slot, self.w - 2, self.h - 2))
+        theme = os.environ.get("PTY_THEME")
+        open(f"{self.cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else ""))
+        self.t = Term(env)
+        self.t.pump(1.5)
+        self.top = next(i for i, l in enumerate(self.t.screen.display) if re.search(rf"(?<![a-z]){title}(?![a-z])", l, re.I))
+
+    def pane(self):
+        return [l[:self.w] for l in self.t.screen.display[self.top:self.top + self.h]]
+
+    def shot(self, path):
+        """Shoots a moving picture at the end of a frame (synchronized output), as a terminal shows it: never half of
+        the next one."""
+        t = self.t
+        data, end = b"", time.time() + 2
+        while time.time() < end and b"\x1b[?2026l" not in data:
+            if select.select([t.fd], [], [], 0.05)[0]:
+                data += os.read(t.fd, 65536)
+        cut = data.rfind(b"\x1b[?2026l") + 8
+        t.feed(data[:cut] if cut > 7 else data)
+        t.shot(path)
+        if cut > 7:
+            t.feed(data[cut:])
+
+    def still(self):
+        """How long until nothing in the Pane changes for a second (a big one: this harness also catches up)."""
+        at = time.time()
+        while time.time() - at < 30:
+            before = self.pane()
+            self.t.pump(1.0)
+            if before == self.pane():
+                return f"still after {time.time() - at - 1.0:.1f} s"
+        return "still MOVING"
+
+    def click(self, x, y, wait=0.3):
+        mouse(self.t, 0, x, y); mouse(self.t, 0, x, y, release=True, wait=wait)
+
+    def close(self):
+        self.t.send(b"q", 0.3)
+        try:
+            os.kill(self.t.pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(self.t.pid, 0)
+        os.close(self.t.fd)
+
+
 def osc(env, out):
     """D96: the oscilloscope's looks. The osc alone in a Pane of 60×20 and 24×8 (the whole Pane, frame included; PTY_SIZES
     takes other `<w>x<h>`), the fake groove playing: a click on the picture goes to the next look, each shot 7 s in and
     again paused (`<look>-<w>x<h>.png`, `…-paused.png`). Prints what the Pane's title says and whether the pause is still."""
-    global COLS, ROWS
-    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
-    os.makedirs(f"{cfg}/layouts", exist_ok=True)
     for size in os.environ.get("PTY_SIZES", "60x20,24x8").split(","):
-        w, h = (int(n) for n in size.split("x"))
-        COLS, ROWS = max(90, w + 14), max(30, h + 12)
-        open(f"{cfg}/layouts/sizes.toml", "w").write(sizes_layout("scope", w - 2, h - 2))
-        theme = os.environ.get("PTY_THEME")
-        open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\nlayout = "sizes"\n' + (f'theme = "{theme}"\n' if theme else ""))
+        a = Alone(env, "scope", "osc", size)
+        for look in ["trace", "sweep", "ridge", "ring", "phosphor"]:
+            a.t.send(b" ", 7.0)
+            a.shot(f"{out}/{look}-{size}.png")
+            a.t.send(b" ", 0.5)
+            still = a.still()
+            a.t.shot(f"{out}/{look}-{size}-paused.png")
+            print(f"{size} {look}: title {a.pane()[0].strip()!r}, paused:", still)
+            a.click(a.w // 2, a.top + a.h // 2)
+        print("remembered:", [l.strip() for l in open(f"{a.cfg}/config.toml") if l.startswith("look")])
+        a.close()
+
+
+def contour(env, out):
+    """D100: the contour map alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), the fake groove playing:
+    shot 5 s in and paused, `<w>x<h>.png` and `…-paused.png`; prints how soon after the pause it is still."""
+    for size in os.environ.get("PTY_SIZES", "24x8,60x20,120x40").split(","):
+        a = Alone(env, "contour", "contour", size)
+        a.t.send(b" ", 5.0)
+        a.shot(f"{out}/{size}.png")
+        a.t.send(b" ", 0.5)
+        print(f"{size}: paused:", a.still())
+        a.t.shot(f"{out}/{size}-paused.png")
+        a.close()
+
+
+def patchbay(env, out):
+    """D101: the patch bay alone in a Pane of 24×8, 60×20 and 120×40 (PTY_SIZES, PTY_THEME), PTY_DEVICES devices (5):
+    playing, a click on the last socket shown (the cable on its way, then there) and paused; then the devices popup at
+    160×48, 80×24 and 56×24 (PTY_TERMS; empty: none): opened with `d`, two rows down, Enter; opened with a click on the player bar's device, the last
+    row clicked. Prints how soon it is still and what the bar says after each move."""
+    global COLS, ROWS
+    def sockets(rows, free=r"\( \)"):
+        return [(m.start(), y) for y, l in enumerate(rows) for m in [re.search(free, l)] if m]
+    for size in os.environ.get("PTY_SIZES", "24x8,60x20,120x40").split(","):
+        a = Alone(env, "patchbay", "patch bay", size)
+        a.t.send(b" ", 3.0)
+        a.shot(f"{out}/{size}.png")
+        free = sockets(a.pane())
+        if free:
+            x, y = free[-1]
+            a.click(x + 5, a.top + y, wait=0.25)
+            a.shot(f"{out}/{size}-moving.png")
+            a.t.pump(3.0)
+            a.shot(f"{out}/{size}-moved.png")
+        a.t.send(b" ", 0.5)
+        print(f"{size}: paused:", a.still())
+        a.t.shot(f"{out}/{size}-paused.png")
+        a.close()
+    cfg = f"{env['XDG_CONFIG_HOME']}/singularity"
+    for term in filter(None, os.environ.get("PTY_TERMS", "160x48,80x24,56x24").split(",")):
+        COLS, ROWS = (int(n) for n in term.split("x"))
+        open(f"{cfg}/config.toml", "w").write('schema = 6\n[ui]\ndesign = "singularity"\n')
         t = Term(env)
         t.pump(1.5)
-        top = next(i for i, l in enumerate(t.screen.display) if " osc " in l)
-        def pane():
-            return [l[:w] for l in t.screen.display[top:top + h]]
-        def whole_frame():
-            # up to the end of a frame (synchronized output), as a terminal shows it: never half of the next one
-            data, end = b"", time.time() + 2
-            while time.time() < end and b"\x1b[?2026l" not in data:
-                if select.select([t.fd], [], [], 0.05)[0]:
-                    data += os.read(t.fd, 65536)
-            cut = data.rfind(b"\x1b[?2026l") + 8
-            t.feed(data[:cut] if cut > 7 else data)
-            return data[cut:] if cut > 7 else b""
-        for look in ["trace", "sweep", "ridge", "ring", "phosphor"]:
-            t.send(b" ", 7.0)
-            rest = whole_frame()
-            t.shot(f"{out}/{look}-{size}.png")
-            t.feed(rest)
-            # paused: how long until nothing in the Pane changes for a second (a big one: this harness also catches up)
-            at = time.time()
-            t.send(b" ", 0.5)
-            still = None
-            while still is None and time.time() - at < 30:
-                before = pane()
-                t.pump(1.0)
-                if before == pane():
-                    still = time.time() - at - 1.0
-            t.shot(f"{out}/{look}-{size}-paused.png")
-            print(f"{size} {look}: title {before[0].strip()!r}, paused:", "still MOVING" if still is None else f"still after {still:.1f} s")
-            mouse(t, 0, w // 2, top + h // 2); mouse(t, 0, w // 2, top + h // 2, release=True, wait=0.3)
-        print("remembered:", [l.strip() for l in open(f"{cfg}/config.toml") if l.startswith("look")])
+        bar = lambda: next((l[l.index("⧉"):].strip(" │") for l in t.screen.display if "⧉" in l), None)
+        t.send(b"d", 1.5)
+        t.shot(f"{out}/popup-{term}-key.png")
+        # (from the first row: the highlight starts on the playing device)
+        t.send(b"\x1b[A" * 30, 0.3); t.send(b"\x1b[B", 0.2); t.send(b"\x1b[B", 0.5)
+        t.shot(f"{out}/popup-{term}-down.png")
+        t.send(b"\r", 1.5)
+        print(f"{term}: Enter on the third row: open: {bool(t.find('Play on'))}, the bar: {bar()!r}")
+        at = t.find("⧉")
+        if at:
+            mouse(t, 0, at[0] + 2, at[1]); mouse(t, 0, at[0] + 2, at[1], release=True, wait=1.5)
+            t.shot(f"{out}/popup-{term}-click.png")
+            title = t.find("Play on")
+            # (the plain list has kind signs)
+            rows = [(x, y) for x, y in sockets(t.screen.display, r"\( \)|[▯▭▢◉] \w.* vol \d") if y > title[1]] if title else []
+            if rows:
+                mouse(t, 0, rows[-1][0] + 5, rows[-1][1]); mouse(t, 0, rows[-1][0] + 5, rows[-1][1], release=True, wait=1.5)
+            print(f"{term}: opened by click: {bool(title)}, a click on the last free one: {bool(rows)}, the bar: {bar()!r}")
+        t.shot(f"{out}/popup-{term}-after.png")
         t.send(b"q", 0.3)
         try:
             os.kill(t.pid, 9)
@@ -1997,7 +2088,7 @@ def design_sizes(env, out):
 # the contact sheet (#36, D87): every Widget, lyrics and Karaoke first; Pane sizes are the whole Pane, frame included
 SHEET_WIDGETS = ["lyrics", "karaoke", "home", "library", "queue", "nowplaying", "well", "hole", "stream", "top",
                  "listening", "today", "topweek", "marquee", "glow", "fft", "loudness", "levels", "scope", "rain",
-                 "starfield"]
+                 "starfield", "contour", "patchbay"]
 SHEET_SIZES = {"tiny": (20, 6), "narrow-tall": (24, 30), "wide-short": (100, 8), "medium": (60, 20), "big": (120, 40),
                "full": None}
 # the full screen of the sheet, and the full-terminal Design shots: (label, cols, rows, cell px w, cell px h)
@@ -3478,13 +3569,13 @@ def main():
         env["SINGULARITY_PIXEL"] = "1" if scenario == "idle-pixels" else "0"
     if scenario.startswith("well"):
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("well-pixels", "well-hover") else "0"
-    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes"):
+    if scenario.startswith("home") or scenario in ("demo", "library", "queue", "lyrics", "artist", "search", "search-recent", "search-timing", "search-wheel", "like", "config", "designs", "readme", "layouts", "tiling", "tiling-fast", "tiling-paths", "listening", "wheel", "home-scroll", "history", "meters", "jam", "stats", "stats-widgets", "ambient", "arrows", "popup", "stalls", "queue-lift", "queue-wheel", "gesture", "wheel-burst", "touchpad", "popup-wheel", "wheel-all", "settings", "backup-notice", "show", "book", "mini", "playlists", "playlist-details", "playlist-add", "playlist-remove", "playlist-move", "playlist-cover", "themes", "widgets-large", "karaoke", "karaoke-cells", "cell-size", "sizes", "design-sizes", "pane-menu", "contact-sheet", "paneless", "arrange-fixes", "patchbay"):
         here = os.path.dirname(os.path.abspath(__file__))
         env["XDG_CACHE_HOME"] = f"{here}/xdgcache"
         env["SINGULARITY_PIXEL"] = "1" if scenario in ("home-pixels", "designs", "readme", "home-scroll", "ambient", "popup", "tiling", "tiling-fast", "tiling-paths", "resize", "karaoke", "cell-size", "arrange-fixes") else "0"
         if scenario == "design-sizes":
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "1")
-        if scenario in ("sizes", "mini"):
+        if scenario in ("sizes", "mini", "patchbay"):
             env["SINGULARITY_PIXEL"] = os.environ.get("PTY_PIXEL", "0")
         # kitty's layer under cell backgrounds (#41); the harness composites it as kitty does
         env["SINGULARITY_BELOW_BG"] = "1" if scenario in ("popup", "ambient") else "0"
@@ -3501,6 +3592,8 @@ def main():
         env["SINGULARITY_BACKUP_CHECK_SECS"] = "2"
     if scenario == "stalls":
         env["SINGULARITY_FAKE_STALLS"] = "1"
+    if scenario == "patchbay":
+        env["SINGULARITY_FAKE_DEVICES"] = os.environ.get("PTY_DEVICES", "5")
     if scenario == "audio-permission":
         env["SINGULARITY_FAKE_NO_AUDIO_PERMISSION"] = "1"
     if scenario in ("stats", "stats-widgets", "widgets-large", "sizes", "wheel-all", "contact-sheet"):
@@ -3576,6 +3669,10 @@ def main():
             return sizes(env, out)
         if scenario == "osc":
             return osc(env, out)
+        if scenario == "contour":
+            return contour(env, out)
+        if scenario == "patchbay":
+            return patchbay(env, out)
         if scenario == "design-sizes":
             return design_sizes(env, out)
         if scenario == "contact-sheet":
