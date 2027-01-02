@@ -61,6 +61,7 @@ widgets! {
     Stream = "stream",
     PatchBay = "patchbay",
     Presets = "presets",
+    Crate = "crate",
     Top = "top",
     Listening = "listening",
     Today = "today",

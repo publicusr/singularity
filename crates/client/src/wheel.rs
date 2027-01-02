@@ -42,6 +42,10 @@ impl App {
                 self.focus_on(Widget::PatchBay);
                 self.patchbay.sel = moved(self.patchbay.sel, rows * if coarse { 5 } else { 1 }, self.devices.len());
             }
+            Widget::Crate => {
+                self.focus_on(Widget::Crate);
+                self.crate_flip(rows * if coarse { 5 } else { 1 });
+            }
             Widget::Presets => {
                 self.focus_on(Widget::Presets);
                 self.presets.sel = moved(self.presets.sel, rows, crate::presets::PLACES);

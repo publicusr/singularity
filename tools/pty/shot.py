@@ -2002,6 +2002,7 @@ WIDGETS = [
     ("departures", "queue", "departures", '[queue]\nlook = "departures"\n'),
     ("record", "nowplaying", "record", '[nowplaying]\nlook = "record"\n'),
     ("presets", "presets", "presets", ""),
+    ("crate", "crate", "crate", ""),
 ]
 
 

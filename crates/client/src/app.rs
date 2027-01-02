@@ -431,6 +431,8 @@ pub enum Hit {
     QueueRow(usize),
     /// a song listed beside the record (or flat without pictures), and the record itself: a click on a ring is its song
     RecordRow(usize),
+    /// an album of the crate
+    Crate(usize),
     /// a preset's number
     Preset(usize),
     Disc,
@@ -841,6 +843,8 @@ pub struct App {
     pub contour: crate::contour::State,
     /// the record: its songs, highlight and turning label (D103)
     pub record: crate::record::State,
+    /// the crate of saved albums (D105)
+    pub album_crate: crate::album_crate::State,
     /// the nine presets (D104)
     pub presets: crate::presets::State,
     /// what Widgets looked up by themselves
@@ -976,6 +980,7 @@ impl App {
             osc: Default::default(),
             contour: Default::default(),
             record: Default::default(),
+            album_crate: Default::default(),
             presets: Default::default(),
             peeks: Default::default(),
             departures: Default::default(),
@@ -1701,6 +1706,10 @@ impl App {
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::Crate) && !shift && self.crate_key(k) {
             self.light_focus();
             return;
         }
@@ -3279,6 +3288,11 @@ impl App {
                         }
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
+                    }
+                    // the one in front plays, one behind it comes to the front
+                    Some(Hit::Crate(i)) => {
+                        self.focus_on(Widget::Crate);
+                        if i == self.crate_at() { self.crate_play() } else { self.crate_front(i) }
                     }
                     Some(Hit::Preset(i)) => {
                         self.focus_on(Widget::Presets);

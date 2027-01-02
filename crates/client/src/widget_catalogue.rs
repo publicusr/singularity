@@ -97,6 +97,7 @@ pub fn facts(w: Widget) -> Facts {
         // its small picture: a short cable and five sockets
         PatchBay => plain("patch bay", (22, 7), Some(Side), STILL, |b, _, i, a, t| crate::patchbay::draw(b, i, a, t)),
         Presets => plain("presets", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::presets::draw(b, i, a, t)),
+        Crate => plain("crate", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::album_crate::draw(b, i, a, t)),
         Top => plain("top · system", TEXT, Some(Side), STILL, |b, _, i, a, t| crate::widgets::top(b, i, a, t)),
         Listening => plain("listening · 26 weeks", TEXT, Some(Side), STILL, |b, _, i, a, t| {
             crate::widgets::listening(b, i, a, t);

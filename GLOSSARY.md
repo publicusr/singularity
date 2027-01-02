@@ -383,6 +383,10 @@ One of nine numbered places that hold a playlist, album, artist or show, in the 
 preset*, which arranges Panes.
 _Avoid_: favourite, station, slot
 
+**Crate**:
+The `crate` Widget: your saved albums to flip through, one cover at a time.
+_Avoid_: stack, carousel
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

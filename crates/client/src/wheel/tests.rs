@@ -143,6 +143,7 @@ fn cases(w: Widget) -> Vec<Case> {
             });
             all
         }
+        Widget::Crate => vec![Case { what: "a full crate", set: crate::album_crate::fill_for_tests, moves: 20 }],
         Widget::Presets => vec![Case { what: "the presets", set: crate::presets::fill_for_tests, moves: 8 }],
         Widget::PatchBay => vec![Case {
             what: "many devices",
@@ -292,6 +293,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
         Widget::Library => (Rows::Anywhere, Some((app.sidebar.sel, Hit::Side(app.sidebar.sel)))),
         Widget::Queue => (Rows::Anywhere, Some((app.queue_view.sel, Hit::QueueRow(app.queue_view.sel)))),
         Widget::NowPlaying if crate::record::on(app) => (Rows::Anywhere, Some((app.record_sel(), Hit::RecordRow(app.record_sel())))),
+        Widget::Crate => (Rows::Anywhere, Some((app.crate_at(), Hit::Crate(app.crate_at())))),
         Widget::Presets => (Rows::Anywhere, Some((app.presets.sel, Hit::Preset(app.presets.sel)))),
         Widget::PatchBay => (Rows::Anywhere, Some((app.patchbay.sel, Hit::DeviceRow(app.patchbay.sel)))),
         Widget::Home => match &app.page {

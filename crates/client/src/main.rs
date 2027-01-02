@@ -15,6 +15,7 @@ mod bigtext;
 mod cli;
 mod conn;
 mod contour;
+mod album_crate;
 mod ambient;
 mod balance;
 mod covers;
