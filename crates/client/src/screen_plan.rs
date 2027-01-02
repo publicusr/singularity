@@ -226,18 +226,15 @@ fn pane(f: &Facts, i: usize, total: usize, p: Pane, rect: Rect) -> PanePlan {
     // the cells before the ◂ ▸ (their leading space ends the title): in a Pane too narrow for `room`, the title used
     // to run on under the arrows and its last letter showed between them and the corner ("lis ◂ ▸ g┐")
     let before_arrows = rect.width as i32 - 2 - used as i32 - 6 - tail as i32;
-    let look = f.osc_look.filter(|_| w == Some(Widget::Scope)).map(|l| crate::design::say(design, &format!("{title} · {l}")));
-    let title = if let Some(t) = look.filter(|t| t.chars().count() < room) {
+    let look = f.osc_look.filter(|_| w == Some(Widget::Scope)).map(|l| if design.id == "terminal" { format!("{title} --{l}") } else { crate::design::say(design, &format!("{title} · {l}")) });
+    // the most of a title that shows: up to the ◂ ▸, or the corner (with one cell of the border left)
+    let most = if can_swap { before_arrows.max(0) as usize } else { room.saturating_sub(1) };
+    let title = if let Some(t) = look.filter(|t| t.chars().count() <= most) {
         t
-    } else if title.chars().count() < room {
+    } else if title.chars().count() <= most || (most == 0 && !can_swap) {
         title
-    } else if room > 1 {
-        title.chars().take(room - 2).collect::<String>() + "…"
-    } else if can_swap {
-        let free = before_arrows.max(0) as usize;
-        if title.chars().count() <= free { title } else { title.chars().take(free.saturating_sub(1)).collect::<String>() + if free > 0 { "…" } else { "" } }
     } else {
-        title
+        title.chars().take(most.saturating_sub(1)).collect::<String>() + if most > 0 { "…" } else { "" }
     };
     let (lead, text) = match w {
         Some(_) => (lead, format!("{title} ")),

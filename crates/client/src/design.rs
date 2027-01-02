@@ -64,7 +64,7 @@ pub const DESIGNS: [Design; 7] = [
         osc: OscLook::Trace,
         prompt: Some("singularity"),
         voice: Voice::Shell,
-        titles: &[],
+        titles: &[(Widget::Home, "~/home")],
     },
     Design {
         id: "golden-hour",

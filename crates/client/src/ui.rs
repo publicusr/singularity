@@ -17,6 +17,10 @@ use unicode_width::UnicodeWidthStr;
 
 /// A Pane's title as the Design on screen words it (not the main Pane's, which follows the page).
 pub fn pane_name(design: usize, w: Widget) -> String {
+    // (Home is a place the bar and the Tray talk about, not the command its title may be)
+    if w == Widget::Home {
+        return crate::widget_catalogue::facts(w).title.to_string();
+    }
     crate::design::title(design, w, crate::widget_catalogue::facts(w).title)
 }
 

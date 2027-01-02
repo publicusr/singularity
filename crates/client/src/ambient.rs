@@ -318,15 +318,16 @@ pub fn marquee(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme) {
             (halves, None)
         } else if h2 >= gap + 4 {
             (gap, Some(rows + 1))
-        } else if halves % 2 == 1 && h2 >= tight + 4 {
-            // short: the title's empty half row is the gap, so there's a row over the block and one under it
+        } else if halves % 2 == 1 && h2 >= tight + 2 {
+            // short: the title's empty half row is the gap, so there's a row over the block and, from 6 rows, one under it
             (tight, Some(rows))
         } else if r.height >= rows + under {
             (gap, Some(rows + 1))
         } else {
             (halves, None)
         };
-        let y = crate::balance::centre_halves(r.y, r.height, block);
+        // (in 5 rows the small size and the artists leave one: it goes over them)
+        let y = if artist_at == Some(rows) && h2 == tight + 2 { r.y + 1 } else { crate::balance::centre_halves(r.y, r.height, block) };
         (y, artist_at.map(|a| y + a))
     };
     let artist_y = if let Some((sc, lines)) = fit {
@@ -584,6 +585,7 @@ mod tests {
         assert_eq!(at(18, 4), (Some(1), None), "tiny");
         // the title and the artist in 6 rows: a row over and under them, the title's empty half row between them
         assert_eq!(at(98, 6), (Some(1), Some(4)), "wide-short");
+        assert_eq!(at(98, 5), (Some(1), Some(4)), "a row over them is worth more than one between them");
         // the others as before
         assert_eq!(at(22, 28), (Some(11), Some(15)), "narrow-tall");
         assert_eq!(at(58, 18), (Some(6), Some(10)), "medium");
