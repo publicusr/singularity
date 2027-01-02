@@ -41,7 +41,8 @@ pub fn on(app: &App) -> bool {
 impl App {
     /// Titles of Widgets whose look has its own.
     pub(crate) fn look_titles(&self) -> Vec<(crate::pane::Widget, &'static str)> {
-        on(self).then_some((crate::pane::Widget::Queue, "departures")).into_iter().collect()
+        let record = crate::record::on(self).then_some((crate::pane::Widget::NowPlaying, "record"));
+        on(self).then_some((crate::pane::Widget::Queue, "departures")).into_iter().chain(record).collect()
     }
 
     /// The queue's next look, remembered in `config.toml`.
@@ -195,7 +196,8 @@ fn draw_at(buf: &mut Buffer, r: Rect, app: &mut App, th: &Theme, now: u64) {
             (_, Times { autoplay: true, .. }) => ("the queue ends", " · then autoplay"),
             _ => ("the queue ends", ""),
         };
-        let place = Rect::new(x, y, 2 * TIME_W, 2);
+        // (a column more than five letters at twice the size: some fonts are a hair wider than their cells)
+        let place = Rect::new(x, y, 2 * TIME_W + 1, 2);
         let tx = x + 2 + if house::leads(place, &lead, app) { 2 * TIME_W } else { TIME_W };
         house::lead_in(buf, place, &lead, if held { mid } else { th.fg }, app, th);
         let tw = r.right().saturating_sub(tx);

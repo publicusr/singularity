@@ -131,7 +131,18 @@ fn cases(w: Widget) -> Vec<Case> {
             Case { what: "top this week (artists)", set: |app| drop(app.stats.insert(StatsPeriod::Week, stats(StatsPeriod::Week))), moves: 20 },
         ],
         Widget::Stream => still("stream"),
-        Widget::NowPlaying => still("now playing"),
+        Widget::NowPlaying => {
+            let mut all = still("now playing");
+            all.push(Case {
+                what: "a long album as a record",
+                set: |app| {
+                    app.config.nowplaying.look = singularity_config::NowPlayingLook::Record;
+                    crate::record::album_for_tests(app, 40);
+                },
+                moves: 20,
+            });
+            all
+        }
         Widget::PatchBay => vec![Case {
             what: "many devices",
             set: |app| {
@@ -279,6 +290,7 @@ fn highlight(app: &App, slot: Widget) -> (Rows, Option<(usize, Hit)>) {
     match slot {
         Widget::Library => (Rows::Anywhere, Some((app.sidebar.sel, Hit::Side(app.sidebar.sel)))),
         Widget::Queue => (Rows::Anywhere, Some((app.queue_view.sel, Hit::QueueRow(app.queue_view.sel)))),
+        Widget::NowPlaying if crate::record::on(app) => (Rows::Anywhere, Some((app.record_sel(), Hit::RecordRow(app.record_sel())))),
         Widget::PatchBay => (Rows::Anywhere, Some((app.patchbay.sel, Hit::DeviceRow(app.patchbay.sel)))),
         Widget::Home => match &app.page {
             Page::Home => (Rows::Nowhere, None),

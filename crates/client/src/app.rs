@@ -429,6 +429,9 @@ pub enum Hit {
     SearchTrack(usize),
     /// a queue entry, by index in `playback.queue`
     QueueRow(usize),
+    /// a song listed beside the record (or flat without pictures), and the record itself: a click on a ring is its song
+    RecordRow(usize),
+    Disc,
     /// a synced lyric line: where it starts (ms)
     Lyric(u64),
     /// a name that opens its artist, album or playlist
@@ -834,6 +837,10 @@ pub struct App {
     pub osc: crate::osc::State,
     /// the contour map (D100)
     pub contour: crate::contour::State,
+    /// the record: its songs, highlight and turning label (D103)
+    pub record: crate::record::State,
+    /// what Widgets looked up by themselves
+    pub peeks: crate::peeks::Peeks,
     /// the departure board's turning letters (D102)
     pub departures: crate::departures::State,
     /// the patch bay's cables and highlight (D101)
@@ -964,6 +971,8 @@ impl App {
             ambient: Default::default(),
             osc: Default::default(),
             contour: Default::default(),
+            record: Default::default(),
+            peeks: Default::default(),
             departures: Default::default(),
             patchbay: Default::default(),
             arrange: Default::default(),
@@ -1535,6 +1544,8 @@ impl App {
                     self.osc_next_look();
                 } else if self.is_focused(Widget::Queue) {
                     self.queue_next_look();
+                } else if self.is_focused(Widget::NowPlaying) {
+                    self.nowplaying_next_look();
                 } else if !empty && !self.focus.is_some_and(|p| self.swap_widget(p, 1)) {
                     self.hole.next_look();
                     self.say(format!("Disk look: {}", self.hole.look().name));
@@ -1685,6 +1696,10 @@ impl App {
             return;
         }
         if shown && self.is_focused(Widget::Queue) && !shift && self.queue_key(k) {
+            self.light_focus();
+            return;
+        }
+        if shown && self.is_focused(Widget::NowPlaying) && !shift && self.record_key(k) {
             self.light_focus();
             return;
         }
@@ -3256,6 +3271,17 @@ impl App {
                         // a queued or context song can be dragged (a context song also up into your queue)
                         self.gesture = crate::queue::QueueDrag::start(self, i).map(Gesture::Queue);
                     }
+                    // a song of the record: a click highlights it, a second one puts the needle there
+                    Some(h @ (Hit::RecordRow(_) | Hit::Disc)) => {
+                        self.focus_on(Widget::NowPlaying);
+                        let i = if let Hit::RecordRow(i) = h { Some(i) } else { self.record_ring(m.column, m.row) };
+                        if let Some(i) = i {
+                            self.record.sel = Some(i);
+                            if self.double_click(Clicked::Record(i)) {
+                                self.record_play(i);
+                            }
+                        }
+                    }
                     // click a lyric line: jump there (where the music is when the delayed line shows)
                     Some(Hit::Lyric(ms)) => self.seek_to((ms as i64 + self.config.lyrics.delay()).max(0) as u64),
                     Some(Hit::Well) => {
@@ -3421,6 +3447,7 @@ impl App {
         match hit {
             Hit::Side(row) if self.is_focused(Widget::Library) => self.sidebar.sel = row,
             Hit::QueueRow(i) if self.is_focused(Widget::Queue) => self.queue_view.sel = i,
+            Hit::RecordRow(i) if self.is_focused(Widget::NowPlaying) => self.record.sel = Some(i),
             Hit::DeviceRow(i) if self.is_focused(Widget::PatchBay) => self.patchbay.sel = i,
             Hit::Track(vi) if home => {
                 if let Some(v) = self.list_view_mut() {

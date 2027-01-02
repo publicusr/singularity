@@ -373,6 +373,11 @@ The queue drawn as a departure board: the time each song starts, and when the qu
 (`[queue] look`), so the list and the board are never on screen at once.
 _Avoid_: timetable, schedule
 
+**Record**:
+The album playing drawn as a record, a ring a song, its cover the label. A look of the `nowplaying` Widget
+(`[nowplaying] look`).
+_Avoid_: vinyl, turntable, disc (the drawn picture only)
+
 **Contour map**:
 The `contour` Widget: the song as a topographic map whose hills rise with the parts of its spectrum, flat when paused.
 _Avoid_: terrain, topo

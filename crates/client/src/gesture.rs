@@ -142,6 +142,7 @@ pub enum Clicked {
     SearchTrack(usize),
     TopTrack(usize),
     QueueRow(usize),
+    Record(usize),
 }
 
 impl App {

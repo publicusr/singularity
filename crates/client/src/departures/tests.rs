@@ -114,7 +114,7 @@ fn v_changes_the_look_and_enter_plays_from_a_song_of_the_context() {
     // one you queued has no place to play from: its menu
     a.queue_view.sel = 0;
     a.queue_key(enter);
-    assert!(a.is_open(crate::app::Modal::Menu) && rx.try_recv().is_err());
+    assert!(a.is_open(crate::app::Modal::Menu) && !std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::PlayFrom { .. })));
     a.popup = None;
     a.run(crate::app::Action::NextLook);
     assert!(!on(&a));

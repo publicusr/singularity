@@ -551,6 +551,10 @@ fn fake_saved(uri: &str) -> bool {
 }
 
 /// Invented tracks in pages of 100: 250 for Liked Songs, 40 elsewhere.
+/// The album the fake Engine's songs are from (the record, D103), with songs of its own.
+const FAKE_ALBUM: &str = "spotify:album:fake1";
+const ALBUM_SONGS: [&str; 9] = ["Low Tide", "Streetlight Choir", "Kerosene Summer", "Soft Machinery", "Harbour Lights", "Undertow", "Ninth Floor Rain", "Glass Orchard", "Paper Lanterns"];
+
 fn fake_tracks(uri: &str) -> Vec<CatEvent> {
     if uri == FAKE_BOOK {
         return fake_book();
@@ -561,7 +565,7 @@ fn fake_tracks(uri: &str) -> Vec<CatEvent> {
     if uri.contains(":fakenew") {
         return vec![CatEvent::Tracks(TrackPage { uri: uri.into(), offset: 0, total: 0, tracks: vec![], header: None })];
     }
-    let total = if uri == library::LIKED { 250 } else { 40 };
+    let total = if uri == library::LIKED { 250 } else if uri == FAKE_ALBUM { ALBUM_SONGS.len() as u32 } else { 40 };
     let artists = ["Nova Drift", "Mira Vale", "Lumen Fields", "Glass Harbour", "Polar Static"];
     (0..total)
         .step_by(100)
@@ -569,7 +573,7 @@ fn fake_tracks(uri: &str) -> Vec<CatEvent> {
             let tracks = (offset..(offset + 100).min(total))
                 .map(|i| singularity_proto::TrackRow {
                     uri: format!("spotify:track:fake{i}"),
-                    name: format!("Fake Track {:03}", i + 1),
+                    name: if uri == FAKE_ALBUM { ALBUM_SONGS[i as usize].into() } else { format!("Fake Track {:03}", i + 1) },
                     artists: vec![artists[i as usize % artists.len()].into()],
                     album: format!("Album {}", (i * 7) % 13 + 1),
                     added_at: Some(format!("2025-{:02}-{:02}T12:00:00Z", 1 + (i % 12), 1 + (i * 3) % 28)),

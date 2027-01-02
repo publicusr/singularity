@@ -45,6 +45,7 @@ pub struct Config {
     pub lyrics: LyricsSync,
     pub osc: Osc,
     pub queue: Queue,
+    pub nowplaying: NowPlaying,
 }
 
 /// Lyrics against the music (D67): a constant shift for the lyrics and karaoke Widgets, for an output that plays
@@ -152,6 +153,41 @@ impl QueueLook {
     }
 
     pub fn next(self) -> QueueLook {
+        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+/// The now playing Widget (D103).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct NowPlaying {
+    pub look: NowPlayingLook,
+}
+
+/// How what's playing is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NowPlayingLook {
+    /// its cover and its names
+    #[default]
+    Cover,
+    /// its album as a record, a ring a song
+    Record,
+}
+
+impl NowPlayingLook {
+    pub const ALL: &[NowPlayingLook] = &[NowPlayingLook::Cover, NowPlayingLook::Record];
+
+    /// As `config.toml` says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            NowPlayingLook::Cover => "cover",
+            NowPlayingLook::Record => "record",
+        }
+    }
+
+    pub fn next(self) -> NowPlayingLook {
         let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
@@ -353,6 +389,10 @@ persistence = 0.4
 [queue]
 # how the queue looks: "list", or "departures" (a board that says when each song starts); v in its pane goes to the next
 look = "list"
+
+[nowplaying]
+# how now playing looks: "cover", or "record" (the album as a record, a ring a song); v in its pane goes to the next
+look = "cover"
 "#;
 
 /// What a fresh `keys.toml` says.
@@ -833,6 +873,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("osc.window", Kind::Number { min: 3.0, max: 30.0, step: 1.0, whole: false }),
     ("osc.persistence", Kind::Number { min: 0.2, max: 3.0, step: 0.2, whole: false }),
     ("queue.look", Kind::Choice(&["list", "departures"])),
+    ("nowplaying.look", Kind::Choice(&["cover", "record"])),
 ];
 
 /// One row of the Settings page: a setting as the file has it (or its default, if the file leaves it out).
@@ -1023,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn the_queues_look_is_a_setting_by_name() {
+    fn the_queues_and_now_playings_looks_are_settings_by_name() {
         let Some((_, Kind::Choice(names))) = SETTINGS.iter().find(|(k, _)| *k == "queue.look") else { panic!() };
         assert_eq!(QueueLook::ALL.iter().map(|l| l.name()).collect::<Vec<_>>(), *names);
         for l in QueueLook::ALL {
@@ -1031,6 +1072,10 @@ mod tests {
             assert_eq!((r.value.queue.look, r.problems.len(), r.migrated), (*l, 0, None));
         }
         assert_eq!(QueueLook::List.next().next(), QueueLook::List);
+        let Some((_, Kind::Choice(names))) = SETTINGS.iter().find(|(k, _)| *k == "nowplaying.look") else { panic!() };
+        assert_eq!(NowPlayingLook::ALL.iter().map(|l| l.name()).collect::<Vec<_>>(), *names);
+        let r = parse::<Config>("config.toml", "schema = 8\n[nowplaying]\nlook = \"record\"\n", CONFIG_MIGRATIONS, CONFIG_SCHEMA);
+        assert_eq!((r.value.nowplaying.look, r.problems.len()), (NowPlayingLook::Cover.next(), 0));
     }
 
     /// `config.toml` as schema 1 wrote it.
